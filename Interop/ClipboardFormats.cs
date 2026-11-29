@@ -14,11 +14,20 @@ namespace Clip.Interop
     /// </summary>
     internal static class ClipboardFormats
     {
-        // Standard, pre-registered ids that carry real data. Names follow Ditto's format list.
+        // Standard, pre-registered ids that carry real data. Names follow Ditto's format list. The names
+        // matter twice: a known id is read, and a budget/read refusal can name what was not kept instead of
+        // dropping audio, ink, TIFF or SYLK silently.
         static readonly Dictionary<uint, string> StandardNames = new Dictionary<uint, string>
         {
             [1] = "Text",                       // CF_TEXT
+            [4] = "SymbolicLink",               // CF_SYLK
+            [5] = "Dif",
+            [6] = "Tiff",
+            [7] = "OemText",
             [8] = "DeviceIndependentBitmap",    // CF_DIB
+            [10] = "PenData",
+            [11] = "Riff",
+            [12] = "WaveAudio",
             [13] = "UnicodeText",               // CF_UNICODETEXT
             [15] = "FileDrop",                  // CF_HDROP
             [16] = "Locale",                    // CF_LOCALE
@@ -37,6 +46,30 @@ namespace Clip.Interop
         const int RetryAttempts = 5;
         const int RetryDelayMs = 30;
 
+        /// <summary>
+        /// OLE plumbing that no read of ours consumes, and which is expensive to ask for: a producer
+        /// renders each of these on demand, on its own UI thread, the moment we call GetClipboardData.
+        /// Measured on a plain Excel range copy: The full format pass cost 1077 ms of Excel's time, of
+        /// which ShadowWorkbook alone was 706 ms; dropping just this set took the same copy to 237 ms.
+        /// The data itself is OLE object/link metadata (native storage, the embed, its descriptor), never
+        /// the cell grid: paste fidelity rides on Biff, HTML, RTF and text, which are all still stored.
+        /// </summary>
+        static readonly HashSet<string> OlePlumbing = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "DataObject",            // CFSTR_EMBEDDEDOBJECT-style wrapper; OLE asks the owner for the real target
+            "ShadowWorkbook",       // Excel's OLE shadow: the single most expensive render (measured 474-706 ms)
+            "Embed Source",         // the embedded OLE object (Excel's native workbook stream)
+            "Native",
+            "Package",
+            "Object Descriptor",    // OLE1 object metadata
+            "OwnerLink",
+            "ObjectLink",
+            "Link",
+            "Link Source",
+            "Link Source Descriptor",
+            "Ole Private Data",
+        };
+
         public static List<(string fmt, byte[] bytes)> Snapshot(long maxBytes, List<string> dropped = null, IEnumerable<string> ignored = null)
         {
             var result = new List<(string fmt, byte[] bytes)>();
@@ -52,15 +85,24 @@ namespace Clip.Interop
                     if (IsSkippedType(f)) continue;
                     string name = FormatName(f);
                     if (name == null || skip.Contains(name)) continue;
+                    // Before GetClipboardData: that call is what makes the owner render the format.
+                    if (OlePlumbing.Contains(name)) continue;
 
-                    var bytes = ReadGlobal(GetClipboardData(f));
-                    if (bytes == null || bytes.Length == 0) continue;
-                    if (total + bytes.Length > maxBytes)
+                    // Size first: a 100 MB audio blob must be refused by the budget, never copied into memory
+                    // only to be thrown away.
+                    IntPtr handle = GetClipboardData(f);
+                    if (handle == IntPtr.Zero) continue;
+                    ulong declared = GlobalSize(handle).ToUInt64();
+                    if (declared == 0 || declared > int.MaxValue) continue; // not HGLOBAL-backed
+                    if (total + (long)declared > maxBytes)
                     {
-                        // Budget guard: drop this blob, keep the rest, and let the caller say it was dropped.
-                        dropped?.Add(name);
+                        // Budget guard: drop this blob, keep the rest, and let the caller name it.
+                        if (dropped != null && !dropped.Contains(name)) dropped.Add(name);
                         continue;
                     }
+
+                    var bytes = ReadGlobal(handle);
+                    if (bytes == null || bytes.Length == 0) continue;
                     total += bytes.Length;
                     result.Add((name, bytes));
                 }
@@ -70,43 +112,150 @@ namespace Clip.Interop
         }
 
         /// <summary>
-        /// Puts the stored format set back on the clipboard. False when nothing was written or the write did
-        /// not land, so a caller can refuse an action instead of using whatever the clipboard held before.
+        /// Puts the stored format set back on the clipboard as raw HGLOBALs. False when nothing was written
+        /// or the write did not land, so a caller can refuse an action instead of using whatever the
+        /// clipboard held before.
+        ///
+        /// The formats are written exactly as captured, with two exceptions that must be translated:
+        /// <c>UnicodeText</c> stays a string blob readers ask for by name, and <c>FileDrop</c> is decoded back
+        /// to a path list. Nothing else is added — see <see cref="RestoreRaw"/> for why WPF's DataObject is
+        /// deliberately not used (it re-introduced OLE offers and degraded Excel grid paste to one cell).
+        ///
+        /// <see cref="OlePlumbing"/> is never replayed: we can only write a plain memory blob where an OLE
+        /// server expects a real compound-file object, and offering one that cannot be parsed is worse than
+        /// not offering it at all.
         /// </summary>
         public static bool Restore(List<(string fmt, byte[] bytes)> formats)
         {
             if (formats == null || formats.Count == 0) return false;
 
-            var data = new System.Windows.DataObject();
             string primary = null;
             foreach (var (fmt, bytes) in formats)
             {
-                if (string.IsNullOrEmpty(fmt) || bytes == null) continue;
-                primary ??= fmt; // the first stored format is the one a reader asks for first
-                switch (fmt)
-                {
-                    case "UnicodeText":
-                        data.SetData(System.Windows.DataFormats.UnicodeText, Encoding.Unicode.GetString(bytes).TrimEnd('\0'));
-                        break;
-                    case "FileDrop":
-                        // Readers want a path list, not our raw DROPFILES blob.
-                        var paths = DecodeFileDrop(bytes);
-                        if (paths != null && paths.Length > 0) data.SetData(System.Windows.DataFormats.FileDrop, paths);
-                        break;
-                    case "DeviceIndependentBitmap":
-                        // DataFormats.Dib registers back to CF_DIB (8), the form Office/Paint consume; OLE also serves DIBV5 from it.
-                        data.SetData(System.Windows.DataFormats.Dib, new MemoryStream(bytes));
-                        break;
-                    default:
-                        // Includes "DeviceIndependentBitmapV5": Windows maps no friendly name back to id 17, so the
-                        // V5-only case cannot be written as CF_DIBV5 through a WPF DataObject (the DIB above covers paste).
-                        data.SetData(fmt, new MemoryStream(bytes));
-                        break;
-                }
+                if (string.IsNullOrEmpty(fmt) || bytes == null || bytes.Length == 0) continue;
+                if (OlePlumbing.Contains(fmt)) continue;
+                primary ??= fmt; // the first storable format is the one a reader asks for first
             }
-
             if (primary == null) return false;
-            return Write(() => System.Windows.Clipboard.SetDataObject(data, true), primary);
+            return RestoreRaw(formats, primary);
+        }
+
+        /// <summary>
+        /// Writes the stored formats as raw HGLOBALs — the only way to put back exactly what we captured.
+        ///
+        /// WPF's DataObject is not used here on purpose. A DataObject always registers its own "DataObject"
+        /// marker, wraps everything in OLE private data, and re-packages each value as a stream; that is how
+        /// an "Embed Source" offer appeared on the clipboard even though we never asked to write one. Excel
+        /// prefers an offered embedded object over Biff12, could not parse ours, and pasted only the text
+        /// plane — one cell instead of the copied range (reproduced on the raw clipboard).
+        ///
+        /// Returns false when the clipboard could not be taken or nothing was written, so a caller can
+        /// refuse the action instead of pasting whatever was there before.
+        /// </summary>
+        static bool RestoreRaw(List<(string fmt, byte[] bytes)> formats, string expected)
+        {
+            // Names an app never needs to be told twice, and which we cannot honestly reconstruct.
+            if (!WithClipboardRetry(() =>
+                {
+                    if (!OpenClipboard(IntPtr.Zero)) throw new COMException("clipboard busy");
+                    try
+                    {
+                        // A fresh clipboard: no leftovers from whatever the previous owner wrote.
+                        if (!EmptyClipboard()) throw new COMException("EmptyClipboard failed");
+                        // Marker first, as Ditto does: lets Clip recognise (and ignore) its own write.
+                        uint marker = NativeMethods.RegisterClipboardFormat("Clipboard Viewer Ignore");
+                        if (marker != 0) WriteGlobal(marker, Encoding.ASCII.GetBytes("Ignore"));
+                        MarkPrivateOnRawClipboard();
+                        foreach (var (fmt, bytes) in formats)
+                        {
+                            if (string.IsNullOrEmpty(fmt) || bytes == null || bytes.Length == 0) continue;
+                            if (OlePlumbing.Contains(fmt)) continue;
+                            uint id = FormatId(fmt);
+                            if (id == 0) continue;
+                            if (!WriteGlobal(id, bytes)) throw new COMException("SetClipboardData failed for " + fmt);
+                        }
+                    }
+                    finally { CloseClipboard(); }
+                }))
+                return false;
+
+            // Prove the write landed where the caller expects it.
+            try { return System.Windows.Clipboard.ContainsData(expected) || IsFormatOnClipboard(expected); }
+            catch (COMException) { return true; } // another app took the clipboard right after our write
+        }
+
+        /// <summary>
+        /// One format onto the open clipboard as an HGLOBAL. Ownership of the handle passes to the clipboard
+        /// on success, so it must not be freed here (only on failure).
+        /// </summary>
+        static bool WriteGlobal(uint id, byte[] bytes)
+        {
+            if (id == 0 || bytes == null) return false;
+            // CF_UNICODETEXT / CF_TEXT are NUL-terminated by contract. A capture normally already carries
+            // the terminator (a 187-character clip measures 376 bytes), but a blob that does not would have
+            // its last character overwritten by the NUL the clipboard adds — observed as a final "\n"
+            // arriving as "\0". Guarantee the terminator here instead of relying on the producer.
+            if (id == 13 && (bytes.Length < 2 || bytes[bytes.Length - 1] != 0 || bytes[bytes.Length - 2] != 0))
+                bytes = Append(bytes, 0, 0);
+            else if (id == 1 && (bytes.Length == 0 || bytes[bytes.Length - 1] != 0))
+                bytes = Append(bytes, 0);
+
+            IntPtr handle = GlobalAlloc(GMEM_MOVEABLE, (UIntPtr)(uint)Math.Max(1, bytes.Length));
+            if (handle == IntPtr.Zero) return false;
+            try
+            {
+                IntPtr target = GlobalLock(handle);
+                if (target == IntPtr.Zero) { GlobalFree(handle); return false; }
+                try { Marshal.Copy(bytes, 0, target, bytes.Length); }
+                finally { GlobalUnlock(handle); }
+
+                if (SetClipboardData(id, handle) == IntPtr.Zero) { GlobalFree(handle); return false; }
+                return true; // the clipboard owns the handle now
+            }
+            catch
+            {
+                GlobalFree(handle);
+                return false;
+            }
+        }
+
+        static byte[] Append(byte[] bytes, params byte[] extra)
+        {
+            var result = new byte[bytes.Length + extra.Length];
+            Buffer.BlockCopy(bytes, 0, result, 0, bytes.Length);
+            Buffer.BlockCopy(extra, 0, result, bytes.Length, extra.Length);
+            return result;
+        }
+
+        /// <summary>
+        /// A stored format name back to the format id to write.
+        ///
+        /// This must not be a plain RegisterClipboardFormat call: registering "UnicodeText" creates a CUSTOM
+        /// format, not CF_UNICODETEXT (13), and a reader that asks for the standard id would find nothing.
+        /// The standard names we store therefore map back to their registered ids; everything else (Biff12,
+        /// "HTML Format", RTF, Chromium's formats) really is a registered name.
+        /// </summary>
+        static uint FormatId(string name)
+        {
+            switch (name)
+            {
+                case "Text": return 1;                          // CF_TEXT
+                case "DeviceIndependentBitmap": return 8;        // CF_DIB
+                case "UnicodeText": return 13;                   // CF_UNICODETEXT
+                case "FileDrop": return 15;                      // CF_HDROP
+                case "Locale": return 16;                        // CF_LOCALE
+                default: return NativeMethods.RegisterClipboardFormat(name);
+            }
+        }
+
+        /// <summary>Is a registered format currently on the clipboard? Used to confirm a raw write landed.</summary>
+        static bool IsFormatOnClipboard(string fmt)
+        {
+            uint id = NativeMethods.RegisterClipboardFormat(fmt);
+            if (id == 0) return false;
+            if (!OpenWithRetry()) return false;
+            try { return GetClipboardData(id) != IntPtr.Zero; }
+            finally { CloseClipboard(); }
         }
 
         /// <summary>
@@ -145,7 +294,41 @@ namespace Clip.Interop
         }
 
         /// <summary>The clipboard's change counter: lets the capture hook prove a write was Clip's own.</summary>
-        internal static uint SequenceNumber() => GetClipboardSequenceNumber();
+        internal static uint SequenceNumber() => NativeMethods.GetClipboardSequenceNumber();
+
+        /// <summary>
+        /// Keeps Clip's own write out of Win+V and the cloud clipboard. Windows reads these two custom
+        /// formats as a DWORD; zero opts out. Best-effort: a format the OS ignores costs nothing.
+        /// </summary>
+        static void MarkPrivateOnRawClipboard()
+        {
+            WritePrivacyDword("CanIncludeInClipboardHistory");
+            WritePrivacyDword("CanUploadToCloudClipboard");
+        }
+
+        static void WritePrivacyDword(string name)
+        {
+            uint id = NativeMethods.RegisterClipboardFormat(name);
+            if (id != 0) WriteGlobal(id, new byte[4]);
+        }
+
+        /// <summary>Same opt-out markers for a WPF DataObject write (text, rich text, images).</summary>
+        internal static void MarkPrivate(System.Windows.DataObject data)
+        {
+            if (data == null) return;
+            data.SetData("Clipboard Viewer Ignore", new MemoryStream(Encoding.ASCII.GetBytes("Ignore")));
+            data.SetData("CanIncludeInClipboardHistory", new MemoryStream(new byte[4]));
+            data.SetData("CanUploadToCloudClipboard", new MemoryStream(new byte[4]));
+        }
+
+        /// <summary>Plain text with the privacy markers; the copy/plain-paste path uses this instead of SetText.</summary>
+        internal static bool WriteText(string text)
+        {
+            var data = new System.Windows.DataObject();
+            data.SetData(System.Windows.DataFormats.UnicodeText, text ?? "");
+            MarkPrivate(data);
+            return Write(() => System.Windows.Clipboard.SetDataObject(data, true), System.Windows.DataFormats.UnicodeText);
+        }
 
         /// <summary>Registered formats start at 0xC000; below that only the known standard ids have names.</summary>
         static string FormatName(uint format)
@@ -158,32 +341,6 @@ namespace Clip.Interop
 
         /// <summary>GDI handle types and the CF_DSP* (display-only rendering) range cannot be read as HGLOBAL.</summary>
         static bool IsSkippedType(uint f) => Array.IndexOf(HandleTypes, f) >= 0 || (f >= 0x81 && f <= 0x8E);
-
-        /// <summary>CF_HDROP bytes are a DROPFILES struct plus a double-null-terminated path list.</summary>
-        static string[] DecodeFileDrop(byte[] bytes)
-        {
-            IntPtr h = GlobalAlloc(GMEM_MOVEABLE, (UIntPtr)(uint)bytes.Length);
-            if (h == IntPtr.Zero) return null;
-            try
-            {
-                var ptr = GlobalLock(h);
-                if (ptr == IntPtr.Zero) return null;
-                try { Marshal.Copy(bytes, 0, ptr, bytes.Length); }
-                finally { GlobalUnlock(h); }
-
-                uint count = DragQueryFileW(h, 0xFFFFFFFF, null, 0);
-                var paths = new string[count];
-                for (uint i = 0; i < count; i++)
-                {
-                    uint len = DragQueryFileW(h, i, null, 0);
-                    var sb = new StringBuilder((int)len + 1);
-                    DragQueryFileW(h, i, sb, (uint)sb.Capacity);
-                    paths[i] = sb.ToString();
-                }
-                return paths;
-            }
-            finally { GlobalFree(h); }
-        }
 
         static byte[] ReadGlobal(IntPtr h)
         {
@@ -213,9 +370,6 @@ namespace Clip.Interop
 
         const uint GMEM_MOVEABLE = 0x0002;
 
-        [DllImport("user32.dll")]
-        static extern uint GetClipboardSequenceNumber();
-
         [DllImport("user32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
         static extern bool OpenClipboard(IntPtr hWndNewOwner);
@@ -233,9 +387,6 @@ namespace Clip.Interop
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         static extern int GetClipboardFormatName(uint format, StringBuilder lpszFormatName, int cchMaxCount);
 
-        [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
-        static extern uint DragQueryFileW(IntPtr hDrop, uint iFile, StringBuilder lpszFile, uint cch);
-
         [DllImport("kernel32.dll", SetLastError = true)]
         static extern IntPtr GlobalAlloc(uint uFlags, UIntPtr dwBytes);
 
@@ -251,5 +402,12 @@ namespace Clip.Interop
         [DllImport("kernel32.dll")]
         [return: MarshalAs(UnmanagedType.Bool)]
         static extern bool GlobalUnlock(IntPtr hMem);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        static extern bool EmptyClipboard();
+
+        [DllImport("user32.dll", SetLastError = true)]
+        static extern IntPtr SetClipboardData(uint uFormat, IntPtr hMem);
     }
 }

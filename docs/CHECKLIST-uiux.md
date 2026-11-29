@@ -1,5 +1,13 @@
 # Clip — UI/UX Verification Checklist
 
+**Status 28 Nov (buyer audit, headless):** the row verdicts below are unchanged, but the audit fixed the
+visual P1s it found and re-ran the page gate: **61/61 Playwright tests**, `tsc` clean. Fixed: dark
+first-paint (inline theme bootstrap), Settings nav at 430 wraps instead of clipping, tab-strip fade +
+active-tab scroll, editor footer pinned outside the scrolling sheet, image rows back to the contracted
+96×60 thumb, 3 px selection rail, fixed 31 px index at `1000`, tab focus ring, two-toast cap at 430, a
+visible storage-meter minimum, and a two-column Shortcuts pane. `G-02` still needs a fresh post-fix
+read; `K-07` (real IME) is still unrun. Full list: `docs\AUDIT-buyer-2026-11-28.md`.
+
 **Status 25 Nov (live acceptance 3 + visual 3):** 54 rows — **52 PASS · 0 FAIL · 2 NOT RUN** (K-07 plus G-02, voided by the V4 card-head move). Release gate in §12.
 
 **Surface (25 Nov):** the shipped UI is the React page in `UI\web`, rendered in the warm WebView2 shell

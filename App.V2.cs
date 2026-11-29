@@ -4,6 +4,8 @@ using System.IO;
 using System.Reflection;
 using System.Threading;
 using System.Windows;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Clip.Core;
 using Clip.Host;
@@ -64,15 +66,45 @@ namespace Clip
 
             _notif = new NotificationWindow(_cfg);
             // Settings' Preview shows the real toast at the real coordinates, not a picture of one.
-            _shell = new ShellWindow(_store, _cfg, db, () => _notif?.ShowFor(new ClipboardItem
+            // Each click cycles short text -> long text -> image, so every cap can be judged as-is.
+            int previewStep = 0;
+            _shell = new ShellWindow(_store, _cfg, db, () =>
             {
-                Kind = "text",
-                Text = "This is how a copied clip will look. A short copy stays one line; a long one wraps up to your Toast lines setting.",
-                AppName = Product,
-                WindowTitle = "Notification preview",
-                CapturedAt = ClipboardItem.Stamp(),
-                SizeBytes = 122
-            }));
+                int step = previewStep++ % 3;
+                if (step == 0)
+                    _notif?.ShowFor(new ClipboardItem
+                    {
+                        Kind = "text",
+                        Text = "Lunch at noon",
+                        AppName = Product,
+                        WindowTitle = "Notification preview (short)",
+                        CapturedAt = ClipboardItem.Stamp(),
+                        SizeBytes = 13
+                    });
+                else if (step == 1)
+                    _notif?.ShowFor(new ClipboardItem
+                    {
+                        Kind = "text",
+                        Text = "This is a long copied paragraph. It should stretch the toast all the way to your Maximum width, then wrap onto the next visual line instead of stopping narrow.\nA second long line proves the wrap repeats and the toast keeps growing downward line by line.\nA third long line keeps pushing until the Lines and Maximum height caps stop it.\nA fourth line is past most Lines settings, so it is cut with an ellipsis.\nA fifth line only shows when Lines is set high.\nA sixth line almost never shows.",
+                        AppName = Product,
+                        WindowTitle = "Notification preview (long)",
+                        CapturedAt = ClipboardItem.Stamp(),
+                        SizeBytes = 640
+                    });
+                else
+                {
+                    byte[] png = SamplePreviewPng();
+                    _notif?.ShowFor(new ClipboardItem
+                    {
+                        Kind = "image",
+                        Image = png,
+                        AppName = Product,
+                        WindowTitle = "Notification preview (image)",
+                        CapturedAt = ClipboardItem.Stamp(),
+                        SizeBytes = png.Length
+                    });
+                }
+            });
             _shell.Closed += (s, e) =>
             {
                 _store?.Dispose();
@@ -285,7 +317,36 @@ namespace Clip
             menu.IsOpen = true;
         }
 
-        /// <summary>Follows Windows light/dark while the setting is "system"; the page hears only real changes.</summary>
+        /// <summary>Generated gradient PNG for the image-toast preview; cached, no test files needed.</summary>
+    static byte[] _previewPng;
+
+    static byte[] SamplePreviewPng()
+    {
+        if (_previewPng != null) return _previewPng;
+        const int w = 640, h = 400;
+        var wb = new WriteableBitmap(w, h, 96, 96, PixelFormats.Bgr32, null);
+        int stride = w * 4;
+        var px = new byte[h * stride];
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++)
+            {
+                int i = y * stride + x * 4;
+                px[i] = (byte)(x * 255 / w);
+                px[i + 1] = (byte)(y * 255 / h);
+                px[i + 2] = (byte)(128 - x * 100 / w + y * 60 / h);
+                px[i + 3] = 255;
+            }
+        wb.WritePixels(new Int32Rect(0, 0, w, h), px, stride, 0);
+        wb.Freeze();
+        var enc = new PngBitmapEncoder();
+        enc.Frames.Add(BitmapFrame.Create(wb));
+        using var ms = new MemoryStream();
+        enc.Save(ms);
+        _previewPng = ms.ToArray();
+        return _previewPng;
+    }
+
+    /// <summary>Follows Windows light/dark while the setting is "system"; the page hears only real changes.</summary>
         void WatchTheme()
         {
             if (_themeSetting == "system") SystemEvents.UserPreferenceChanged += OnThemePreferenceChanged;

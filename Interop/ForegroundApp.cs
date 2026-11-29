@@ -13,13 +13,13 @@ namespace Clip.Interop
         /// <summary>Process name and window title of the app that currently owns the screen.</summary>
         public static (string app, string title) Get()
         {
-            var hwnd = GetForegroundWindow();
+            var hwnd = NativeMethods.GetForegroundWindow();
             if (hwnd == IntPtr.Zero) return ("", "");
 
             var sb = new StringBuilder(512);
-            GetWindowText(hwnd, sb, sb.Capacity);
+            NativeMethods.GetWindowText(hwnd, sb, sb.Capacity);
 
-            GetWindowThreadProcessId(hwnd, out uint pid);
+            NativeMethods.GetWindowThreadProcessId(hwnd, out uint pid);
             return Attribute(sb.ToString(), pid, Environment.ProcessId);
         }
 
@@ -40,15 +40,6 @@ namespace Clip.Interop
             }
             return (name, windowTitle);
         }
-
-        [DllImport("user32.dll")]
-        static extern IntPtr GetForegroundWindow();
-
-        [DllImport("user32.dll")]
-        static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
-
-        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-        static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int count);
 
         [DllImport("user32.dll")]
         [return: MarshalAs(UnmanagedType.Bool)]
@@ -80,10 +71,10 @@ namespace Clip.Interop
         internal static bool Force(IntPtr hwnd)
         {
             if (hwnd == IntPtr.Zero) return false;
-            if (GetForegroundWindow() == hwnd) return true;
+            if (NativeMethods.GetForegroundWindow() == hwnd) return true;
 
-            IntPtr foreground = GetForegroundWindow();
-            uint foregroundThread = foreground == IntPtr.Zero ? 0 : GetWindowThreadProcessId(foreground, out _);
+            IntPtr foreground = NativeMethods.GetForegroundWindow();
+            uint foregroundThread = foreground == IntPtr.Zero ? 0 : NativeMethods.GetWindowThreadProcessId(foreground, out _);
             uint self = GetCurrentThreadId();
             bool attached = foregroundThread != 0 && foregroundThread != self
                 && AttachThreadInput(self, foregroundThread, true);
@@ -97,7 +88,7 @@ namespace Clip.Interop
             {
                 if (attached) AttachThreadInput(self, foregroundThread, false);
             }
-            return GetForegroundWindow() == hwnd;
+            return NativeMethods.GetForegroundWindow() == hwnd;
         }
     }
 }

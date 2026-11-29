@@ -26,12 +26,6 @@ namespace Clip.Interop
         [DllImport("dwmapi.dll")]
         static extern int DwmExtendFrameIntoClientArea(IntPtr hwnd, ref MARGINS margins);
 
-        [DllImport("user32.dll")]
-        static extern int GetWindowLong(IntPtr hWnd, int index);
-
-        [DllImport("user32.dll")]
-        static extern int SetWindowLong(IntPtr hWnd, int index, int value);
-
         const int GWL_EXSTYLE = -20;
         const int WS_EX_TOOLWINDOW = 0x80;
         const int WS_EX_TOPMOST = 0x8;
@@ -57,9 +51,9 @@ namespace Clip.Interop
             if (h == IntPtr.Zero) return;
 
             // A borderless window with no owner lands in Alt-Tab unless it says otherwise.
-            int ex = GetWindowLong(h, GWL_EXSTYLE) | WS_EX_TOOLWINDOW;
+            int ex = NativeMethods.GetWindowLong(h, GWL_EXSTYLE) | WS_EX_TOOLWINDOW;
             if (topmost) ex |= WS_EX_TOPMOST;
-            SetWindowLong(h, GWL_EXSTYLE, ex);
+            NativeMethods.SetWindowLong(h, GWL_EXSTYLE, ex);
 
             int round = DWMWCP_ROUND;
             DwmSetWindowAttribute(h, DWMWA_WINDOW_CORNER_PREFERENCE, ref round, sizeof(int));

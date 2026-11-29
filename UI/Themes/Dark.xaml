@@ -2,6 +2,9 @@
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
 
   <FontFamily x:Key="UiFont">pack://application:,,,/Assets/Fonts/#Sora</FontFamily>
+  <!-- The app's one monospace face; a capture toast sets a spreadsheet body in it so padded columns
+       line up. See the note beside MonoFont in Light.xaml. -->
+  <FontFamily x:Key="MonoFont">Consolas</FontFamily>
 
   <!-- Tools3000-derived language (docs\DESIGN-language.md). Every ratio below is computed, not guessed:
        node %TEMP%\opencode\contrast.mjs prints the table. Text >= 4.5, UI boundaries >= 3.0. -->

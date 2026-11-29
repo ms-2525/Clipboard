@@ -1,3 +1,10 @@
 - Prefers explanations in nontechnical, plain language. Confidence: 0.8
 - Prefers user-visible, inspectable mechanisms (e.g., a Startup-folder shortcut) over silent, invisible ones (e.g., a registry Run entry). Confidence: 0.7
 - Prefers UI state (toggles/checkboxes) to be derived from the live underlying state on each start rather than a stored config value. Confidence: 0.7
+- Prefers the assistant to verify the actual root cause before changing anything, then make the smallest surgical fix to that defect only — no speculative fixes, no broad refactoring, no unnecessary dependencies, and no altering adjacent behavior the user already considers correct. Confidence: 0.8
+- Prefers end-to-end, whole-product testing from a buyer's due-diligence perspective, fanned out across as many parallel sub-agents as needed. Confidence: 0.6
+- Prefers comprehensive, detailed spec/task documents for AI-agent handoff that spell out how to fix each gap, rate difficulty (easy/medium/complex), and give a time estimate. Confidence: 0.7
+- Prefers minimizing hand-rolled "from scratch" code, favoring existing libraries, plugins, or open source whenever possible. Confidence: 0.8
+- Prefers delegating execution/implementation work (e.g., applying code changes) to a sub-agent rather than doing it directly. Confidence: 0.8
+- Prefers spec/handoff documents to be fully self-contained — carrying baseline measurements, rejected alternatives with reasons, and any defects found — so a fresh agent can proceed from the document alone after chat compaction. Confidence: 0.7
+- When delegating work to a sub-agent, prefers the assistant to hand over a ready-to-paste prompt (delegation protocol + constraints + safety rails) rather than prose to paraphrase. Confidence: 0.7

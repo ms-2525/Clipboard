@@ -3,8 +3,27 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!-- The page is one local document: no network, no frames, no objects. Inline script/style are
+         the bundle's own; a future injected loader has nowhere to send data. -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data: 'self'; connect-src 'none'; media-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
     <link rel="icon" href="data:," />
     <title>Clip - clipboard</title>
+    <!-- Replaced by scripts/stamp-build.mjs at release time; build-release.cmd proves the exe
+         embeds this exact page, not an older one that shares only the marker. -->
+    <meta name=clip-build content=__CLIP_BUILD__ />
+    <script>
+      // Paint the saved theme before React mounts: without this the first frames are light on a
+      // dark profile (measured ~0.6 s of white flash).
+      (function () {
+        try {
+          var saved = localStorage.getItem('clip-theme')
+          var theme = saved === 'dark' || saved === 'light'
+            ? saved
+            : (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
+          document.documentElement.dataset.theme = theme
+        } catch (e) {}
+      })()
+    </script>
   </head>
   <body>
     <div id="root"></div>

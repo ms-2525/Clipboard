@@ -243,8 +243,6 @@ namespace Clip.Core
             return false;
         }
 
-        static bool IsAsciiLetter(char c) => (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
-
         static string[] Freeze(List<string> list) => list.Count == 0 ? Array.Empty<string>() : list.ToArray();
     }
 

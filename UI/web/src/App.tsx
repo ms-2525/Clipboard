@@ -26,6 +26,19 @@ import {
 
 const params = new URLSearchParams(window.location.search)
 
+/** The first paint's theme: the mock's query wins, then the last resolved theme, then Windows. */
+function bootTheme(preview: boolean): 'light' | 'dark' {
+  if (preview && params.get('theme') === 'dark') return 'dark'
+  if (preview && params.get('theme') === 'light') return 'light'
+  try {
+    const saved = window.localStorage.getItem('clip-theme')
+    if (saved === 'dark' || saved === 'light') return saved
+  } catch {
+    // Storage can be disabled; Windows' preference is still a good first guess.
+  }
+  return window.matchMedia?.('(prefers-color-scheme: dark)')?.matches ? 'dark' : 'light'
+}
+
 interface Toast {
   id: number
   title: string
@@ -100,9 +113,9 @@ export default function App() {
   const [host] = useState(createHost)
   const previewUi = host.mode === 'mock'
 
-  const [theme, setTheme] = useState<'light' | 'dark'>(() => (previewUi && params.get('theme') === 'dark' ? 'dark' : 'light'))
+  const [theme, setTheme] = useState<'light' | 'dark'>(() => bootTheme(previewUi))
   const [settings, setSettings] = useState<HostSettings>(() =>
-    toSettings({ theme: previewUi && params.get('theme') === 'dark' ? 'dark' : 'light' }),
+    toSettings({ theme: bootTheme(previewUi) }),
   )
   const [tab, setTab] = useState<number | null>(null)
   const [search, setSearch] = useState('')
@@ -158,14 +171,22 @@ export default function App() {
   const itemsCache = useRef(new Map<string, ClipItem[]>())
   /** The Images tab's last `tag:image` answer, for the same instant switch. */
   const imagesFound = useRef<SearchView | null>(null)
+  /** Per-window cursor memory: view key -> last selected id. Cleared on reopen. */
+  const selByTab = useRef(new Map<string, number>())
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme
+    // The next cold start paints from this before the host config arrives (index.html bootstrap).
+    try {
+      window.localStorage.setItem('clip-theme', theme)
+    } catch {
+      // Private/disabled storage: the in-page theme still applies for this run.
+    }
   }, [theme])
 
   const showToast = useCallback((title: string, sub: string, error = false, hint?: string) => {
     const id = ++toastId.current
-    setToasts((current) => [...current.slice(-2), { id, title, sub, error, hint }])
+    setToasts((current) => [...current.slice(-1), { id, title, sub, error, hint }])
     window.setTimeout(() => setToasts((current) => current.filter((toast) => toast.id !== id)), 2600)
   }, [])
 
@@ -318,9 +339,16 @@ export default function App() {
         if (seq !== searchSeq.current) return
         setFound({ query, ...result })
         // Focus is selection: a hit list with no selected row cannot be pasted or edited by keyboard.
-        setSelectedId((current) =>
-          current != null && result.items.some((row) => row.id === current) ? current : (result.items[0]?.id ?? null),
-        )
+        // The Images view has per-tab memory like every tab: restore it, never the Inbox cursor.
+        if (query.trim().toLowerCase() === 'tag:image') {
+          const remembered = selByTab.current.get('images')
+          const pick = remembered != null && result.items.some((row) => row.id === remembered) ? remembered : (result.items[0]?.id ?? null)
+          setSelectedId(pick)
+        } else {
+          setSelectedId((current) =>
+            current != null && result.items.some((row) => row.id === current) ? current : (result.items[0]?.id ?? null),
+          )
+        }
         setSearching(false)
       })
       .catch((error) => {
@@ -334,6 +362,11 @@ export default function App() {
   const selectTab = useCallback(
     (next: number | null) => {
       const previous = tab
+      // Remember where the cursor was in the view being left; the next visit restores it.
+      const fromKey = images ? 'images' : cacheKeyOf(tab)
+      if (selectedId != null) selByTab.current.set(fromKey, selectedId)
+      const targetKey = cacheKeyOf(next)
+      const remembered = selByTab.current.get(targetKey)
       setImages(false)
       // A typed query survives a tab change; a programmatic one (a tag chip) does not.
       const keepQuery = searchTyped.current && (search.trim() !== '' || query !== '')
@@ -356,14 +389,18 @@ export default function App() {
       }
       // Seamless switch: the tab's last-known rows appear at once (no blank flash),
       // then the fetch below refreshes them underneath.
+      // First visit in this window picks the 1st row; later visits restore the remembered cursor.
       const cached = itemsCache.current.get(cacheKeyOf(next))
       if (cached) {
+        const pick = remembered != null && cached.some((row) => row.id === remembered) ? remembered : (cached[0]?.id ?? null)
         setItems(cached)
-        setSelectedId((current) => (current != null && cached.some((row) => row.id === current) ? current : cached[0]?.id ?? null))
+        setSelectedId(pick)
       } else {
         // First visit: nothing to show yet, so the old tab's rows must go now rather
-        // than flash inside the new one.
+        // than flash inside the new one. Clear the cursor too so the old tab's id
+        // (which may also exist here, e.g. an image in Inbox) cannot survive.
         setItems([])
+        setSelectedId(null)
       }
       const seq = ++tabSeq.current
       host
@@ -371,7 +408,8 @@ export default function App() {
         .then((rows) => {
           if (seq !== tabSeq.current) return
           setItems(rows)
-          setSelectedId((current) => (current != null && rows.some((row) => row.id === current) ? current : rows[0]?.id ?? null))
+          const pick = remembered != null && rows.some((row) => row.id === remembered) ? remembered : (rows[0]?.id ?? null)
+          setSelectedId(pick)
         })
         .catch((error) => {
           if (seq !== tabSeq.current) return
@@ -380,7 +418,7 @@ export default function App() {
         })
       void refreshTabs()
     },
-    [host, query, refreshTabs, search, showToast, tab],
+    [host, images, query, refreshTabs, search, selectedId, showToast, tab],
   )
 
   const showImagesInAll = settings.showImagesInAll !== false
@@ -402,24 +440,32 @@ export default function App() {
 
   /** The Images tab is the saved `tag:image` view over All; it never becomes a DB tab. */
   const selectImages = useCallback(() => {
+    const fromKey = images ? 'images' : cacheKeyOf(tab)
+    if (selectedId != null) selByTab.current.set(fromKey, selectedId)
+    const remembered = selByTab.current.get('images')
     setImages(true)
     setTab(null)
     // Same instant switch as a tab: the last answer shows at once, then the search refreshes it.
+    // First visit picks the 1st row; later visits restore the remembered cursor.
     const cached = imagesFound.current
     if (!cached) {
       // Same stale-row flash as a tab switch: the Inbox rows (with their images) must go
-      // now, not when the `tag:image` search answers.
+      // now, not when the `tag:image` search answers. Clear the cursor too so an Inbox
+      // image id cannot survive into Images.
       setItems([])
       setFound(null)
       setSearching(true)
+      setSelectedId(remembered ?? null)
     } else {
       setFound(cached)
+      const pick = remembered != null && cached.items.some((row) => row.id === remembered) ? remembered : (cached.items[0]?.id ?? null)
+      setSelectedId(pick)
     }
     searchSeq.current++
     lastQuery.current = ''
     // Trailing space: the tag is done, so the `tag:` list stays closed.
     setSearchProgrammatic('tag:image ')
-  }, [setSearchProgrammatic])
+  }, [images, selectedId, setSearchProgrammatic, tab])
 
   const chooseTab = useCallback(
     (id: number | null) => {
@@ -463,6 +509,12 @@ export default function App() {
   useEffect(() => {
     if (found?.query === 'tag:image' && tab === null) imagesFound.current = found
   }, [found, tab])
+  // Per-window cursor memory: every arrow/click lands here, so leaving and returning restores it.
+  useEffect(() => {
+    if (selectedId == null) return
+    if (!visible.some((clip) => clip.id === selectedId)) return
+    selByTab.current.set(images ? 'images' : cacheKeyOf(tab), selectedId)
+  }, [images, selectedId, tab, visible])
 
   useEffect(() => {
     if (selectedId != null && visible.some((clip) => clip.id === selectedId)) return
@@ -928,28 +980,46 @@ export default function App() {
     if (clips.length === 0) return
     setConfirm(null)
     const rows = visibleRef.current
-    const ids = new Set(clips.map((clip) => clip.id))
-    const at = rows.findIndex((row) => ids.has(row.id))
-    lastDeleted.current = clips.map((clip) => ({ clip, index: Math.max(0, rows.findIndex((row) => row.id === clip.id)) }))
-    try {
-      for (const clip of clips) {
-        await host.delete({ id: clip.id })
-      }
-      // The host also emits `deleted`; removing here keeps the rows gone even when it does not.
-      // The count is owned by that event (it also covers a delete the page did not start).
+    const undoEntry = (clip: ClipItem) => ({ clip, index: Math.max(0, rows.findIndex((row) => row.id === clip.id)) })
+    // A delete that throws midway must not claim the clips that are still there: only rows the
+    // host actually removed are dropped from the list and offered to Ctrl+Z.
+    const drop = (gone: ClipItem[]) => {
+      const ids = new Set(gone.map((clip) => clip.id))
       setItems((current) => current.filter((row) => !ids.has(row.id)))
       setFound((current) => (current ? { ...current, items: current.items.filter((row) => !ids.has(row.id)) } : current))
       setAnchorId(null)
       setSelectedIds([])
+      const at = rows.findIndex((row) => ids.has(row.id))
       if (at >= 0) {
         const kept = rows.filter((row) => !ids.has(row.id))
         const next = kept[Math.min(at, kept.length - 1)]?.id ?? null
         setSelectedId((current) => (current != null && ids.has(current) ? next : current))
       }
+    }
+    const deleted: ClipItem[] = []
+    try {
+      for (const clip of clips) {
+        await host.delete({ id: clip.id })
+        deleted.push(clip)
+      }
+      // The host also emits `deleted`; removing here keeps the rows gone even when it does not.
+      // The count is owned by that event (it also covers a delete the page did not start).
+      lastDeleted.current = deleted.map(undoEntry)
+      drop(deleted)
       showToast(clips.length === 1 ? 'Deleted' : `Deleted ${clips.length} clips`, 'Press Ctrl+Z to bring it back')
     } catch (error) {
-      lastDeleted.current = null
-      showToast(isNotReady(error) ? 'Delete not ready yet' : 'Delete failed', messageOf(error), true)
+      if (deleted.length > 0) {
+        lastDeleted.current = deleted.map(undoEntry)
+        drop(deleted)
+        showToast(
+          `Deleted ${deleted.length} of ${clips.length}`,
+          'The other clips could not be deleted. Press Ctrl+Z to bring back the ones that were.',
+          true,
+        )
+      } else {
+        lastDeleted.current = null
+        showToast(isNotReady(error) ? 'Delete not ready yet' : 'Delete failed', messageOf(error), true)
+      }
     }
   }, [host, showToast])
 
@@ -974,7 +1044,7 @@ export default function App() {
    * keeps its caret.
    */
   const focusRowsOnShow = useCallback(() => {
-    if (editorOpen || settingsOpen || confirm != null || tabOverlay || rowMenu != null || moveClip != null || tagClip != null || infoClip != null) return
+    if (editorOpen || settingsOpen || confirm != null || tabOverlay || rowMenu != null || moveClip != null || tagClip != null || infoClip != null || storageNotice != null) return
     if (selectedId == null) return
     const active = document.activeElement
     const emptySearch = active === searchRef.current && search.trim() === ''
@@ -985,8 +1055,9 @@ export default function App() {
   /**
    * A slow reopen lands back on the main list with keys ready: every parent-owned
    * popup is closed, the search is cleared (stale text with list focus made
-   * Left/Right/Home/End look dead), then the 1st row of the current tab is selected.
-   * The shell decides when (a "reset" event); the page deliberately keeps no clock.
+   * Left/Right/Home/End look dead), then Inbox is shown with its 1st row selected.
+   * The shell decides when (a "reset" event after >5s hidden); the page deliberately keeps no clock.
+   * Per-tab cursor memory is cleared so every tab starts at its 1st row again.
    */
   const resetToMain = useCallback(() => {
     setEditorOpen(false)
@@ -997,7 +1068,9 @@ export default function App() {
     setTagClip(null)
     setInfoClip(null)
     setStorageNotice(null)
-    if (images) setImages(false)
+    setImages(false)
+    setTab(null)
+    selByTab.current.clear()
     // The cleared-query reload stays parked: lastQuery is already empty, so the
     // query effect below early-returns and never fights this selection.
     searchSeq.current++
@@ -1007,8 +1080,12 @@ export default function App() {
     setQuery('')
     setAnchorId(null)
     setSelectedIds([])
-    const first = itemsRef.current[0]?.id
-    if (first != null) {
+    // Instant paint from the last-known Inbox page, then refresh underneath so a
+    // copy made while hidden is already the 1st row.
+    const cached = itemsCache.current.get(cacheKeyOf(null))
+    if (cached && cached.length > 0) {
+      setItems(cached)
+      const first = cached[0].id
       setSelectedId(first)
       // Radix dialogs restore focus to their trigger on close; run after that.
       window.setTimeout(() => {
@@ -1016,9 +1093,32 @@ export default function App() {
         listRef.current?.focusSelected()
       }, 50)
     } else {
-      window.setTimeout(() => listRef.current?.focusSelected(), 50)
+      setItems([])
+      setSelectedId(null)
     }
-  }, [images])
+    const seq = ++tabSeq.current
+    host
+      .getItems({ tabId: null, offset: 0, limit: 1000 })
+      .then((rows) => {
+        if (seq !== tabSeq.current) return
+        setItems(rows)
+        const first = rows[0]?.id ?? null
+        setSelectedId(first)
+        if (first != null) selByTab.current.set(cacheKeyOf(null), first)
+        if (first != null) {
+          window.setTimeout(() => {
+            listRef.current?.revealTop(first)
+            listRef.current?.focusSelected()
+          }, 50)
+        } else {
+          window.setTimeout(() => listRef.current?.focusSelected(), 50)
+        }
+      })
+      .catch(() => {
+        window.setTimeout(() => listRef.current?.focusSelected(), 50)
+      })
+    void refreshTabs()
+  }, [host, refreshTabs, setSearchProgrammatic])
 
   useEffect(() => {
     const onShow = () => {
@@ -1038,7 +1138,7 @@ export default function App() {
   }, [status])
 
   useClipboardKeys({
-    enabled: !editorOpen && !settingsOpen && confirm == null && !tabOverlay && rowMenu == null && moveClip == null && tagClip == null && infoClip == null,
+    enabled: !editorOpen && !settingsOpen && confirm == null && !tabOverlay && rowMenu == null && moveClip == null && tagClip == null && infoClip == null && storageNotice == null,
     rows: visible,
     selectedId,
     search,
@@ -1204,14 +1304,15 @@ export default function App() {
                 // Ctrl+Tab / Ctrl+Shift+Tab cycle tabs from anywhere; never eat them as a tag pick.
                 if (event.ctrlKey || event.metaKey) return
                 if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                  // Nothing to walk: leave the key to the list instead of swallowing it.
+                  if (suggestItems.length === 0) return
                   event.preventDefault()
                   event.stopPropagation()
-                  if (suggestItems.length === 0) return
                   const direction = event.key === 'ArrowDown' ? 1 : -1
                   setSuggestIndex(
                     (current) => (current + direction + suggestItems.length) % suggestItems.length,
                   )
-                } else if (event.key === 'Enter' || event.key === 'Tab') {
+                } else if (event.key === 'Enter' || (event.key === 'Tab' && !event.shiftKey)) {
                   const pick = suggestItems[suggestIndex]
                   if (!pick) return
                   event.preventDefault()
@@ -1485,7 +1586,9 @@ export default function App() {
         onClearHistory={() => void clearHistory()}
         onStorageUsage={host.storageUsage}
         onReadSettings={host.getConfig}
-        onPreviewToast={() => void host.previewNotification()}
+        onPreviewToast={() => {
+          host.previewNotification().catch((error) => showToast('Preview failed', messageOf(error), true))
+        }}
         returnFocus={settingsReturn}
       />
 

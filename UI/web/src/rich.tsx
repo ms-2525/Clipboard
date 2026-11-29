@@ -10,27 +10,24 @@
 import { useEffect, useMemo, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import DOMPurify from 'dompurify'
 import type { ClipBody, ClipItem } from './host'
+import { clampFontSize, isExcelHtml, mapFontFamily, mapFontWeight, normalizeBorder, normalizeFill, readStyleSheet, resolveDecls, SAFE_VALUE, toCssLength, CELL_PROPS, TEXT_PROPS } from './clipStyles'
+import { isTableText, tsvTableHtml } from './tsvTable'
 
 const TAGS = [
   'p', 'br', 'b', 'strong', 'i', 'em', 'u', 's', 'strike', 'sub', 'sup', 'span', 'div',
   'ul', 'ol', 'li', 'blockquote', 'pre', 'code', 'h1', 'h2', 'h3', 'h4',
-  'table', 'thead', 'tbody', 'tr', 'td', 'th', 'a', 'img', 'hr',
+  'table', 'thead', 'tbody', 'tr', 'td', 'th', 'col', 'colgroup', 'a', 'img', 'hr',
 ]
-const ATTRS = ['href', 'src', 'alt', 'title', 'colspan', 'rowspan', 'align', 'style']
+const ATTRS = ['href', 'src', 'alt', 'title', 'colspan', 'rowspan', 'align', 'style', 'width', 'height']
 
 /**
- * The only inline properties a source clip may name (DESIGN-language §3: row text stays 14/20).
- * `background-color` is deliberately absent: a row renders FOREGROUND only (S0-HANDOFF §3). A
- * ChatGPT/Edge dark-mode block pastes as white ink on a near-black band, and painting that band
- * into the list draws a black slab in a light row. The editor keeps full fidelity.
+ * A row renders FOREGROUND and cell structure only — never a source background.
+ * S0-HANDOFF §3: a ChatGPT/Edge dark-mode block pastes white ink on a near-black band, and painting
+ * that band into a light row draws a black slab. Excel is different: its fills ARE the information
+ * (a red cell means something), so table cells keep their background while body text does not.
+ * `background` is filtered per element below, not globally, for exactly that reason.
  */
-const PROPS = new Set([
-  'color', 'font-weight', 'font-style', 'text-decoration', 'text-align',
-  'font-family', 'font-size', 'white-space',
-])
-
-/** A declaration value that cannot escape its property or reach the network. */
-const SAFE_VALUE = /^(?!.*(?:expression|javascript:|url\s*\(|@import|behavior\s*:|[<>\\]))[\w#%.,()\s'"/+-]+$/i
+const PROPS = TEXT_PROPS
 
 /** The two row surfaces a lone source colour must survive; selected rows sit next to both. */
 const SURFACES: [number, number, number][] = [
@@ -68,54 +65,88 @@ function contrast(a: [number, number, number], b: [number, number, number]): num
   return (hi + 0.05) / (lo + 0.05)
 }
 
-/** Word font sizes arrive in pt; the row's functional floor is 10 px and its ceiling 15 px. */
-function fontSize(value: string): string | null {
-  const match = /^(\d+(?:\.\d+)?)\s*(pt|px|em|rem|%)?$/i.exec(value.trim())
-  if (!match) return null
-  const number = parseFloat(match[1])
-  const unit = (match[2] ?? 'px').toLowerCase()
-  const px = unit === 'pt' ? number * (4 / 3) : unit === 'em' || unit === 'rem' ? number * 13 : unit === '%' ? (number * 13) / 100 : number
-  return `${Math.round(Math.min(15, Math.max(10, px)))}px`
-}
+/** A table cell keeps the box properties that carry Excel's meaning. */
+const CELL_TAGS = new Set(['td', 'th', 'table', 'tr', 'col'])
 
-function fontWeight(value: string): string | null {
-  if (/^(bold|bolder|[6-9]00)$/i.test(value)) return '600'
-  if (/^(normal|lighter|[1-4]00)$/i.test(value)) return '400'
-  if (value === '500') return '500'
-  return null
+/** A border declaration that only resets the row's own grid. */
+const BORDER_RESET = /^(?:none|hidden|0(?:\.0+)?(?:px|pt)?)$/i
+
+/** One value per property, already clamped/normalised; null means "drop it". */
+function mapTextProp(prop: string, value: string): string | null {
+  if (prop === 'font-weight') return mapFontWeight(value)
+  if (prop === 'font-size') return clampFontSize(value)
+  if (prop === 'font-style') return /^(italic|oblique)$/i.test(value) ? 'italic' : /^normal$/i.test(value) ? 'normal' : null
+  if (prop === 'text-align') return /^(start|end|left|right|center|justify)$/i.test(value) ? value : null
+  if (prop === 'text-decoration') return /^(none|underline|line-through|overline)(\s+(underline|line-through|overline))*$/i.test(value) ? value : null
+  if (prop === 'font-family') return mapFontFamily(value)
+  // `nowrap` matters: Excel's base td rule is `white-space:nowrap`, and dropping it made a
+  // right-aligned number wrap out of its 92px column and overlap the next cell.
+  if (prop === 'white-space') return /^(normal|nowrap|pre|pre-wrap|pre-line)$/i.test(value) ? value : null
+  return value
 }
 
 /**
- * Word/Excel: keep only the allowed properties, drop mso-*, clamp the type scale, and keep a
- * source ink only when it reads on BOTH row surfaces (a clip copied with black ink must not paint
- * black on the dark row). Source backgrounds never reach a row — see PROPS.
+ * Word/Excel: resolve the class chain onto the element, keep the properties we honour, drop mso-*,
+ * clamp the type scale, and keep a source ink only when it reads on BOTH row surfaces (a clip copied
+ * with black ink must not paint black on the dark row).
+ *
+ * Table cells additionally keep their fill, rules and dimensions: Excel's formatting lives entirely in
+ * `.xlNN` classes (verified against the owner's real captures — 21 class rules, zero inline fills), so
+ * without resolving them every grid rendered as plain text.
  */
-function cleanStyle(el: Element): void {
-  const raw = el.getAttribute('style')
-  if (!raw) return
+function cleanStyle(el: Element, sheet: ReturnType<typeof readStyleSheet>, excel: boolean): void {
+  const resolved = resolveDecls(el, sheet)
+  if (resolved.size === 0) {
+    el.removeAttribute('style')
+    return
+  }
+
+  const isCell = CELL_TAGS.has(el.tagName.toLowerCase())
   const kept = new Map<string, string>()
-  for (const declaration of raw.split(';')) {
-    const at = declaration.indexOf(':')
-    if (at < 0) continue
-    const prop = declaration.slice(0, at).trim().toLowerCase()
-    const value = declaration.slice(at + 1).trim()
-    if (!PROPS.has(prop) || !value || !SAFE_VALUE.test(value)) continue
-    let mapped: string | null = value
-    if (prop === 'font-weight') mapped = fontWeight(value)
-    else if (prop === 'font-size') mapped = fontSize(value)
-    else if (prop === 'font-style') mapped = /^(italic|oblique)$/i.test(value) ? 'italic' : /^normal$/i.test(value) ? 'normal' : null
-    else if (prop === 'text-align') mapped = /^(start|end|left|right|center|justify)$/i.test(value) ? value : null
-    else if (prop === 'text-decoration') mapped = /^(none|underline|line-through|overline)(\s+(underline|line-through|overline))*$/i.test(value) ? value : null
-    else if (prop === 'white-space') mapped = /^(normal|pre|pre-wrap|pre-line)$/i.test(value) ? value : null
+  for (const [prop, value] of resolved) {
+    if (!value || !SAFE_VALUE.test(value)) continue
+    // Excel puts `border:none` on every cell (its base td rule, or an inline reset from the newer
+    // generator). That says "no custom border", not "draw no border", so a reset value is dropped —
+    // but only that declaration: a cell that also declares a real side keeps it. A blanket noBorder
+    // check used to throw away the bottom rule of every bordered cell.
+    if (isCell && (prop === 'border' || prop.startsWith('border-')) && BORDER_RESET.test(value.trim())) continue
+    // Excel's fill is information; any other table's background is a source band (the S0 rule).
+    if ((prop === 'background' || prop === 'background-color') && (!isCell || !excel)) continue
+    if (isCell && CELL_PROPS.has(prop) && !PROPS.has(prop)) {
+      const boxed =
+        prop === 'border' || prop.startsWith('border-') ? normalizeBorder(value)
+          : prop === 'background' || prop === 'background-color' ? normalizeFill(value)
+            : prop === 'width' || prop === 'height' ? toCssLength(value)
+              : prop === 'white-space' ? mapTextProp(prop, value)
+                : value
+      // `background` is a shorthand; set the longhand so a later rule cannot reset the colour.
+      if (boxed) kept.set(prop === 'background' ? 'background-color' : prop, boxed)
+      continue
+    }
+    if (!PROPS.has(prop)) continue
+    const mapped = mapTextProp(prop, value)
     if (mapped) kept.set(prop, mapped)
   }
-  // A source ink survives only if it reads on BOTH row surfaces. That single rule also handles the
-  // dark-source case: ChatGPT's near-white ink fails on the light row and is dropped, so the row
-  // falls back to its own --fg instead of drawing white-on-white or white-on-black.
+
+  // Ink: a source colour survives only where it reads. A filled cell's surface is its fill; an
+  // unfilled element must read on BOTH row surfaces (the ChatGPT case). A filled cell with no usable
+  // ink gets black or white chosen for its fill, so a light Excel fill never draws near-white text
+  // in dark mode.
+  const fill = kept.get('background-color')
+  const fillRgb = excel && isCell && fill ? rgbOf(fill) : null
   const ink = kept.has('color') ? rgbOf(kept.get('color')!) : null
   kept.delete('color')
-  if (ink && SURFACES.every((surface) => contrast(ink, surface) >= 4.5)) {
-    kept.set('color', `rgb(${ink.join(', ')})`)
+  if (ink) {
+    const readable = fillRgb
+      ? contrast(ink, fillRgb) >= 4.5
+      : SURFACES.every((surface) => contrast(ink, surface) >= 4.5)
+    if (readable) kept.set('color', `rgb(${ink.join(', ')})`)
+  }
+  if (!kept.has('color') && fillRgb) {
+    const black: [number, number, number] = [0, 0, 0]
+    const white: [number, number, number] = [255, 255, 255]
+    const best = contrast(white, fillRgb) >= contrast(black, fillRgb) ? white : black
+    kept.set('color', `rgb(${best.join(', ')})`)
   }
   if (kept.size === 0) el.removeAttribute('style')
   else el.setAttribute('style', [...kept].map(([prop, value]) => `${prop}: ${value}`).join('; '))
@@ -145,10 +176,42 @@ const BLOCKED = 'script,style,link,meta,iframe,object,embed,form,input,svg,math,
 
 let hooked = false
 
+/**
+ * Excel's column widths are pixels, but a table left on `table-layout: auto` treats a width as a
+ * hint and squeezes the column to its content: a declared 48pt column rendered 55px wide, so a
+ * narrow `########` cell no longer matched the sheet. Fixing the layout makes the declared widths
+ * authoritative, and clipping each cell reproduces Excel's behaviour instead of spilling text.
+ *
+ * Only tables that actually declare a width are touched, so a hand-written HTML table keeps its
+ * normal auto layout.
+ */
+function fixTableLayout(doc: Document, grid: boolean): void {
+  for (const table of doc.querySelectorAll('table')) {
+    if (table.querySelector('col')) {
+      const existing = table.getAttribute('style') ?? ''
+      const merged = existing ? `${existing}; ` : ''
+      table.setAttribute('style', `${merged}table-layout: fixed; width: max-content; max-width: 100%`)
+    }
+    // An Excel sheet with no borders of its own (the owner's Book2 captures) still IS a grid: without
+    // a rule between cells the values read as loose text, which is the reported "cells are not showing".
+    // The rule is a stylesheet rule, so a cell that DOES declare its own Excel border keeps it (an
+    // inline style always beats a selector).
+    if (grid) table.classList.add('rich-grid')
+  }
+  for (const cell of doc.querySelectorAll('td, th')) {
+    const existing = cell.getAttribute('style') ?? ''
+    if (/overflow\s*:/.test(existing)) continue
+    cell.setAttribute('style', `${existing}${existing ? '; ' : ''}overflow: hidden`)
+  }
+}
+
 /** Sanitise one clip body into row HTML. Safe to call on every render; callers memoise it. */
 export function toRichHtml(raw: string): string {
   if (!raw || raw.length < 2) return ''
-  const doc = new DOMParser().parseFromString(cfHtmlFragment(raw), 'text/html')
+  const fragment = cfHtmlFragment(raw)
+  // Read the class rules BEFORE the sanitizer drops <style>: Excel's whole grid formatting lives there.
+  const sheet = readStyleSheet(fragment)
+  const doc = new DOMParser().parseFromString(fragment, 'text/html')
 
   doc.body.querySelectorAll(BLOCKED).forEach((el) => el.remove())
   const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_COMMENT)
@@ -156,7 +219,8 @@ export function toRichHtml(raw: string): string {
   while (walker.nextNode()) comments.push(walker.currentNode as ChildNode)
   comments.forEach((node) => node.remove())
 
-  for (const el of doc.body.querySelectorAll('*')) cleanStyle(el)
+  const excel = isExcelHtml(fragment)
+  for (const el of doc.body.querySelectorAll('*')) cleanStyle(el, sheet, excel)
   // Word separates words with <span style='mso-spacerun:yes'> </span>; a span with no content
   // at all is the only one safe to drop (a space is still a word).
   for (const span of doc.body.querySelectorAll('span')) {
@@ -182,6 +246,7 @@ export function toRichHtml(raw: string): string {
 
   // Links are text in a row: keep the readable anchor, never the navigation.
   const out = new DOMParser().parseFromString(clean, 'text/html')
+  fixTableLayout(out, excel)
   for (const anchor of out.body.querySelectorAll('a')) {
     anchor.removeAttribute('href')
     anchor.setAttribute('tabindex', '-1')
@@ -341,6 +406,8 @@ export function RowBody({ clip, getItem, highlight, maxLines }: { clip: ClipItem
 
   const safe = useMemo(() => (body?.html ? toRichHtml(body.html) : ''), [body])
   const plain = body?.text || clip.text || clip.title
+  // Cells with no HTML table beside them (the payload is TSV only) still render as a real table.
+  const gridHtml = useMemo(() => (!safe && isTableText(plain) ? tsvTableHtml(plain) : ''), [safe, plain])
   const title = plain
 
   if (clip.kind === 'files') {
@@ -378,6 +445,11 @@ export function RowBody({ clip, getItem, highlight, maxLines }: { clip: ClipItem
 
   if (rich && safe) {
     return <div className="row-text clip-rich" style={{ maxHeight: lines * 20 }} data-full={title} onMouseEnter={overflowTitle} onMouseLeave={clearTitle} dangerouslySetInnerHTML={{ __html: safe }} />
+  }
+  // A tab-separated grid with no HTML table beside it: the row renders it as a real table so the
+  // cells stay in their columns, exactly as the editor does for the same payload.
+  if (gridHtml) {
+    return <div className="row-text clip-rich" style={{ maxHeight: lines * 20 }} data-full={title} onMouseEnter={overflowTitle} onMouseLeave={clearTitle} dangerouslySetInnerHTML={{ __html: gridHtml }} />
   }
   return <div className="row-text" style={{ WebkitLineClamp: lines }} data-full={title} onMouseEnter={overflowTitle} onMouseLeave={clearTitle}>{highlightParts(plain, highlight)}</div>
 }

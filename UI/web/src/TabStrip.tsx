@@ -45,9 +45,15 @@ export function TabStrip({ tabs, activeId, onSelect, onCreate, onRename, onDelet
   /** `undefined` = no tab has focus, so the active tab owns the single tab stop. */
   const [focusId, setFocusId] = useState<number | null | undefined>(undefined)
   const inputRef = useRef<HTMLInputElement>(null)
+  /** The active tab, kept inside the strip when the window narrows or a tab is added. */
+  const activeRef = useRef<HTMLButtonElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
   /** The tab the menu was opened on; focus returns there when the confirm closes. */
   const confirmReturn = useRef<HTMLElement | null>(null)
+
+  useEffect(() => {
+    activeRef.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }, [activeId, tabs.length])
 
   useEffect(
     () => onOverlayChange(edit != null || menu != null || confirm != null),
@@ -219,6 +225,7 @@ export function TabStrip({ tabs, activeId, onSelect, onCreate, onRename, onDelet
                 return (
                   <Tabs.Trigger
                     key={tab.id ?? 'all'}
+                    ref={tab.id === activeId ? activeRef : undefined}
                     value={tab.id === null ? 'all' : String(tab.id)}
                     className={
                       'tab' +

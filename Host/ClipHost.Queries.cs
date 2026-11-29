@@ -344,8 +344,7 @@ FROM items i WHERE i.id IN ({string.Join(",", names)})";
             bool wrote;
             if (plain)
             {
-                wrote = ClipboardFormats.Write(() => System.Windows.Clipboard.SetText(text),
-                    System.Windows.DataFormats.UnicodeText);
+                wrote = ClipboardFormats.WriteText(text);
             }
             else
             {
@@ -367,13 +366,13 @@ FROM items i WHERE i.id IN ({string.Join(",", names)})";
                     data.SetData(System.Windows.DataFormats.UnicodeText, text);
                     if (!string.IsNullOrEmpty(rich.Rtf)) data.SetData(System.Windows.DataFormats.Rtf, rich.Rtf);
                     if (!string.IsNullOrEmpty(rich.Html)) data.SetData(System.Windows.DataFormats.Html, rich.Html);
+                    ClipboardFormats.MarkPrivate(data);
                     wrote = ClipboardFormats.Write(() => System.Windows.Clipboard.SetDataObject(data, true),
                         System.Windows.DataFormats.UnicodeText);
                 }
                 else
                 {
-                    wrote = ClipboardFormats.Write(() => System.Windows.Clipboard.SetText(text),
-                        System.Windows.DataFormats.UnicodeText);
+                    wrote = ClipboardFormats.WriteText(text);
                 }
             }
 

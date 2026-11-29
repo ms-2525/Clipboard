@@ -409,6 +409,9 @@ mark.hit {
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: thin;
+  scroll-padding-inline-end: 18px;
+  /* The fade is the cue that more tabs sit to the right; without it a clipped tab looks broken. */
+  mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent 100%);
 }
 .tabs-scroll::-webkit-scrollbar {
   height: 6px;
@@ -439,6 +442,10 @@ mark.hit {
   align-items: center;
   gap: 7px;
   transition: background 100ms, color 100ms;
+}
+.tab:focus-visible {
+  outline: 2px solid var(--accent-text);
+  outline-offset: -2px;
 }
 .tab-label {
   min-width: 0;
@@ -713,13 +720,23 @@ mark.hit {
     inset 0 0 0 1px var(--selection-ring),
     var(--shadow-sm);
 }
+.row.selected::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 6px;
+  bottom: 6px;
+  width: 3px;
+  border-radius: 0 2px 2px 0;
+  background: var(--accent-text);
+}
 /* Row anatomy, DESIGN-language §3: index, body (1–9 lines), provenance line.
    The row height is measured by the virtualizer — never fixed here. */
 .row-index {
   flex: 0 0 auto;
-  /* 3ch + 1px per owner: 4-digit indices (1000 clips) spill left harmlessly — right-aligned, so the
-     body column never shifts. */
-  width: calc(3ch + 1px);
+  /* One fixed width for 9, 99, 100 and 1000: 1000 measures ~30 px, so a 3ch box let the last row
+     spill and shift the column. Right-aligned, the body never moves. */
+  width: 31px;
   padding-top: 1px;
   font-size: 11px;
   line-height: 18px;
@@ -926,12 +943,24 @@ mark.hit {
 }
 .clip-rich td,
 .clip-rich th {
+  /* Excel clips at the cell edge; without this a declared narrow column spills into its neighbour. */
+  overflow: hidden;
   padding: 0 10px 0 0;
   vertical-align: top;
 }
 .clip-rich th {
   font-weight: 600;
   text-align: left;
+}
+/*
+ * An Excel sheet whose cells declare no rule of their own still IS a grid. Excel writes `border:none`
+ * on every cell, so a table with no custom borders arrived with no boundaries at all and its values
+ * read as loose text — the reported "copied cells are not showing". The rule lives on the table, not
+ * the cell, so a cell that DOES carry its own Excel border keeps it (an inline rule always wins).
+ */
+.clip-rich table.rich-grid td,
+.clip-rich table.rich-grid th {
+  border: 1px solid var(--hairline);
 }
 .clip-rich img {
   display: block;
@@ -1657,6 +1686,15 @@ mark.hit {
 .editor-page .tiptap p {
   margin: 0 0 10px;
 }
+/*
+ * A paragraph inside a table cell carries no document spacing: the cell already provides Excel's
+ * padding, and the 10px document margin below every cell made each row ~14px taller than the sheet
+ * (measured 33px against Excel's ~19px). Excel's row height is the cell's, not a paragraph's.
+ */
+.editor-page .tiptap td p,
+.editor-page .tiptap th p {
+  margin: 0;
+}
 /* Break marks (¶ for Enter, ↵ for Shift+Enter) live behind the toolbar toggle: without
    .show-breaks the editor renders exactly as before. Marks are ProseMirror decorations —
    never saved, copied or printed. The ¶ is ::after paint (no caret position, Backspace-safe);
@@ -1734,9 +1772,10 @@ mark.hit {
   align-items: center;
   flex-wrap: wrap;
   gap: 8px 10px;
-  margin-top: 22px;
-  padding-top: 12px;
+  margin-top: 0;
+  padding: 10px 16px;
   border-top: 1px solid var(--divider);
+  background: var(--surface);
   min-width: 0;
 }
 .popover {
@@ -2028,10 +2067,18 @@ mark.hit {
   flex: 1;
   min-width: 0;
 }
+/*
+ * A pasted table keeps the column widths it was copied with, but those widths are Excel's MINIMUMS,
+ * not caps. `table-layout: fixed` turned them into caps: a copied `Remarks` column is 48pt and holds
+ * long sentences, so the column stayed 64px and every value was cut off ("column too small and not
+ * expandable"). `max-content` lets a wide value widen its column instead of being clipped, while
+ * `min-width` on each cell, carried from Excel, keeps the narrow `########` column narrow.
+ */
 .editor-page .tiptap table {
   border-collapse: collapse;
-  table-layout: fixed;
-  width: 100%;
+  table-layout: auto;
+  width: max-content;
+  max-width: 100%;
   margin: 12px 0;
 }
 .editor-page .tiptap th,
@@ -2040,6 +2087,11 @@ mark.hit {
   padding: 6px 8px;
   vertical-align: top;
   min-width: 40px;
+}
+/* A too-wide table scrolls inside the editor instead of widening the page. TipTap wraps every
+   table in .tableWrapper; without this the wrapper grows past the page and the layout breaks. */
+.editor-page .tiptap .tableWrapper {
+  overflow-x: auto;
 }
 .editor-page .tiptap th {
   background: var(--field);
@@ -2433,8 +2485,24 @@ mark.hit {
 }
 .storage-meter-fill {
   height: 100%;
+  min-width: 6px;
   border-radius: 999px;
   background: var(--accent);
+}
+/* The shortcut matrix is long; two columns keep the pane within a screen or two instead of 3.5. */
+.shortcut-groups {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0 24px;
+  align-items: start;
+}
+.shortcut-groups .set-row {
+  padding: 5px 0;
+}
+@media (max-width: 620px) {
+  .shortcut-groups {
+    grid-template-columns: 1fr;
+  }
 }
 @keyframes pane-in {
   from {
@@ -2483,10 +2551,11 @@ mark.hit {
     width: auto;
     align-self: stretch;
     flex-direction: row;
-    overflow-x: auto;
+    flex-wrap: wrap;
+    overflow: visible;
     border-right: 0;
     border-bottom: 1px solid var(--divider);
-    padding: 0 0 10px;
+    padding: 0 0 8px;
     position: sticky;
     top: -2px;
     z-index: 1;
@@ -2495,6 +2564,8 @@ mark.hit {
     width: auto;
     white-space: nowrap;
     flex-shrink: 0;
+    min-height: 32px;
+    padding: 6px 10px;
   }
 }
 @media (max-width: 520px) {

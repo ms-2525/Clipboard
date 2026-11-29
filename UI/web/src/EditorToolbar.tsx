@@ -39,8 +39,7 @@ interface Props {
 }
 
 /**
- * The Change-case menu. Word characters match the legacy editor's rule
- * (Core\TextCase): letters, digits, apostrophes.
+ * The Change-case menu. Word characters are letters, digits and apostrophes.
  */
 const MINOR_WORDS = new Set([
   'a', 'an', 'and', 'as', 'at', 'but', 'by', 'for', 'if', 'in', 'is', 'of', 'on', 'or',

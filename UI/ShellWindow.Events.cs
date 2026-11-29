@@ -168,14 +168,6 @@ namespace Clip.UI
             if (_pageReady) Emit("hotkeyFailed", new { combo });
         }
 
-        /// <summary>A clear reloads the page: the page has no "history was cleared" reducer yet.</summary>
-        internal void NotifyCleared()
-        {
-            Emit("cleared", new { });
-            try { Web.CoreWebView2?.Reload(); }
-            catch (InvalidOperationException) { } // browser already tearing down: the next launch starts clean
-        }
-
         public void NotifyThemeChanged(string theme) => Emit("themeChanged", new { theme });
 
         void Emit(string name, object data)

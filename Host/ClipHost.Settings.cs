@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Reflection;
 using System.Text.Json;
+using System.Threading.Tasks;
 using Clip.Core;
 using Clip.Interop;
 using Microsoft.Win32;
@@ -66,7 +67,7 @@ namespace Clip.Host
                     width = n.Width,
                     height = n.Height,
                     maxLines = n.MaxLines,
-                    size = n.Size,
+                    durationSec = Math.Clamp((int)Math.Round(n.DurationMs / 1000.0), 1, 10),
                     position = n.Position
                 }
             };
@@ -165,12 +166,15 @@ namespace Clip.Host
             int? width = IntOrNull(n, "width");
             int? height = IntOrNull(n, "height");
             int? lines = IntOrNull(n, "maxLines");
-            int? size = IntOrNull(n, "size");
+            int? durationSec = IntOrNull(n, "durationSec");
+            int? durationMs = IntOrNull(n, "durationMs");
+            IntOrNull(n, "size"); // legacy scaler: accepted so old payloads don't throw, otherwise ignored
             string position = Choice(n, "position", null, "bottom-right", "bottom-left", "top-right", "top-left");
             if (width.HasValue) _cfg.Notification.Width = Math.Clamp(width.Value, 240, 900);
             if (height.HasValue) _cfg.Notification.Height = Math.Clamp(height.Value, 60, 700);
-            if (lines.HasValue) _cfg.Notification.MaxLines = Math.Clamp(lines.Value, 1, 30);
-            if (size.HasValue) _cfg.Notification.Size = Math.Clamp(size.Value, 0, 10);
+            if (lines.HasValue) _cfg.Notification.MaxLines = Math.Clamp(lines.Value, 1, 10);
+            if (durationMs.HasValue) _cfg.Notification.DurationMs = Math.Clamp(durationMs.Value, 1000, 10_000);
+            if (durationSec.HasValue) _cfg.Notification.DurationMs = Math.Clamp(durationSec.Value, 1, 10) * 1000;
             if (position != null) _cfg.Notification.Position = position;
         }
 
@@ -254,6 +258,10 @@ namespace Clip.Host
         object ClearHistory(JsonElement p)
         {
             _store.Clear();
+            // The session undo buffer still holds full image/format blobs and would restore a clip the user
+            // just cleared. Clearing means clearing: drop the buffer with the rows.
+            _deleted.Clear();
+            SetPlainMode(false);
             OnUi(() => Emit("cleared", new { }));
             return new { cleared = true };
         }
@@ -313,35 +321,65 @@ namespace Clip.Host
         /// The image editor's "Re-read text": runs Windows OCR over the stored PNG and replaces the
         /// row's text, even when the user edited it (the click is the consent). Image, formats and kind
         /// are untouched, so paste and export keep working; only the searchable text changes.
+        /// The read is queued on the process-wide OCR consumer and the reply lands on the UI thread: a big
+        /// screenshot must not block the shell or the hotkey while Windows reads it.
         /// </summary>
-        object ReOcr(JsonElement p)
+        void BeginReOcr(string id, JsonElement p)
         {
-            long id = Long(p, "id");
-            var stored = _store.GetImage(id);
-            if (stored == null) throw new ArgumentException("no clip with id " + id);
-            if (!string.Equals(stored.Kind, "image", StringComparison.OrdinalIgnoreCase) || stored.Image == null)
-                throw new InvalidOperationException("Only an image clip can be re-read.");
-            OcrResult result;
-            using (var ocr = new OcrService())
-                result = ocr.TryRead(stored.Image);
-            switch (result.Status)
+            long clipId;
+            byte[] image;
+            try
             {
-                case OcrStatus.Ok:
-                    if (!_store.OverwriteOcrText(id, result.Text))
-                        throw new InvalidOperationException("That clip no longer exists.");
-                    OnUi(() =>
-                    {
-                        var dto = ReadDto(_dbPath, id, _pinnedTabId);
-                        if (dto != null) Emit("edited", dto);
-                    });
-                    return new { text = result.Text, words = result.Words };
-                case OcrStatus.NoText:
-                    throw new InvalidOperationException("No text found in this image.");
-                case OcrStatus.LanguageNotAvailable:
-                    throw new InvalidOperationException("No text-recognition language is installed on this PC.");
-                default:
-                    throw new InvalidOperationException("Text recognition failed for this image.");
+                clipId = Long(p, "id");
+                var stored = _store.GetImage(clipId);
+                if (stored == null) throw new ArgumentException("no clip with id " + clipId);
+                if (!string.Equals(stored.Kind, "image", StringComparison.OrdinalIgnoreCase) || stored.Image == null)
+                    throw new InvalidOperationException("Only an image clip can be re-read.");
+                image = stored.Image;
             }
+            catch (Exception ex)
+            {
+                Reply(Error(id, ex));
+                return;
+            }
+
+            // The shared instance, never a second one: OcrService's queue and its single consumer are
+            // process-wide, so a throwaway object here would only have been a second route to the same
+            // work. The read is awaited off the UI thread, so the shell and the hotkey stay responsive.
+            OcrService.Shared.TryReadAsync(image).ContinueWith(task =>
+            {
+                if (task.Status != TaskStatus.RanToCompletion)
+                {
+                    OnUi(() => Reply(Error(id, new InvalidOperationException("Text recognition failed for this image."))));
+                    return;
+                }
+                var result = task.Result;
+                OnUi(() =>
+                {
+                    switch (result.Status)
+                    {
+                        case OcrStatus.Ok:
+                            if (!_store.OverwriteOcrText(clipId, result.Text))
+                            {
+                                Reply(Error(id, new InvalidOperationException("That clip no longer exists.")));
+                                return;
+                            }
+                            var dto = ReadDto(_dbPath, clipId, _pinnedTabId);
+                            if (dto != null) Emit("edited", dto);
+                            Reply(Ok(id, new { text = result.Text, words = result.Words }));
+                            break;
+                        case OcrStatus.NoText:
+                            Reply(Error(id, new InvalidOperationException("No text found in this image.")));
+                            break;
+                        case OcrStatus.LanguageNotAvailable:
+                            Reply(Error(id, new InvalidOperationException("No text-recognition language is installed on this PC.")));
+                            break;
+                        default:
+                            Reply(Error(id, new InvalidOperationException("Text recognition failed for this image.")));
+                            break;
+                    }
+                });
+            }, TaskScheduler.Default);
         }
 
         // ---- storage usage ---------------------------------------------------------------

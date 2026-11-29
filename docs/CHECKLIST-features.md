@@ -1,5 +1,13 @@
 # Clip — Feature Verification Checklist (open items only)
 
+**Status 28 Nov (buyer audit):** 34 rows live — **17 PASS · 1 FAIL · 16 NOT RUN**. The audit fixed three
+of the four FAILs: **Esc in the editor and in Settings no longer hides the shell** (live 28 Nov on a
+published exe, isolated profile: both left the popup visible), the **5 MB image work is off the UI
+thread** (decode/thumbnail/SHA-256 on `Task.Run`, `CaptureService.cs:238`), and **over-budget clipboard
+formats are named in a toast** (standard formats are named; unnamed registered formats are still
+skipped). Cold first popup remains FAIL/unmeasured on this artifact. Full findings and fixes:
+`docs\AUDIT-buyer-2026-11-28.md`.
+
 **Status 25 Nov (live acceptance 3):** 34 rows live — **14 PASS · 4 FAIL · 16 NOT RUN**. Four rows that can no
 longer fail moved to `docs\CHECKLIST-archive.md` (WPF-era clamp, identity tile, `CanContentScroll`, the
 WPF search swap). PASS means the named evidence exists and was read; a builder never signs a `[U]` row.
@@ -56,15 +64,16 @@ Harness sources are in `%TEMP%\opencode\` (scratch, not committed): `s17\verify-
 - [x] **PASS** — [U] **F2 from search opens the editor on the selected clip**; a clean editor closes on
       F2 with no prompt; after typing one character F2 shows **“Discard changes?”** and does not close.
       Live 25 Nov, same exe (`80-a7-f2-editor-app.png`, `81-a8-clean-f2-closed-app.png`,
-      `82-a8-dirty-f2-prompt-app.png`). **The Esc-after-prompt step fails** — see the cascade row below.
-- [ ] **FAIL** — [L] **Esc cascade in one order**: IME → editor discard prompt → tab-delete confirm
-      → tab-name editor → Ctrl+M picker → F2 editor → clear search → hide popup. Live 25 Nov pass 3 on
-      `221D045B…0548`: the list step is now **fixed** — with `stripe` typed, one Esc cleared the query and
-      kept the popup (7 rows back), a second Esc hid it, and the next open was empty
-      (`10-esc-typed-stripe.png` → `11-esc1-stays.png` → `12-esc2-hidden.png` → `13-reopen-empty.png`). The
-      overlay steps are **not** fixed: Esc in the editor (clean and at the `Discard changes?` prompt) and Esc
-      in Settings still hid the whole shell at +120 ms (`23-after-editor-esc.png`, `32-settings-esc-120ms.png`),
-      focus `<none>`. One keystroke is acted on twice (overlay handler + page-level handler).
+      `82-a8-dirty-f2-prompt-app.png`). The Esc-after-prompt step was fixed on 28 Nov — see the cascade row below.
+- [x] **PASS** — [L] **Esc cascade in one order**: IME → editor discard prompt → tab-delete confirm
+      → tab-name editor → Ctrl+M picker → F2 editor → clear search → hide popup. Live 28 Nov on the
+      rebuilt exe (isolated profile): the list step was already fixed on 25 Nov (with `stripe` typed,
+      one Esc cleared the query and kept the popup; a second hid it), and the two overlay steps are now
+      fixed too — **Esc in the editor left the shell visible** (`08-editor.png` → `09-after-editor-esc.png`)
+      and **Esc in Settings left the shell visible** (`10-after-settings-esc.png`). The page's key matrix
+      now stands down behind every overlay (`App.tsx:1041` includes the storage notice as well), so one
+      keystroke is no longer acted on twice. The full ordered walk (IME and tab-confirm included) is
+      still the IME row's and the owner's manual pass.
 - [ ] **NOT RUN** — [U] Selection stays stable when a live capture arrives while the popup is open.
       No fresh screenshots.
 
@@ -103,8 +112,9 @@ Harness sources are in `%TEMP%\opencode\` (scratch, not committed): `s17\verify-
       OCR text never being safe to read amounts from, and Excel's leading-zero CSV behaviour. Live 25 Nov
       pass 3, `221D045B…0548`: `31-settings-open.png` and `93-settings-from-tray.png` (UIA reads all four
       lines); `USER_GUIDE.md` remains the long form.
-- [ ] **FAIL** — [L] Image decode/encode + SHA-256 of a 5 MB PNG moved off the UI thread. Capture still
-      decodes, encodes and hashes on the dispatcher thread (`AUDIT-release-logic-2` §4).
+- [x] **PASS** — [L] Image decode/encode + SHA-256 of a 5 MB PNG moved off the UI thread. The clipboard
+      read stays on the dispatcher (it must), and `BuildImage` — decode, thumbnail, DIB re-encode and
+      `SHA256.HashData` — runs on a worker (`CaptureService.cs:238`); the old audit predates the port.
 - [ ] **NOT RUN** — [L] Memory discipline: a 200-row list carries thumbs only; full PNGs load on demand.
       The list holds no image blob (code) but this was not measured.
 
@@ -132,11 +142,12 @@ Harness sources are in `%TEMP%\opencode\` (scratch, not committed): `s17\verify-
       `221D045B…0548`: visible at 1.9 s and 2.6 s after process start, not yet at 1.2 s; toast window
       **477x116 px at 1419,988** (`02-firstrun-1900.png`, `03-firstrun-2600.png`). The same profile then
       opened on `No clips yet` (`06-warm-show.png`), proving it was a first run.
-- [ ] **FAIL** — [L] Skipped captures (oversized image, over-budget clipboard) raise a notice — never
-      vanish. Half shipped: an oversized image now reaches the quiet `Skipped` toast end to end (page
-      `aba6c71`, host `5d56b53`, injected headless — `%TEMP%\opencode\chrome-signoff\
-      skipped-toast-900x700-light.png`); a clipboard whose formats exceed `MaxItemBytes` still loses those
-      blobs silently in `ClipboardFormats.Snapshot`, with no toast.
+- [x] **PASS** — [L] Skipped captures (oversized image, over-budget clipboard) raise a notice — never
+      vanish. An oversized image reaches the quiet `Skipped` toast end to end, and a format over
+      `MaxItemBytes` is now **named** (`SymbolicLink`, `Tiff`, `WaveAudio`, …) and counted against the
+      budget before it is copied into memory (`ClipboardFormats.Snapshot`); `CaptureService` turns the
+      names into the toast (`CaptureService.cs:136-144`). Limit: an unnamed registered clipboard format
+      is still skipped without a notice.
 
 ## 7. (Retired with the WPF list — moved to the archive)
 
@@ -213,22 +224,21 @@ scripting, diff, QR, image editor.
 
 ## 11. Release gate (this file)
 
-Not PASS here: **4 FAIL** — cold first popup (warm is now 177-216 ms; cold stays unmeasured), 5 MB PNG
-off-thread, skipped-capture notice, Esc cascade (the list step is fixed; the editor/Settings overlays still
-hide the shell). **16 NOT RUN** — blocked on a real clipboard/IME/second monitor, a clean desktop, or a
+Not PASS here: **1 FAIL** — cold first popup (warm is 177-216 ms; cold stays unmeasured on the rebuilt
+artifact). **16 NOT RUN** — blocked on a real clipboard/IME/second monitor, a clean desktop, or a
 fresh pair of eyes; the four that matter most for the release feel are the cold first popup (§1), the live
 paste matrix (§3), the F2 open cost (§4) and the 1,000-item acceptance (§8). Tab CRUD, full-body search and
 the export shell have **no row in this file**; they are proven in `AUDIT-release-logic-2` §1.1–§1.3 (9/9
 export, 11/11 search, 22/22 tabs) and tracked in `BUILD-TRACKER.md` S12/S13.
 
-## 12. Final tally (25 Nov live acceptance 3)
+## 12. Final tally (28 Nov buyer audit)
 
-**34 rows — 14 PASS · 4 FAIL · 16 NOT RUN.**
+**34 rows — 17 PASS · 1 FAIL · 16 NOT RUN.**
 
 | Status | Rows |
 |---|---|
-| PASS | Ctrl+↑/↓ time sections · CF_HTML offsets (harness) · **plain paste (harness + real shell)** · Ctrl+Shift+←/→ tab move · writes only its folder + `%APPDATA%` · corrupt-DB recovery (headless notice) · **v2 row contract (fresh pass)** · `ClipTags` 28/28 (harness) · **search → Enter paste (live)** · **F2 from search (live)** · **on-screen Known limits (live)** · **first-run hint (live)** · **Settings → Preview native toast (live)** · **toast auto-fit at 150 % (live)** |
-| FAIL | **cold first popup (unmeasured cold; warm 177-216 ms)** · 5 MB PNG off-thread · skipped-capture notice · **Esc cascade (list fixed, overlays still hide the shell)** |
+| PASS | Ctrl+↑/↓ time sections · CF_HTML offsets (harness) · **plain paste (harness + real shell)** · Ctrl+Shift+←/→ tab move · writes only its folder + `%APPDATA%` · corrupt-DB recovery (headless notice) · **v2 row contract (fresh pass)** · `ClipTags` 28/28 (harness) · **search → Enter paste (live)** · **F2 from search (live)** · **on-screen Known limits (live)** · **first-run hint (live)** · **Settings → Preview native toast (live)** · **toast auto-fit at 150 % (live)** · **Esc cascade, editor + Settings (live 28 Nov)** · **5 MB PNG work off-thread** · **over-budget format notice (named formats)** |
+| FAIL | **cold first popup (unmeasured cold; warm 177-216 ms)** |
 | NOT RUN | IME · selection-vs-capture (`[U]`) · live paste matrix · remote images (`[U]`) · F2 editor after port (`[U]`) · F2 open cost · RTF-only clips (`[U]`) · thumbs-only memory · Ctrl+P live · re-copy twice (`[U]`) · one-pass acceptance · 1,000-item acceptance · digits after tab switch · 1/10/30-line + tooltip (`[U]`) · mixed-height virtualizer · full keyboard matrix |
 
 ## 13. What still needs the owner

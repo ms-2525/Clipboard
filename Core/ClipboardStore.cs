@@ -90,9 +90,13 @@ namespace Clip.Core
             {
                 conn.Open();
                 // WAL + NORMAL: 100 autocommit inserts measured 444-465 ms before, 10-15 ms after.
+                // busy_timeout turns a locked database into a 3-second wait instead of the 30-second
+                // provider default, so one busy reader can never freeze the shell for half a minute.
                 using (var pragma = conn.CreateCommand())
                 {
-                    pragma.CommandText = "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;";
+                    pragma.CommandText = "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; " +
+                                         "PRAGMA busy_timeout=3000; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-8000; " +
+                                         "PRAGMA secure_delete=ON;";
                     pragma.ExecuteNonQuery();
                 }
                 CreateSchema(conn);
@@ -157,16 +161,16 @@ DELETE FROM item_formats WHERE item_id NOT IN (SELECT id FROM items)";
 
             // ix_list is the old clock-order definition on databases from before sort_seq. Its key order cannot
             // provide ORDER BY sort_seq DESC, id DESC, so rebuild it once. One covering index answers the whole
-            // list (metadata + preview + body length), so opening the popup or switching tabs never reads a payload
-            // blob; captured_at stays a trailing column because Query returns it. The 1200 literal must stay
-            // identical to ClipboardStore.PreviewChars and the substr() in Query.
-            if (!IndexHasColumn(conn, "ix_list", "sort_seq"))
+            // list (metadata + preview + body length + size), so opening the popup or switching tabs never reads
+            // a payload blob or a table row; captured_at stays a trailing column because Query returns it. The
+            // 1200 literal must stay identical to ClipboardStore.PreviewChars and the substr() in Query.
+            if (!IndexHasColumn(conn, "ix_list", "sort_seq") || !IndexHasColumn(conn, "ix_list", "size_bytes"))
             {
                 using var cmd = conn.CreateCommand();
                 cmd.CommandText = @"
 DROP INDEX IF EXISTS ix_list;
 CREATE INDEX ix_list ON items(tab_id, sort_seq DESC, id DESC, kind, app_name,
-  window_title, uris, substr(text,1,1200), length(text), captured_at);";
+  window_title, uris, substr(text,1,1200), length(text), captured_at, size_bytes);";
                 cmd.ExecuteNonQuery();
             }
 

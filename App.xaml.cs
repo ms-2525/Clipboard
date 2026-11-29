@@ -34,7 +34,25 @@ namespace Clip
             // RTF byte envelopes need the legacy code pages on .NET; register before any RTF render.
             Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
             LogFatalErrors();
-            StartV2Shell(e.Args);
+            try
+            {
+                StartV2Shell(e.Args);
+            }
+            catch (Exception ex)
+            {
+                // An unwritable profile (roaming folder on a read-only share, locked by policy) used to leave
+                // the process running with no window and no explanation. Say which folder failed.
+                LogCrash("startup", ex);
+                try
+                {
+                    MessageBox.Show(
+                        "Clip could not start because its data folder is not writable:" +
+                        Environment.NewLine + Environment.NewLine + Config.DataDir,
+                        Product, MessageBoxButton.OK, MessageBoxImage.Error);
+                }
+                catch (Exception) { } // no message pump yet: a silent exit beats a second crash
+                Shutdown();
+            }
         }
 
         /// <summary>
@@ -48,12 +66,19 @@ namespace Clip
             System.Threading.Tasks.TaskScheduler.UnobservedTaskException += (s, e) => LogCrash("task", e.Exception);
         }
 
-        static void LogCrash(string source, Exception ex)
+        internal static void LogCrash(string source, Exception ex)
         {
             try
             {
                 Directory.CreateDirectory(Config.DataDir);
-                File.AppendAllText(Path.Combine(Config.DataDir, "crash.log"),
+                string path = Path.Combine(Config.DataDir, "crash.log");
+                // One previous generation only: a crash loop must not grow the file without bound.
+                try
+                {
+                    if (new FileInfo(path).Length > 1_000_000) File.Move(path, path + ".1", overwrite: true);
+                }
+                catch (IOException) { } // another writer owns it; appending is still useful
+                File.AppendAllText(path,
                     $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} [{source}] {ex}{Environment.NewLine}{Environment.NewLine}");
             }
             catch (IOException) { } // a crash log that itself crashes is worse than no crash log

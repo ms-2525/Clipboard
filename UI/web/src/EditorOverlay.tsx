@@ -7,11 +7,13 @@ import StarterKit from '@tiptap/starter-kit'
 import { BackgroundColor, Color, FontFamily, FontSize, TextStyle } from '@tiptap/extension-text-style'
 import Highlight from '@tiptap/extension-highlight'
 import { TableKit } from '@tiptap/extension-table'
+import { ExcelTableCell, ExcelTableHeader, ExcelTableRow, primeSheetFrom } from './excelTable'
 import TaskList from '@tiptap/extension-task-list'
 import TaskItem from '@tiptap/extension-task-item'
 import { EditorToolbar, type EditorPop } from './EditorToolbar'
 import { BreakMarks, handleBreakBackspace } from './breakMarks'
 import { cfHtmlFragment } from './rich'
+import { isTableText, tsvTableHtml } from './tsvTable'
 import type { ClipBody, ClipItem } from './host'
 import { formatTime, type TimeFormat } from './format'
 import { IconCheck, IconClose, IconWarning } from './icons'
@@ -41,6 +43,13 @@ const textToHtml = (text: string) =>
     .split(/\r?\n/)
     .map((line) => (line.trim() ? `<p>${escapeHtml(line)}</p>` : '<p></p>'))
     .join('')
+
+/**
+ * A clip with no HTML table body: cells still have to be cells. A tab-separated grid becomes a real
+ * table so the browser aligns the columns and an edit keeps them (the save path writes TSV back out);
+ * anything else stays paragraphs, exactly as before.
+ */
+const bodyToHtml = (text: string) => (isTableText(text) ? tsvTableHtml(text) ?? textToHtml(text) : textToHtml(text))
 
 const kindLabel = (kind: ClipItem['kind']) =>
   kind === 'rich'
@@ -164,7 +173,16 @@ export function EditorOverlay({ clip, timeFormat, getItem, getImage, onSave, onS
       FontSize,
       ClipBlockFont,
       Highlight.configure({ multicolor: true }),
-      TableKit.configure({ table: { resizable: false } }),
+      // Excel's cell fills/rules live in a <style> block; the stock cell keeps none of it.
+      TableKit.configure({
+        table: { resizable: false },
+        tableCell: false,
+        tableHeader: false,
+        tableRow: false,
+      }),
+      ExcelTableCell,
+      ExcelTableHeader,
+      ExcelTableRow,
       TaskList,
       TaskItem.configure({ nested: true }),
       BreakMarks,
@@ -193,8 +211,18 @@ export function EditorOverlay({ clip, timeFormat, getItem, getImage, onSave, onS
     // the skip never strands the loading state.
     if (clip.id === loadedId.current && editor.getHTML() !== baseline.current) return
     let cancelled = false
-    setLoading(true)
-    setError('')
+    // The document as it stood when the read started. A save landing a moment ago opens a window
+    // where the body is still identical, so the guard above cannot see the keystroke that arrives
+    // while getItem is in flight; comparing again after the await does.
+    const before = editor.getHTML()
+    // Only the first open shows a loading state. A refresh of the clip already on screen must stay
+    // silent: swapping the editor for a loader blurs it, and keystrokes typed during that beat are
+    // lost before the reload puts the body back.
+    const firstLoad = loadedId.current !== clip.id
+    if (firstLoad) {
+      setLoading(true)
+      setError('')
+    }
     void (async () => {
       let body: ClipBody | null = null
       try {
@@ -203,19 +231,35 @@ export function EditorOverlay({ clip, timeFormat, getItem, getImage, onSave, onS
         // A body the host cannot read still opens: the list preview is the best text there is.
       }
       if (cancelled) return
+      // Typing that landed while the read was in flight wins over the stored body: it is
+      // unsaved work, and the next save persists it.
+      if (editor.getHTML() !== before) {
+        if (firstLoad) setLoading(false)
+        return
+      }
       // getItem carries the whole stored body (never the list preview), so a truncated clip edits in full.
-      const html = body?.html ? cfHtmlFragment(body.html) : textToHtml(body?.text ?? clip.text ?? '')
-      editor.commands.setContent(html || '<p></p>', { emitUpdate: false })
-      // The programmatic load is not an undo step: rebuild the state with the same
-      // doc and plugins so a clean Ctrl+Z is a no-op instead of wiping the body.
-      editor.view.updateState(
-        EditorState.create({ schema: editor.schema, doc: editor.state.doc, plugins: editor.state.plugins }),
-      )
+      const html = body?.html ? cfHtmlFragment(body.html) : bodyToHtml(body?.text ?? clip.text ?? '')
+      // Excel keeps every cell's look in a <style> block; resolve it before the cells are parsed,
+      // or each td arrives without its class and the grid opens unstyled.
+      primeSheetFrom(html)
+      // A same-clip refresh (the list reloading after a save) must not rewrite an identical
+      // document or move the caret: the save already wrote exactly this body, and stealing focus
+      // mid-typing put the next keystrokes at the start of the clip.
+      if (editor.getHTML() !== html) {
+        editor.commands.setContent(html || '<p></p>', { emitUpdate: false })
+        // The programmatic load is not an undo step: rebuild the state with the same
+        // doc and plugins so a clean Ctrl+Z is a no-op instead of wiping the body.
+        editor.view.updateState(
+          EditorState.create({ schema: editor.schema, doc: editor.state.doc, plugins: editor.state.plugins }),
+        )
+      }
       baseline.current = editor.getHTML()
       loadedId.current = clip.id
       setDirty(false)
-      setLoading(false)
-      requestAnimationFrame(() => editor.commands.focus('start'))
+      if (firstLoad) {
+        setLoading(false)
+        requestAnimationFrame(() => editor.commands.focus('start'))
+      }
     })()
     return () => {
       cancelled = true
@@ -310,8 +354,11 @@ export function EditorOverlay({ clip, timeFormat, getItem, getImage, onSave, onS
         setSaving(false)
         return false
       }
-      baseline.current = editor.getHTML()
-      setDirty(false)
+      // The baseline is the snapshot that was just written, never the live document: a keystroke
+      // that landed while the host was saving is unsaved work, and the post-save reload must skip
+      // it instead of wiping it.
+      baseline.current = html
+      setDirty(editor.getHTML() !== html)
       setConfirmConvert(false)
       onSaved()
       setSaving(false)
@@ -560,23 +607,24 @@ export function EditorOverlay({ clip, timeFormat, getItem, getImage, onSave, onS
                   </div>
                 </>
               )}
-              <div className="editor-foot">
-                <span className="t-meta">
-                  {characterCount.toLocaleString()} {characterCount === 1 ? 'character' : 'characters'}
-                </span>
-                {clip.tags.map((id) => (
-                  <span key={id} className="chip tag">
-                    {id}
-                  </span>
-                ))}
-                <span className="spacer" />
-                <span className="t-meta">{dirty ? 'Unsaved changes' : 'Saved to this clip'}</span>
-                <span className="hint editor-foot-hint">
-                  <span className="keycap">Ctrl+S</span> Save
-                  <span className="keycap" style={{ marginLeft: 8 }}>Esc</span> Close
-                </span>
-              </div>
             </div>
+          </div>
+          {/* Outside the scrolling sheet: the count, save state and keycaps stay visible on a long clip. */}
+          <div className="editor-foot">
+            <span className="t-meta">
+              {characterCount.toLocaleString()} {characterCount === 1 ? 'character' : 'characters'}
+            </span>
+            {clip.tags.map((id) => (
+              <span key={id} className="chip tag">
+                {id}
+              </span>
+            ))}
+            <span className="spacer" />
+            <span className="t-meta">{dirty ? 'Unsaved changes' : 'Saved to this clip'}</span>
+            <span className="hint editor-foot-hint">
+              <span className="keycap">Ctrl+S</span> Save
+              <span className="keycap" style={{ marginLeft: 8 }}>Esc</span> Close
+            </span>
           </div>
         </Dialog.Content>
       </Dialog.Portal>

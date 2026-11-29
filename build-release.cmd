@@ -35,6 +35,14 @@ if "%webbuild%"=="1" (
 )
 if not exist "%~dp0UI\web\dist\index.html" goto webfailed
 
+rem ---- 1b. stamp the page: the exe check must prove THIS build, not any page with the marker ----
+for /f "delims=" %%B in ('node "%~dp0UI\web\scripts\stamp-build.mjs"') do set buildstamp=%%B
+if not defined buildstamp (
+    echo ERROR: the web page could not be stamped. Nothing was built.
+    pause
+    exit /b 1
+)
+
 rem ---- 2. stop every running copy ----------------------------------------------------
 echo Stopping every running copy of Clip...
 taskkill /IM Clip.exe /F >nul 2>&1
@@ -73,6 +81,16 @@ if errorlevel 1 (
     pause
     exit /b 1
 )
+rem The marker above exists in EVERY build. The stamp is what proves this exe has THIS page; a stale
+rem page used to pass the name-only check and ship an old UI.
+findstr /M /C:"clip-build content=%buildstamp%" "%~dp0dist\Clip.exe" >nul
+if errorlevel 1 (
+    echo ERROR: the exe embeds a different web page (stamp %buildstamp% not found).
+    echo The page and the exe are out of step; nothing was started.
+    pause
+    exit /b 1
+)
+echo Embedded page build: %buildstamp%
 echo.
 echo Embedded page: clip.assets.web/index.html
 echo Portable exe: dist\Clip.exe ^(%exesize% bytes, runs with no .NET installed^)

@@ -23,6 +23,7 @@ namespace Clip.Core
         readonly OcrService _ocr = new OcrService();
         readonly Dispatcher _ui = Dispatcher.CurrentDispatcher;
         uint _suppressed;
+        int _retries;
 
         public event Action<ClipboardItem> Captured;
 
@@ -34,6 +35,7 @@ namespace Clip.Core
         const long MaxPixels = 50_000_000;
         const int MaxDimension = 16384;
         const int DebounceMs = 100;
+        const int MaxRetries = 2;
         const int ThumbMaxPx = 96;
         const double BytesPerMb = 1048576.0;
 
@@ -54,7 +56,7 @@ namespace Clip.Core
         /// <summary>Clipboard change: (re)start the debounce so a burst collapses into one read of the final state.</summary>
         internal void OnChanged()
         {
-            if (_suppressed != 0 && GetClipboardSequenceNumber() == _suppressed) return;
+            if (_suppressed != 0 && NativeMethods.GetClipboardSequenceNumber() == _suppressed) return;
             _debounce.Stop();
             _debounce.Start();
         }
@@ -63,18 +65,18 @@ namespace Clip.Core
         internal void Capture()
         {
             // Re-checked at fire time: a change the debounce already queued may have been our own paste.
-            if (_suppressed != 0 && GetClipboardSequenceNumber() == _suppressed) return;
+            if (_suppressed != 0 && NativeMethods.GetClipboardSequenceNumber() == _suppressed) { _retries = 0; return; } // intentional: own paste never toasts
 
             foreach (var format in _cfg.IgnoreFormats)
-                if (IsClipboardFormatAvailable(RegisterClipboardFormat(format))) return;
+                if (IsClipboardFormatAvailable(NativeMethods.RegisterClipboardFormat(format))) { _retries = 0; return; } // intentional: password-manager opt-out, no history row
 
             string text;
             try { text = System.Windows.Clipboard.GetText(); }
-            catch { return; } // clipboard momentarily owned by another process
+            catch { RetryLocked(); return; } // transient lock: re-arm debounce for one bounded retry
 
             if (!string.IsNullOrEmpty(text))
             {
-                if (text.Trim().Length < _cfg.MinTextLength) return;
+                if (text.Trim().Length < _cfg.MinTextLength) { _retries = 0; return; } // intentional: below MinTextLength, no history row
 
                 var (app, title) = ForegroundApp.Get();
                 var item = new ClipboardItem
@@ -92,7 +94,8 @@ namespace Clip.Core
             else
             {
                 // A file copy has no text, so it is checked before the image path. The path list doubles as searchable text.
-                var files = TryGetFileList();
+                var files = TryGetFileList(out bool filesLocked);
+                if (filesLocked) { RetryLocked(); return; } // transient lock: re-arm debounce for one bounded retry
                 if (files != null)
                 {
                     var list = string.Join(Environment.NewLine, files);
@@ -115,8 +118,9 @@ namespace Clip.Core
         }
 
         /// <summary>Clipboard file list (CF_HDROP), or null when it holds none.</summary>
-        static string[] TryGetFileList()
+        static string[] TryGetFileList(out bool locked)
         {
+            locked = false;
             try
             {
                 if (!System.Windows.Clipboard.ContainsFileDropList()) return null;
@@ -126,24 +130,48 @@ namespace Clip.Core
                 paths.CopyTo(list, 0);
                 return list;
             }
-            catch { return null; } // clipboard locked mid-read
+            catch { locked = true; return null; } // clipboard locked mid-read: caller retries
+        }
+
+        /// <summary>Clipboard was locked mid-read: re-arm the debounce once, up to MaxRetries, then drop.</summary>
+        void RetryLocked()
+        {
+            if (_retries < MaxRetries) { _retries++; _debounce.Stop(); _debounce.Start(); }
+            else _retries = 0;
         }
 
         void Store(ClipboardItem item)
         {
-            // Every original format rides along when it fits the budget: Excel gets Biff12 back, Word RTF/HTML, browsers HTML.
-            var dropped = new List<string>();
-            item.Formats = ClipboardFormats.Snapshot(_cfg.MaxItemBytes, dropped, _cfg.IgnoreFormats);
-            // A dropped blob must never vanish silently: name what was too big to keep.
-            if (dropped.Count > 0)
-                Skipped?.Invoke($"Part of the copy was not saved: {string.Join(", ", dropped)} over the {Megabytes(_cfg.MaxItemBytes)} MB clip limit");
-            // A data page that opens but fails on write recovers once inside the store instead of crash-looping (AUDIT P1).
-            _store.WriteWithRecovery(() =>
+            _retries = 0; // a committed read succeeded: the next capture gets a fresh retry budget
+            // An image is its own payload. Snapshotting every format again stored the PNG twice and counted
+            // Excel's/Windows' huge DIB against MaxItemBytes, which raised a false "not saved" toast on an
+            // ordinary screenshot copy. Paste already restores images from the image blob.
+            if (item.Kind != "image")
             {
-                // Exact match already in history: that row takes the fresh snapshot and moves to the top instead of a second copy.
-                if (!_store.TryDedupeMoveToTop(item)) _store.InsertWithFormats(item);
-                _store.EnforceCap(_cfg.MaxItems);
-            });
+                // Every original format rides along when it fits the budget: Excel gets Biff12 back, Word RTF/HTML, browsers HTML.
+                var dropped = new List<string>();
+                item.Formats = ClipboardFormats.Snapshot(_cfg.MaxItemBytes, dropped, _cfg.IgnoreFormats);
+                // A dropped blob must never vanish silently: name what was too big to keep.
+                if (dropped.Count > 0)
+                    Skipped?.Invoke($"Part of the copy was not saved: {string.Join(", ", dropped)} over the {Megabytes(_cfg.MaxItemBytes)} MB clip limit");
+            }
+            try
+            {
+                // A data page that opens but fails on write recovers once inside the store instead of crash-looping (AUDIT P1).
+                _store.WriteWithRecovery(() =>
+                {
+                    // Exact match already in history: that row takes the fresh snapshot and moves to the top instead of a second copy.
+                    if (!_store.TryDedupeMoveToTop(item)) _store.InsertWithFormats(item);
+                    _store.EnforceCap(_cfg.MaxItems);
+                });
+            }
+            catch (Microsoft.Data.Sqlite.SqliteException)
+            {
+                // A busy or read-only database must never take the shell down (the provider would block for its
+                // command timeout, then escape the dispatcher). The copy is simply skipped and the user is told.
+                Skipped?.Invoke("This clip was not saved: the database is busy. Try copying it again.");
+                return;
+            }
             Captured?.Invoke(item);
 
             // After the transaction, never inside it: a skipped capture never reaches Store, and a slow or failed
@@ -201,12 +229,14 @@ namespace Clip.Core
             {
                 if (png.Length > _cfg.MaxImageBytes)
                 {
+                    _retries = 0;
                     Skipped?.Invoke($"Image skipped: {Megabytes(png.Length)} MB over the {Megabytes(_cfg.MaxImageBytes)} MB limit");
                     return;
                 }
                 // Header-only dimension read: a 30000x30000 PNG is rejected before a single pixel is decoded.
                 if (HeaderTooLarge(png, out var reason))
                 {
+                    _retries = 0;
                     Skipped?.Invoke(reason);
                     return;
                 }
@@ -215,15 +245,16 @@ namespace Clip.Core
             {
                 try
                 {
-                    if (!System.Windows.Clipboard.ContainsImage()) return;
+                    if (!System.Windows.Clipboard.ContainsImage()) { _retries = 0; return; } // intentional: empty clipboard holds no image
                     src = System.Windows.Clipboard.GetImage();
                 }
-                catch { return; } // clipboard locked or no bitmap on the clipboard
-                if (src == null) return;
+                catch { RetryLocked(); return; } // transient lock: re-arm debounce for one bounded retry
+                if (src == null) { RetryLocked(); return; } // null after ContainsImage true: lock race, retry
 
                 if (src.PixelWidth > MaxDimension || src.PixelHeight > MaxDimension ||
                     (long)src.PixelWidth * src.PixelHeight > MaxPixels)
                 {
+                    _retries = 0;
                     Skipped?.Invoke("Image skipped: too large");
                     return;
                 }
@@ -365,12 +396,6 @@ namespace Clip.Core
             _listener.Dispose();
             _ocr.Dispose();
         }
-
-        [DllImport("user32.dll")]
-        static extern uint GetClipboardSequenceNumber();
-
-        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-        static extern uint RegisterClipboardFormat(string format);
 
         [DllImport("user32.dll")]
         [return: MarshalAs(UnmanagedType.Bool)]

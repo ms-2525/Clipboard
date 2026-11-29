@@ -25,12 +25,21 @@
     <Compile Include="..\..\Core\ClipboardStore.Items.cs" Link="Prod\Core\ClipboardStore.Items.cs" />
     <Compile Include="..\..\Core\ClipboardStore.Tabs.cs" Link="Prod\Core\ClipboardStore.Tabs.cs" />
     <Compile Include="..\..\Core\ClipExport.cs" Link="Prod\Core\ClipExport.cs" />
+    <Compile Include="..\..\Core\TextGrid.cs" Link="Prod\Core\TextGrid.cs" />
     <Compile Include="..\..\Core\SearchService.cs" Link="Prod\Core\SearchService.cs" />
     <Compile Include="..\..\Core\ClipSearch.cs" Link="Prod\Core\ClipSearch.cs" />
     <Compile Include="..\..\Core\HtmlToMarkdown.cs" Link="Prod\Core\HtmlToMarkdown.cs" />
     <Compile Include="..\..\Core\HtmlToMarkdown.Inline.cs" Link="Prod\Core\HtmlToMarkdown.Inline.cs" />
     <Compile Include="..\..\Core\HtmlToMarkdown.Blocks.cs" Link="Prod\Core\HtmlToMarkdown.Blocks.cs" />
     <Compile Include="..\..\Interop\HtmlFragment.cs" Link="Prod\Interop\HtmlFragment.cs" />
+    <!-- Linkable because they are pure BCL: no WPF, no WinRT. CaptureService (System.Windows.Media)
+         and OcrService (Windows.Media.Ocr) are deliberately absent: this project targets plain
+         net10.0, so linking them would fail to compile. See SPEC-library-substitution.md slice 1. -->
+    <Compile Include="..\..\Core\ClipTags.cs" Link="Prod\Core\ClipTags.cs" />
+    <Compile Include="..\..\Core\Config.cs" Link="Prod\Core\Config.cs" />
+    <!-- The OCR queue POLICY only. OcrService itself stays out (WinRT above); the capacity, drop-oldest
+         and single-consumer rules it uses were extracted into this pure file so they are testable. -->
+    <Compile Include="..\..\Core\OcrQueue.cs" Link="Prod\Core\OcrQueue.cs" />
   </ItemGroup>
 
 </Project>

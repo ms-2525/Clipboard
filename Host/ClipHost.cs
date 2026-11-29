@@ -34,6 +34,14 @@ namespace Clip.Host
         readonly Action _previewToast;
         readonly ModalGate _modals;
 
+        const string HostName = "clip.local";
+
+        /// <summary>
+        /// The vite dev-server origin, set only by a DEBUG build. A shipped shell has no second origin, so the
+        /// bridge accepts its own page and nothing else.
+        /// </summary>
+        internal string DevOrigin { get; set; }
+
         /// <summary>
         /// <paramref name="returnTarget"/> is the last window that owned the foreground before the shell;
         /// <paramref name="hide"/> and <paramref name="show"/> keep the window itself out of this layer, and
@@ -63,6 +71,13 @@ namespace Clip.Host
 
         void OnMessage(object sender, CoreWebView2WebMessageReceivedEventArgs e)
         {
+            // Only the shell's own page may call the bridge (plus the dev server in a developer build and the
+            // no-bundle fallback). A navigation, a stray frame or an injected data: page has no business here.
+            string source = e.Source ?? "";
+            bool ours = source.StartsWith($"https://{HostName}/", StringComparison.OrdinalIgnoreCase)
+                || source.StartsWith("about:blank", StringComparison.OrdinalIgnoreCase)
+                || (!string.IsNullOrEmpty(DevOrigin) && source.StartsWith(DevOrigin, StringComparison.OrdinalIgnoreCase));
+            if (!ours) return;
             string raw = e.WebMessageAsJson;
             // WebView2 raises this on the UI thread already; Invoke keeps the store's thread rule explicit
             // and turns a future off-thread callback into a queued one instead of a crash.
@@ -76,7 +91,13 @@ namespace Clip.Host
             {
                 using var doc = JsonDocument.Parse(raw);
                 var root = doc.RootElement;
-                if (root.ValueKind != JsonValueKind.Object) return;
+                // JSON can hold any top-level value; a non-object gets an explicit refusal instead of a
+                // silently dropped request whose promise never settles.
+                if (root.ValueKind != JsonValueKind.Object)
+                {
+                    Reply(Error("null", new ArgumentException("message must be a JSON object")));
+                    return;
+                }
                 if (root.TryGetProperty("id", out var idElement)) id = idElement.GetRawText();
                 if (!root.TryGetProperty("method", out var methodElement)) throw new ArgumentException("method required");
                 string method = methodElement.GetString();
@@ -95,6 +116,13 @@ namespace Clip.Host
                 if (method == "paste")
                 {
                     BeginPaste(id, p);
+                    return;
+                }
+
+                // OCR takes seconds on a big screenshot; run it on a worker and reply when it lands.
+                if (method == "reOcr")
+                {
+                    BeginReOcr(id, p);
                     return;
                 }
 
@@ -155,9 +183,6 @@ namespace Clip.Host
 
                 case "saveEditor":
                     return SaveEditor(p);
-
-                case "reOcr":
-                    return ReOcr(p);
 
                 case "clearHistory":
                     return ClearHistory(p);

@@ -9,8 +9,7 @@ namespace Clip.Core
     /// (headings, lists, tables, quotes, code, links) becomes real Markdown; colours, sizes,
     /// highlights and underline have no Markdown syntax, so they ride along as inline HTML
     /// spans that most Markdown apps render. Unknown tags unwrap; script/style/head/svg/math
-    /// and comment text never reaches the file. Scanner mirrors HtmlToRtf on purpose — the
-    /// row path there stays untouched.
+    /// and comment text never reaches the file.
     /// </summary>
     internal static partial class HtmlToMarkdown
     {
@@ -18,7 +17,7 @@ namespace Clip.Core
         {
             var root = new StringBuilder(html == null ? 64 : Math.Min(html.Length * 2, 1 << 16));
             new Renderer(root).Run(html ?? "");
-            string s = Squeeze(root.ToString()).TrimEnd();
+            string s = Squeeze(root.ToString()).TrimEnd('\r', ' ', '\t');
             return s.Length == 0 ? "" : s + "\n";
         }
 
@@ -37,7 +36,9 @@ namespace Clip.Core
                 i = nl + 1;
                 string t = line.TrimStart();
                 if (t.StartsWith("```", StringComparison.Ordinal)) fence = !fence;
-                if (!fence && t.Length == 0) { pending = true; continue; }
+                // A non-breaking space is content, not layout whitespace — Excel and Word HTML use it
+                // for blank cells and indentation — so a line of only NBSPs is not a blank line.
+                if (!fence && t.Length == 0 && line.IndexOf('\u00A0') < 0) { pending = true; continue; }
                 if (wrote) sb.Append(pending ? "\n\n" : "\n");
                 sb.Append(line);
                 wrote = true;

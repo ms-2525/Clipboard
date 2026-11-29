@@ -47,7 +47,7 @@ namespace Clip.Core
         /// </summary>
         public const int MaxStem = 80;
 
-        static readonly char[] InvalidNameChars = "<>:\"/\\|?*".ToCharArray();
+        static readonly char[] InvalidNameChars = Path.GetInvalidFileNameChars();
 
         static readonly HashSet<string> ReservedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
@@ -337,7 +337,12 @@ namespace Clip.Core
             return false;
         }
 
-        static List<List<string>> ParseRows(string s)
+        /// <summary>
+        /// Clipboard TSV -> rows of cells. Quoting is Excel's own: a cell is quoted only when it holds a tab or
+        /// a line break, so a cell with its own line break stays ONE cell (a leading quote without one is
+        /// literal data). Shared with <see cref="TextGrid"/>, which renders the same payload as a toast grid.
+        /// </summary>
+        internal static List<List<string>> ParseRows(string s)
         {
             var rows = new List<List<string>>();
             var row = new List<string>();

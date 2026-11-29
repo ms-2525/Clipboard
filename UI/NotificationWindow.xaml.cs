@@ -1,8 +1,6 @@
 using System;
 using System.IO;
 using System.Reflection;
-using System.Runtime.InteropServices;
-using System.Text;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -27,28 +25,11 @@ namespace Clip.UI
         const double EdgeGap = 12;
         // The narrowest a short toast can get; content decides between this and the configured cap.
         const double ToastMinWidth = 240;
-        // Image toasts get this multiple of the configured caps; text toasts are unchanged.
-        const double ImageScale = 2.0;
-        bool _large;
-
-        [DllImport("user32.dll")]
-        static extern int GetWindowLong(IntPtr hWnd, int nIndex);
-
-        [DllImport("user32.dll")]
-        static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
-
-        [DllImport("user32.dll")]
-        static extern bool ScreenToClient(IntPtr hWnd, ref POINT pt);
-
-        [StructLayout(LayoutKind.Sequential)]
-        struct POINT
-        {
-            public int X;
-            public int Y;
-        }
 
         readonly Config _cfg;
         DispatcherTimer _timer;
+        /// <summary>Bumped by every new toast; a stale fade completion must not hide the one now on screen.</summary>
+        int _generation;
 
         public NotificationWindow(Config cfg)
         {
@@ -61,10 +42,10 @@ namespace Clip.UI
             SourceInitialized += (s, e) =>
             {
                 var h = new WindowInteropHelper(this).Handle;
-                int ex = GetWindowLong(h, GWL_EXSTYLE);
+                int ex = NativeMethods.GetWindowLong(h, GWL_EXSTYLE);
                 // No WS_EX_TRANSPARENT: clicks reach the window, and the hit-test hook
                 // lets everything outside the âœ• fall through to whatever is underneath.
-                SetWindowLong(h, GWL_EXSTYLE, ex | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW);
+                NativeMethods.SetWindowLong(h, GWL_EXSTYLE, ex | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW);
                 WindowChrome.Apply(this);
                 HwndSource.FromHwnd(h)?.AddHook(HitTest);
             };
@@ -75,16 +56,13 @@ namespace Clip.UI
             if (msg != WM_NCHITTEST) return IntPtr.Zero;
             handled = true;
 
-            // Packed screen coordinates of the cursor.
-            long lp = lParam.ToInt64();
-            var pt = new POINT { X = (short)(lp & 0xFFFF), Y = (short)((lp >> 16) & 0xFFFF) };
-            ScreenToClient(hwnd, ref pt);
-
             try
             {
-                // ScreenToClient is physical pixels; the element lives in DIPs.
-                var fromDevice = PresentationSource.FromVisual(this)?.CompositionTarget?.TransformFromDevice;
-                var p = fromDevice?.Transform(new Point(pt.X, pt.Y)) ?? new Point(pt.X, pt.Y);
+                // Full 32-bit physical screen pixels: no 16-bit packing, so a monitor left of or above
+                // the primary (negative coordinates) is never truncated. PointFromScreen converts
+                // screen space into this window's DIP space, including the DPI transform.
+                var cursor = WF.Cursor.Position;
+                var p = PointFromScreen(new Point(cursor.X, cursor.Y));
 
                 var origin = CloseHit.TransformToAncestor(this).Transform(new Point(0, 0));
                 var closeBox = new Rect(origin.X, origin.Y, CloseHit.ActualWidth, CloseHit.ActualHeight);
@@ -92,7 +70,9 @@ namespace Clip.UI
             }
             catch
             {
-                return (IntPtr)HTTRANSPARENT; // no client geometry yet: stay click-through rather than swallow the click
+                // No usable geometry yet (not connected to a presentation source): stay click-through
+                // rather than swallow a click aimed at the app underneath.
+                return (IntPtr)HTTRANSPARENT;
             }
         }
 
@@ -112,6 +92,9 @@ namespace Clip.UI
             ThumbImg.Visibility = Visibility.Collapsed;
             Body.Visibility = Visibility.Visible;
             Body.Foreground = (Brush)FindResource("Fg75");
+            // The window instance is reused for every capture, so each body starts on the toast's own
+            // face; only the spreadsheet branch below switches to monospace for its padded grid.
+            Body.FontFamily = (FontFamily)FindResource("UiFont");
 
             bool image = item.Kind == "image";
             // The toast shows the full image, not the 96px list thumbnail, so a screenshot
@@ -133,10 +116,8 @@ namespace Clip.UI
                     }
                     thumb.Freeze();
                     ThumbImg.Source = thumb;
-                    ThumbImg.MaxHeight = Math.Max(60, n.Height * ImageScale - 90);
                     ThumbImg.Visibility = Visibility.Visible;
                     Body.Visibility = Visibility.Collapsed;
-                    _large = true;
                 }
                 catch
                 {
@@ -149,39 +130,61 @@ namespace Clip.UI
             {
                 Body.Text = "Image copied";
                 Body.Foreground = (Brush)FindResource("Muted");
-                _large = false;
             }
             else
             {
-                SetBody(item.Text, n.MaxLines);
-                _large = false;
+                // A spreadsheet copy is cells joined by tabs. WPF's tab stops are fixed 48 px, unrelated
+                // to the sheet's columns, so the raw text staggers (measured: header at 48/96/192, data
+                // at 48/144/240 on the owner's own capture 51). A padded grid is the only way plain text
+                // can line values up under their headers. The test is the payload's own shape
+                // (TextGrid.IsTabular), not which app produced it, so Word, Sheets, web tables and a
+                // spreadsheet whose Biff blob was over the clip budget all align too — and the same rule
+                // gates the list rows and the editor.
+                bool grid = TextGrid.IsTabular(item.Text);
+                // Padding only aligns in a monospace face; every other body keeps the toast's own font.
+                Body.FontFamily = (FontFamily)FindResource(grid ? "MonoFont" : "UiFont");
+                SetBody(item.Text, n.MaxLines, spreadsheet: grid);
             }
 
             Present();
         }
 
         /// <summary>
-        /// Auto-fit (DESIGN-language Â§3.2): the configured height is the maximum. Wraps at most
-        /// <paramref name="maxLines"/> source lines, then drops lines until the measured toast fits, so the
+        /// Auto-fit (DESIGN-language): the configured height is the maximum. Sets the full text and
+        /// caps visual lines through Body.MaxHeight, so the
         /// body is never cut mid-line. A one-line copy gets a short toast; a long one stops at the height.
         /// </summary>
-        void SetBody(string text, int maxLines, bool trimLines = true)
+        void SetBody(string text, int maxLines, bool spreadsheet = false)
         {
-            var lines = (text ?? "").Replace("\r", "").Split('\n');
-            int shown = Math.Min(Math.Max(1, maxLines), lines.Length);
-            while (true)
+            // System messages pass int.MaxValue: they clip nothing.
+            Body.MaxHeight = maxLines >= 1000 ? double.PositiveInfinity : LineHeight() * Math.Max(1, maxLines) + 1;
+            if (spreadsheet)
             {
-                Body.Text = BuildBody(lines, shown, trimLines);
-                if (shown == 1 || Fits()) return;
-                shown--;
+                string grid = TextGrid.Format(text, Math.Max(1, maxLines));
+                if (grid != null)
+                {
+                    string g = grid.TrimEnd();
+                    Body.Text = g.Length > 2000 ? g.Substring(0, 2000) : g;
+                    return;
+                }
             }
+
+            string t = (text ?? "").Trim();
+            Body.Text = t.Length > 2000 ? t.Substring(0, 2000) : t;
         }
 
-        /// <summary>True when the laid-out content fits the scaled maximum height (DIP).</summary>
+        /// <summary>One visual line in DIP: the XAML line height, or 1.32x the font size as fallback.</summary>
+        double LineHeight()
+        {
+            double lh = Body.LineHeight;
+            return (!double.IsNaN(lh) && lh > 0) ? lh : Body.FontSize * 1.32;
+        }
+
+        /// <summary>True when the laid-out content fits the configured maximum height (DIP).</summary>
         bool Fits()
         {
-            MeasureRoot(ScaledWidth());
-            return Root.DesiredSize.Height <= ScaledHeight();
+            MeasureRoot(_cfg.Notification.Width);
+            return Root.DesiredSize.Height <= _cfg.Notification.Height;
         }
 
         /// <summary>
@@ -195,17 +198,6 @@ namespace Clip.UI
             Root.Measure(new Size(width, double.PositiveInfinity));
         }
 
-        static string BuildBody(string[] lines, int count, bool trimLines)
-        {
-            var body = new StringBuilder();
-            for (int i = 0; i < count; i++)
-            {
-                if (i > 0) body.Append('\n');
-                body.Append(trimLines && lines[i].Length > 120 ? lines[i].Substring(0, 120) + "…" : lines[i]);
-            }
-            return body.ToString().TrimEnd();
-        }
-
         /// <summary>A plain message (first run, skipped capture, hotkey conflict) in the same reused toast.</summary>
         public void ShowMessage(string message)
         {
@@ -217,25 +209,18 @@ namespace Clip.UI
             ThumbImg.Source = null;
             ThumbImg.Visibility = Visibility.Collapsed;
             Body.Foreground = (Brush)FindResource("Fg75");
+            Body.FontFamily = (FontFamily)FindResource("UiFont"); // the toast is reused: never inherit a grid face
             Body.Visibility = Visibility.Visible;
             SetBody(message ?? "", int.MaxValue, false);
-            _large = false;
             Present();
         }
-
-        /// <summary>
-        /// Toast size 0-10 as a scale on the configured caps: level N is (1 + N/10)x, so 0 is the
-        /// standard size and 10 is 2.0x. One home so measuring, presenting and warming all agree.
-        /// </summary>
-        double ToastScale() => 1.0 + Math.Clamp(_cfg.Notification.Size, 0, 10) / 10.0;
-
-        double ScaledWidth() => _cfg.Notification.Width * ToastScale();
-
-        double ScaledHeight() => _cfg.Notification.Height * ToastScale();
 
         /// <summary>Shared placement + fade + auto-dismiss. The window instance lives for the session (S0 leak fix).</summary>
         void Present()
         {
+            // A newer toast owns the window: the previous fade (in or out) must not paint over it.
+            int generation = ++_generation;
+            Root.BeginAnimation(OpacityProperty, null);
             var n = _cfg.Notification;
             // Â§3.2: content decides both dimensions, the configured values cap them. A one-word copy
             // gets a narrow toast; a long paragraph stops at the maximum width and wraps until the
@@ -245,10 +230,13 @@ namespace Clip.UI
             double sc = global::Clip.Interop.ScreenDpi.Scale(s);
             var wa = s.WorkingArea;
 
-            // Image toasts get the scaled caps so the thumbnail renders ~2x; text toasts
-            // keep the configured caps. Either way the toast never outgrows the screen.
-            double capW = Math.Min(_large ? ScaledWidth() * ImageScale : ScaledWidth(), wa.Width / sc - EdgeGap * 2);
-            double capH = Math.Min(_large ? ScaledHeight() * ImageScale : ScaledHeight(), wa.Height / sc - EdgeGap * 2);
+            double capW = Math.Min(n.Width, wa.Width / sc - EdgeGap * 2);
+            double capH = Math.Min(n.Height, wa.Height / sc - EdgeGap * 2);
+            if (ThumbImg.Visibility == Visibility.Visible)
+            {
+                ThumbImg.MaxWidth = capW;
+                ThumbImg.MaxHeight = Math.Max(60, capH - 90);
+            }
             MeasureRoot(capW);
             double width = Math.Min(capW, Math.Max(ToastMinWidth, Math.Ceiling(Root.DesiredSize.Width)));
             Width = width;
@@ -283,23 +271,43 @@ namespace Clip.UI
             Root.Opacity = 0;
             Show();
 
-            // A held opacity clock keeps the subtree greyscale even at 1.0: clear it the
-            // moment the fade lands so ClearType returns for the rest of the toast's life.
-            var fadeIn = Motion.Linear(1, 150);
-            fadeIn.FillBehavior = FillBehavior.Stop;
-            fadeIn.Completed += (s, e) =>
+            if (!Motion.On)
             {
-                Root.BeginAnimation(OpacityProperty, null);
+                // Windows "Animation effects" is off: land on the final value with no animation clock
+                // held on Opacity, so the subtree renders ClearType for the toast's whole life.
                 Root.Opacity = 1;
-            };
-            Root.BeginAnimation(OpacityProperty, fadeIn);
+            }
+            else
+            {
+                // A held opacity clock keeps the subtree greyscale even at 1.0: clear it the
+                // moment the fade lands so ClearType returns for the rest of the toast's life.
+                var fadeIn = Motion.Linear(1, 150);
+                fadeIn.FillBehavior = FillBehavior.Stop;
+                fadeIn.Completed += (s, e) =>
+                {
+                    if (generation != _generation) return; // a later toast owns the window now
+                    Root.BeginAnimation(OpacityProperty, null);
+                    Root.Opacity = 1;
+                };
+                Root.BeginAnimation(OpacityProperty, fadeIn);
+            }
 
             _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(n.DurationMs) };
             _timer.Tick += (o, e) =>
             {
                 _timer.Stop();
+                if (!Motion.On)
+                {
+                    // No animation to wait for: hide immediately, under the same staleness guard
+                    // the fade's Completed handler uses.
+                    if (generation == _generation) HideAndReset();
+                    return;
+                }
                 var fade = Motion.Linear(0, 150);
-                fade.Completed += (a, b) => HideAndReset();
+                fade.Completed += (a, b) =>
+                {
+                    if (generation == _generation) HideAndReset();
+                };
                 Root.BeginAnimation(OpacityProperty, fade);
             };
             _timer.Start();
@@ -314,6 +322,7 @@ namespace Clip.UI
 
         public void DismissNow()
         {
+            _generation++; // a pending fade must not resurrect or re-hide this window
             _timer?.Stop();
             HideAndReset();
         }
@@ -330,8 +339,8 @@ namespace Clip.UI
             Opacity = 0.004;
             Left = -32000;
             Top = -32000;
-            Width = ScaledWidth();
-            Height = ScaledHeight();
+            Width = _cfg.Notification.Width;
+            Height = _cfg.Notification.Height;
             Root.Opacity = 0;
             try
             {

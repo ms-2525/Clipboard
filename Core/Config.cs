@@ -2,11 +2,26 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace Clip.Core
 {
+    /// <summary>
+    /// Source-generated serialization metadata for config.json: the reflection converter graph is no
+    /// longer built on the first Load() of a session. Only the two config types are registered — the
+    /// bridge replies still serialize anonymous types and are out of scope for this context.
+    /// </summary>
+    [JsonSourceGenerationOptions(
+        PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
+        WriteIndented = true)]
+    [JsonSerializable(typeof(Config))]
+    [JsonSerializable(typeof(Config.NotificationSettings))]
+    internal sealed partial class ConfigJsonContext : JsonSerializerContext
+    {
+    }
+
     public class Config
     {
         // Rename hook: the data folder follows the assembly name, not a hardcoded product name.
@@ -25,13 +40,19 @@ namespace Clip.Core
 
         static string FilePath => Path.Combine(DataDir, "config.json");
 
-        static readonly JsonSerializerOptions Options = new JsonSerializerOptions
+        // The source-generated context is the only metadata source, so Load()/Save() never build a
+        // reflection converter graph. The context is constructed with these exact options because a
+        // context freezes the options it is given: the relaxed encoder has to be on the instance the
+        // metadata is built for, or "+" comes out as \u002B in a file the owner hand-edits.
+        static readonly ConfigJsonContext Context = CreateContext();
+
+        static ConfigJsonContext CreateContext() => new ConfigJsonContext(new JsonSerializerOptions
         {
             PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
             WriteIndented = true,
             // Keep "+" literal in "Alt+V" so the file stays hand-editable.
-            Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
-        };
+            Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+        });
 
         public string Hotkey { get; set; } = "Alt+V";
         public string HotkeyPlain { get; set; } = "Ctrl+Shift+V";
@@ -51,7 +72,12 @@ namespace Clip.Core
         public List<string> IgnoreFormats { get; set; } = new List<string>
         {
             "Clipboard Viewer Ignore",
-            "ExcludeClipboardContentFromMonitorProcessing"
+            "ExcludeClipboardContentFromMonitorProcessing",
+            // Windows' own privacy opt-outs. A password manager that sets either has asked every
+            // history-capable reader to stay away; storing the clip in plaintext anyway would break
+            // the only contract the app has with it.
+            "CanIncludeInClipboardHistory",
+            "CanUploadToCloudClipboard"
         };
         public int MinTextLength { get; set; } = 3;
         public long MaxImageBytes { get; set; } = 5242880;
@@ -79,40 +105,80 @@ namespace Clip.Core
             public bool ShowApp { get; set; } = true;
             public bool ShowTime { get; set; } = true;
             public int MaxLines { get; set; } = 3;
-            /// <summary>Toast size 0-10: level N scales the Width/Height caps to (1 + N/10)x.</summary>
-            public int Size { get; set; } = 0;
         }
 
         public static Config Load()
         {
+            bool unreadable = false;
             try
             {
                 if (File.Exists(FilePath))
                 {
-                    var cfg = JsonSerializer.Deserialize<Config>(File.ReadAllText(FilePath), Options);
+                    var cfg = JsonSerializer.Deserialize(File.ReadAllText(FilePath), Context.Config);
                     if (cfg != null)
                     {
                         // Hand-edited nulls would crash callers; fall back to the defaults.
                         cfg.Notification ??= new NotificationSettings();
                         cfg.IgnoreFormats ??= new Config().IgnoreFormats;
-                        if (cfg.TimeFormat != "12h" && cfg.TimeFormat != "24h") cfg.TimeFormat = "24h";
-                        if (cfg.Notification.Size < 0 || cfg.Notification.Size > 10) cfg.Notification.Size = 0;
+                        Normalize(cfg);
                         return cfg;
                     }
                 }
             }
-            catch { } // unreadable or corrupt config: fresh defaults below, the old file is overwritten by Save()
+            catch (JsonException) { } // genuinely corrupt: defaults replace it below
+            catch (IOException) { unreadable = true; } // locked by a backup/sync tool: never overwrite it
+            catch (UnauthorizedAccessException) { unreadable = true; }
 
             var fresh = new Config();
-            fresh.WasNew = true;
-            fresh.Save();
+            // A file we could not read is not a file we may replace: writing defaults would reset every
+            // setting and re-arm autostart the user turned off. Defaults stay in memory for this run.
+            fresh.WasNew = !unreadable;
+            Normalize(fresh);
+            if (!unreadable) fresh.Save();
             return fresh;
         }
+
+        /// <summary>
+        /// Every value a caller uses gets its legal range here, not only in the Settings dialog. A hand-edited
+        /// or truncated file must never turn a copy into a delete (MaxItems 0 emptied the whole history) or
+        /// leave the popup without a hotkey.
+        /// </summary>
+        static void Normalize(Config cfg)
+        {
+            cfg.Hotkey = LooksLikeHotkey(cfg.Hotkey) ? cfg.Hotkey.Trim() : "Alt+V";
+            cfg.HotkeyPlain = LooksLikeHotkey(cfg.HotkeyPlain) ? cfg.HotkeyPlain.Trim() : "Ctrl+Shift+V";
+            cfg.Theme = cfg.Theme is "light" or "dark" or "system" ? cfg.Theme : "light";
+            cfg.TimeFormat = cfg.TimeFormat == "12h" ? "12h" : "24h";
+            cfg.MaxItems = Math.Clamp(cfg.MaxItems, 20, 10_000);
+            cfg.PreviewLines = Math.Clamp(cfg.PreviewLines, 1, 20);
+            cfg.UiZoom = Math.Clamp(cfg.UiZoom, 80, 150);
+            cfg.MinTextLength = Math.Clamp(cfg.MinTextLength, 0, 1000);
+            cfg.MaxImageBytes = Math.Clamp(cfg.MaxImageBytes, 64 * 1024, 1024L * 1024 * 1024);
+            cfg.MaxItemBytes = Math.Clamp(cfg.MaxItemBytes, 64 * 1024, 4L * 1024 * 1024 * 1024);
+            cfg.MaxStorageBytes = Math.Clamp(cfg.MaxStorageBytes, 64 * 1024 * 1024, 100L * 1024 * 1024 * 1024);
+            var n = cfg.Notification;
+            n.Width = Math.Clamp(n.Width, 240, 900);
+            n.Height = Math.Clamp(n.Height, 60, 700);
+            n.MaxLines = Math.Clamp(n.MaxLines, 1, 10);
+            n.DurationMs = Math.Clamp(n.DurationMs, 1000, 10_000);
+            n.OffsetX = Math.Clamp(n.OffsetX, 0, 1000);
+            n.OffsetY = Math.Clamp(n.OffsetY, 0, 1000);
+            if (n.Position is not ("bottom-right" or "bottom-left" or "top-right" or "top-left" or "center"))
+                n.Position = "bottom-right";
+        }
+
+        /// <summary>One modifier and a key, the shape HotKeyWindow parses; a typo must not leave the popup unreachable.</summary>
+        static bool LooksLikeHotkey(string combo) =>
+            !string.IsNullOrWhiteSpace(combo) && combo.Contains('+') && !combo.TrimEnd().EndsWith("+");
 
         public void Save()
         {
             Directory.CreateDirectory(DataDir);
-            File.WriteAllText(FilePath, JsonSerializer.Serialize(this, Options));
+            // Write beside the target, then rename: a crash mid-write leaves the previous config intact
+            // instead of a truncated file that resets every setting on the next start.
+            string tmp = FilePath + ".tmp";
+            File.WriteAllText(tmp, JsonSerializer.Serialize(this, Context.Config));
+            File.Move(tmp, FilePath, overwrite: true);
         }
     }
 }

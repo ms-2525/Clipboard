@@ -64,12 +64,6 @@ export const IconPin = () => (
     <circle cx="8" cy="6.5" r="1.8" />
   </Svg>
 )
-export const IconFile = () => (
-  <Svg size={12}>
-    <path d="M4 1.8h4.7L12 5.1v9.1H4Z" />
-    <path d="M8.6 1.9v3.3H12" />
-  </Svg>
-)
 export const IconCheck = () => (
   <Svg size={13}>
     <path d="m3 8.4 3.2 3.1L13 4.8" />
@@ -83,11 +77,6 @@ export const IconClose = () => (
 export const IconChevron = () => (
   <Svg size={12}>
     <path d="m4.5 6.5 3.5 3.5 3.5-3.5" />
-  </Svg>
-)
-export const IconSort = () => (
-  <Svg size={13}>
-    <path d="M4 3v10M4 13l-2-2M4 13l2-2M11 13V3M11 3 9 5M11 3l2 2" />
   </Svg>
 )
 export const IconBold = () => (

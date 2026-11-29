@@ -248,7 +248,7 @@ namespace Clip.Core
                 return marker ? "\\" + s : s;
             }
 
-            // ---- colours and entities (mirrors HtmlToRtf) --------------------
+            // ---- colours and entities --------------------
 
             static string TryParseColor(string value) // → #rrggbb, or null for inherit / transparent / unknown
             {

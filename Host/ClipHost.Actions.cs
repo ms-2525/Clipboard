@@ -160,11 +160,14 @@ namespace Clip.Host
                 TouchAndNotify(item.Id);
                 Reply(Ok(id, new { pasted = true }));
             }
-            catch (Exception)
+            catch (Exception ex)
             {
                 _show(); // the page's toast is invisible while the shell is hidden
-                // The write runs before the chord, so a throw means nothing was injected: never claim a paste.
-                Reply(Ok(id, new { pasted = false, error = PasteInjector.ClipboardWriteError }));
+                // SendInput's own refusal carries a precise message; anything else is the clipboard write.
+                string message = ex is InvalidOperationException && ex.Message == PasteInjector.PasteBlockedError
+                    ? ex.Message
+                    : PasteInjector.ClipboardWriteError;
+                Reply(Ok(id, new { pasted = false, error = message }));
             }
         }
 
@@ -198,7 +201,7 @@ namespace Clip.Host
         static bool BlockedByElevation(IntPtr target)
         {
             if (SelfElevated) return false;
-            GetWindowThreadProcessId(target, out uint pid);
+            NativeMethods.GetWindowThreadProcessId(target, out uint pid);
             return pid != 0 && IsElevated(pid);
         }
 
@@ -250,7 +253,7 @@ namespace Clip.Host
         static string FocusError(IntPtr target)
         {
             var sb = new StringBuilder(256);
-            GetWindowText(target, sb, sb.Capacity);
+            NativeMethods.GetWindowText(target, sb, sb.Capacity);
             return sb.Length == 0
                 ? "The previous app did not take focus back, so nothing was pasted."
                 : "Focus did not return to \"" + sb + "\", so nothing was pasted.";
@@ -355,32 +358,8 @@ FROM items WHERE id = $id";
         // ---- Win32 ------------------------------------------------------------
 
         [DllImport("user32.dll")]
-        static extern IntPtr GetForegroundWindow();
-
-        [DllImport("user32.dll")]
-        static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
-
-        [DllImport("user32.dll")]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool attach);
-
-        [DllImport("user32.dll")]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        static extern bool SetForegroundWindow(IntPtr hWnd);
-
-        [DllImport("user32.dll")]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        static extern bool BringWindowToTop(IntPtr hWnd);
-
-        [DllImport("user32.dll")]
         [return: MarshalAs(UnmanagedType.Bool)]
         static extern bool IsWindow(IntPtr hWnd);
-
-        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-        static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count);
-
-        [DllImport("kernel32.dll")]
-        static extern uint GetCurrentThreadId();
 
         [DllImport("kernel32.dll", SetLastError = true)]
         static extern IntPtr OpenProcess(uint access, bool inheritHandle, uint processId);

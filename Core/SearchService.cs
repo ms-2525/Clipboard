@@ -7,8 +7,9 @@ namespace Clip.Core
     {
         /// <summary>
         /// The one text-comparison rule: ordinal, case-insensitive substring. SQLite's <c>lower()</c> folds
-        /// ASCII only, so <see cref="ClipboardStore.SearchFull"/> calls this same predicate as a SQL function
-        /// rather than comparing in SQL, and both search paths agree on accented text (AUDIT P1).
+        /// ASCII only, so the full-body scan registers this same predicate as a SQL function
+        /// (<see cref="ClipboardStore.ReadTailMatches"/>) rather than comparing in SQL, and both search
+        /// paths agree on accented text (AUDIT P1).
         /// </summary>
         internal static bool Contains(ReadOnlySpan<char> value, ReadOnlySpan<char> query) =>
             value.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0;

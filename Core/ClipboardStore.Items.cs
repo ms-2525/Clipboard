@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Security.Cryptography;
+using System.Threading;
 using Microsoft.Data.Sqlite;
 
 namespace Clip.Core
@@ -339,39 +340,10 @@ ORDER BY sort_seq DESC, id DESC LIMIT 1";
         }
 
         /// <summary>
-        /// Same match as the in-memory <see cref="SearchService.Filter"/>, because it runs that same predicate:
-        /// SQLite's <c>lower()</c> folds ASCII only, so the comparison is done in C# and must stay one rule.
-        /// Full text can be hundreds of MB, so this belongs on a background thread with its OWN connection
-        /// and is only needed when a row's body is longer than its preview.
-        /// </summary>
-        public List<long> SearchFull(string query, int max, string kind, long? tabId)
-        {
-            var ids = new List<long>();
-            using var conn = new SqliteConnection($"Data Source={_path}");
-            conn.Open();
-            // The C# comparison wins for accented text: SQL lower() folds ASCII only, so CAFÉ was found by
-            // one search path and not the other (AUDIT P1). One predicate, no SQL case folding.
-            conn.CreateFunction("clip_search_match", (string value, string q) =>
-                SearchService.Matches(value, q) ? 1L : 0L);
-            using var cmd = conn.CreateCommand();
-            cmd.CommandText = @"
-SELECT id FROM items WHERE " + (tabId.HasValue ? "tab_id = $tab" : "tab_id IS NULL")
-                + (kind == null ? "" : " AND kind = $kind") + @"
-  AND (clip_search_match(text, $q) = 1 OR clip_search_match(app_name, $q) = 1)
-ORDER BY sort_seq DESC, id DESC LIMIT $m";
-            if (tabId.HasValue) cmd.Parameters.AddWithValue("$tab", tabId.Value);
-            if (kind != null) cmd.Parameters.AddWithValue("$kind", kind);
-            cmd.Parameters.AddWithValue("$q", query.Trim());
-            cmd.Parameters.AddWithValue("$m", max);
-            using var r = cmd.ExecuteReader();
-            while (r.Read()) ids.Add(r.GetInt64(0));
-            return ids;
-        }
-
-        /// <summary>
         /// Per term, the ids of rows whose FULL body carries it: the half a list row's
         /// <see cref="PreviewChars"/> preview cannot answer (a word at character 3,000 is invisible in the
-        /// preview). Only a truncated body is scanned, with the same C# comparison as <see cref="SearchFull"/>,
+        /// preview). Only a truncated body is scanned, with the same C# comparison as
+        /// <see cref="SearchService.Filter"/> (registered below as the <c>clip_search_match</c> SQL function),
         /// so the caller adds these ids to its own in-memory match without reading long bodies into memory.
         /// </summary>
         internal static List<HashSet<long>> ReadTailMatches(SqliteConnection conn, List<string> terms,
@@ -433,14 +405,6 @@ ORDER BY sort_seq DESC, id DESC LIMIT $m";
             };
         }
 
-        public void InsertFormats(long itemId, List<(string fmt, byte[] bytes)> formats)
-        {
-            if (formats == null || formats.Count == 0) return;
-            using var tx = _conn.BeginTransaction();
-            InsertFormatsCore(itemId, formats, tx);
-            tx.Commit();
-        }
-
         void InsertFormatsCore(long itemId, List<(string fmt, byte[] bytes)> formats, SqliteTransaction tx)
         {
             if (formats == null || formats.Count == 0) return;
@@ -474,10 +438,14 @@ ORDER BY sort_seq DESC, id DESC LIMIT $m";
 
         public void Delete(long id)
         {
+            using var tx = _conn.BeginTransaction();
             using var cmd = _conn.CreateCommand();
+            cmd.Transaction = tx;
+            // One transaction: a crash can never leave the format blobs of a deleted row behind.
             cmd.CommandText = "DELETE FROM item_formats WHERE item_id = $id; DELETE FROM items WHERE id = $id";
             cmd.Parameters.AddWithValue("$id", id);
             cmd.ExecuteNonQuery();
+            tx.Commit();
         }
 
         /// <summary>
@@ -499,21 +467,42 @@ UPDATE items SET sort_seq = (SELECT COALESCE(MAX(sort_seq),0)+1 FROM items), cap
         /// <summary>"Clear History" means main history: Clipboard and Images. Pinned and tab items are kept.</summary>
         public void Clear()
         {
-            using var cmd = _conn.CreateCommand();
-            cmd.CommandText = @"
+            using (var tx = _conn.BeginTransaction())
+            {
+                using var cmd = _conn.CreateCommand();
+                cmd.Transaction = tx;
+                // One transaction: a crash can never leave orphan format blobs or a half-cleared list.
+                cmd.CommandText = @"
 DELETE FROM items WHERE tab_id IS NULL;
 DELETE FROM item_formats WHERE item_id NOT IN (SELECT id FROM items)";
-            cmd.ExecuteNonQuery();
-            try
-            {
-                // DELETEs only free pages; without this the file (and the Settings meter) stays at its
-                // peak size until new clips reuse the space. A racing capture may hold the DB, so a failed
-                // compaction must never fail the clear itself: the rows are already gone.
-                using var vacuum = _conn.CreateCommand();
-                vacuum.CommandText = "VACUUM";
-                vacuum.ExecuteNonQuery();
+                cmd.ExecuteNonQuery();
+                tx.Commit();
             }
-            catch (SqliteException) { }
+            // A racing capture may hold the DB for a moment; the rows are already gone, so a busy compaction
+            // is retried once and then left for the next clear. It must never fail the clear itself.
+            for (int attempt = 0; attempt < 2; attempt++)
+            {
+                try
+                {
+                    // DELETEs only free pages; without this the file (and the Settings meter) stays at its
+                    // peak size until new clips reuse the space.
+                    using var vacuum = _conn.CreateCommand();
+                    vacuum.CommandText = "VACUUM";
+                    vacuum.ExecuteNonQuery();
+
+                    // VACUUM rewrites the database through the WAL, so on its own it never shrinks the pair the
+                    // Settings meter measures: the main file keeps its peak size and the journal keeps its
+                    // high-water mark until a truncating checkpoint copies the compacted pages home.
+                    using var checkpoint = _conn.CreateCommand();
+                    checkpoint.CommandText = "PRAGMA wal_checkpoint(TRUNCATE)";
+                    checkpoint.ExecuteNonQuery();
+                    return;
+                }
+                catch (SqliteException)
+                {
+                    if (attempt == 0) Thread.Sleep(60); // a short-lived reader is finishing; try once more
+                }
+            }
         }
 
         public void EnforceCap(int max)

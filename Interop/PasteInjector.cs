@@ -23,6 +23,9 @@ namespace Clip.Interop
         /// <summary>The one refusal message; the host replies with it verbatim.</summary>
         internal const string ClipboardWriteError = "Could not put this clip on the clipboard.";
 
+        /// <summary>SendInput was refused outright (UIPI, a locked desktop): the chord never reached the app.</summary>
+        internal const string PasteBlockedError = "Windows blocked the paste into that app. Click into its text area and try again.";
+
         /// <summary>
         /// Refuses the chord when the write did not land: injecting here would paste whatever the clipboard held
         /// before and still report success. Only reached by a failed write, so any exception is that failure.
@@ -36,8 +39,7 @@ namespace Clip.Interop
         /// <summary>Places text on the clipboard, sends Ctrl+V, returns the sequence number so the caller can suppress self-capture.</summary>
         public static uint CopyAndPaste(string text)
         {
-            return Paste(ClipboardFormats.Write(() => System.Windows.Clipboard.SetDataObject(text, true),
-                System.Windows.DataFormats.UnicodeText));
+            return Paste(ClipboardFormats.WriteText(text));
         }
 
         /// <summary>Restores a captured item: images as real CF_DIB + PNG, else all original formats, else text/rich text by kind.</summary>
@@ -60,19 +62,18 @@ namespace Clip.Interop
                 data.SetData(System.Windows.DataFormats.UnicodeText, item.Text ?? string.Empty);
                 if (!string.IsNullOrEmpty(item.Rtf)) data.SetData(System.Windows.DataFormats.Rtf, item.Rtf);
                 if (!string.IsNullOrEmpty(item.Html)) data.SetData(System.Windows.DataFormats.Html, item.Html);
+                ClipboardFormats.MarkPrivate(data);
                 return Paste(ClipboardFormats.Write(() => System.Windows.Clipboard.SetDataObject(data, true),
                     System.Windows.DataFormats.UnicodeText));
             }
 
-            return Paste(ClipboardFormats.Write(() => System.Windows.Clipboard.SetDataObject(item?.Text ?? string.Empty, true),
-                System.Windows.DataFormats.UnicodeText));
+            return Paste(ClipboardFormats.WriteText(item?.Text ?? string.Empty));
         }
 
         /// <summary>Pastes only the raw text: strips colours, tables and fonts (Ctrl+Shift+V).</summary>
         public static uint CopyAndPastePlain(ClipboardItem item)
         {
-            return Paste(ClipboardFormats.Write(() => System.Windows.Clipboard.SetDataObject(item?.Text ?? string.Empty, true),
-                System.Windows.DataFormats.UnicodeText));
+            return Paste(ClipboardFormats.WriteText(item?.Text ?? string.Empty));
         }
 
         /// <summary>
@@ -85,6 +86,7 @@ namespace Clip.Interop
             var data = new System.Windows.DataObject();
             if (dib != null) data.SetData(System.Windows.DataFormats.Dib, new MemoryStream(dib));
             data.SetData(ClipboardFormats.PngFormat, new MemoryStream(png));
+            ClipboardFormats.MarkPrivate(data);
             return ClipboardFormats.Write(() => System.Windows.Clipboard.SetDataObject(data, true), ClipboardFormats.PngFormat);
         }
 
@@ -182,8 +184,11 @@ namespace Clip.Interop
             var sequence = PasteInputSequence();
             var inputs = new INPUT[sequence.Count];
             for (int i = 0; i < inputs.Length; i++) inputs[i] = Key(sequence[i].vk, sequence[i].flags);
-            SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>());
-            return GetClipboardSequenceNumber();
+            uint sent = SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>());
+            // A blocked chord reports success from SendInput's caller but delivers nothing; refusing here
+            // keeps the host from claiming a paste that never happened.
+            if (sent != (uint)inputs.Length) throw new InvalidOperationException(PasteBlockedError);
+            return NativeMethods.GetClipboardSequenceNumber();
         }
 
         [DllImport("user32.dll")]
@@ -210,9 +215,6 @@ namespace Clip.Interop
 
         [DllImport("user32.dll", SetLastError = true)]
         static extern uint SendInput(uint n, INPUT[] inputs, int size);
-
-        [DllImport("user32.dll")]
-        static extern uint GetClipboardSequenceNumber();
 
         [StructLayout(LayoutKind.Sequential)]
         struct INPUT

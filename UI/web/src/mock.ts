@@ -1,5 +1,6 @@
 import { makeClips, MOCK_TABS, mockThumb } from './data'
 import { REAL_CLIPS } from './realClips'
+import { EXCEL_CLIPS } from './excelClips'
 import { toSettings, type ClipBody, type ClipItem, type Host, type HostEvent, type HostTab, type ItemsQuery, type SearchResult, type SettingsPatch } from './host'
 
 /**
@@ -55,15 +56,63 @@ const DARK_BAND_CLIP: ClipItem = {
   sizeBytes: 2476,
 }
 
+/**
+ * Cell text with no HTML beside it: what a TSV copy from a terminal or editor looks like, and what a
+ * spreadsheet copy becomes when its HTML blob was over the clip budget. Served at `?mock=tsv`.
+ * The second clip is ragged on purpose (tab-indented code), so the shape rule can be seen to say no.
+ */
+const TSV_ONLY_CLIPS: ClipItem[] = [
+  {
+    id: 401,
+    kind: 'text',
+    app: 'EXCEL',
+    title: 'TSV only — rectangular',
+    time: '2026-11-28T12:00:00.000',
+    pinned: false,
+    tabId: null,
+    text: 'Month\tAmount\tRemarks\r\nJan\t1,200\tPaid\r\nFeb\t\tUnpaid\r\n',
+    hasImage: false,
+    hasHtml: false,
+    hasRtf: false,
+    formats: ['UnicodeText', 'Text'],
+    tags: [],
+    truncated: false,
+    remainingChars: 0,
+    sizeBytes: 60,
+  },
+  {
+    id: 402,
+    kind: 'text',
+    app: 'WindowsTerminal',
+    title: 'Indented code, not a grid',
+    time: '2026-11-28T11:59:00.000',
+    pinned: false,
+    tabId: null,
+    text: '\tif (ready) {\r\n\t\trun()\r\n\t}\r\n',
+    hasImage: false,
+    hasHtml: false,
+    hasRtf: false,
+    formats: ['UnicodeText'],
+    tags: [],
+    truncated: false,
+    remainingChars: 0,
+    sizeBytes: 32,
+  },
+]
+
 /** Deterministic 1,000-clip fixture for `npm run dev` and screenshots. Never used in WebView2. */
 export function createMockHost(): Host {
   // `?mock=real` serves the owner's six real captures (rich HTML, RTF-only, files, image);
   // `?mock=darkband` serves one dark-source ChatGPT capture (row must drop its background);
+  // `?mock=excel` serves two real Excel captures (class-based fills, borders, ######## in a narrow cell);
+  // `?mock=tsv` serves cell text with NO HTML (a grid and a tab-indented code block);
   // `?mock=1` is the 1,000-row fixture the virtualiser and keyboard checks use;
   // `?mock=1000` keeps every row in the All tab, for the 1,000-row render measurement.
   const params = new URLSearchParams(window.location.search)
   const real = params.get('mock') === 'real'
   const darkBand = params.get('mock') === 'darkband'
+  const excel = params.get('mock') === 'excel'
+  const tsv = params.get('mock') === 'tsv'
   const flat = params.get('mock') === '1000'
   // `?rich=1` makes every row of the 1,000-row fixture rich: the 10-mounted-rich-row measurement.
   const richAll = params.get('rich') === '1'
@@ -73,6 +122,11 @@ export function createMockHost(): Host {
       { text: clip.text, html: clip.html, rtf: clip.rtf, formats: clip.item.formats },
     ]),
   )
+  if (excel) {
+    for (const clip of EXCEL_CLIPS) {
+      realBodies.set(clip.item.id, { text: clip.text, html: clip.html, rtf: null, formats: clip.item.formats })
+    }
+  }
   if (darkBand) {
     realBodies.set(DARK_BAND_CLIP.id, {
       text: DARK_BAND_CLIP.text,
@@ -86,14 +140,18 @@ export function createMockHost(): Host {
   )
   let clips: ClipItem[] = darkBand
     ? [DARK_BAND_CLIP]
-    : real
-      ? REAL_CLIPS.map((clip) => clip.item)
-      : makeClips(1000).map((clip, index) => ({
-          ...clip,
-          tags: MOCK_TAGS[index] ?? [],
-          tabId: flat ? null : clip.tabId,
-          hasHtml: richAll ? true : clip.hasHtml,
-        }))
+    : tsv
+      ? TSV_ONLY_CLIPS
+      : excel
+        ? EXCEL_CLIPS.map((clip) => clip.item)
+        : real
+          ? REAL_CLIPS.map((clip) => clip.item)
+          : makeClips(1000).map((clip, index) => ({
+              ...clip,
+              tags: MOCK_TAGS[index] ?? [],
+              tabId: flat ? null : clip.tabId,
+              hasHtml: richAll ? true : clip.hasHtml,
+            }))
   // The bridge has no cancel path; counting calls here proves only mounted rows ask for a body.
   const counter = window as unknown as {
     __mockGetItemCalls?: number
@@ -403,7 +461,7 @@ export function createMockHost(): Host {
       return wait({ config: settings, hotkeyError: null })
     },
     // The mock has no Startup folder: it reports the value it was given, nothing live to re-read.
-    getConfig: async () => wait(toSettings(settings)),
+    getConfig: async () => wait(settings),
     saveEditor: async ({ id, html, text }) => {
       const clip = clips.find((entry) => entry.id === id)
       if (!clip) return wait({ saved: false, error: 'That clip no longer exists.' })

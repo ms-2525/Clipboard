@@ -7,7 +7,7 @@ import type { Node as PMNode } from '@tiptap/pm/model'
 /**
  * Break-mark decorations for the rich editor: ¶ for Enter, ↵ for Shift+Enter.
  *
- * Rules (all verified in e2e/breakmarks.spec.ts):
+ * Rules (all verified in e2e/keyboard.spec.ts):
  * - Every paragraph earns a ¶, painted with ::after on the <p> itself, so the mark takes
  *   no caret position, survives no copy, and can never swallow a Backspace.
  * - The document's last paragraph NEVER earns a ¶: doc-end is not a break anyone pressed.
@@ -19,29 +19,6 @@ import type { Node as PMNode } from '@tiptap/pm/model'
  * - Empty paragraphs keep their ¶ on their own line (their filler <br> is hidden by CSS).
  * - Marks are decorations only: the document (getHTML/getText/clipboard) never contains them.
  */
-export interface BreakStats {
-  paras: number
-  softs: number
-  empties: number
-}
-
-/** Paragraphs, Shift+Enter breaks and empty paragraphs in a document. */
-export function countBreakStats(doc: PMNode): BreakStats {
-  let paras = 0
-  let softs = 0
-  let empties = 0
-  doc.descendants((node) => {
-    if (node.type.name === 'paragraph') {
-      paras++
-      if (node.textContent === '') empties++
-    } else if (node.type.name === 'hardBreak') {
-      softs++
-    }
-    return true
-  })
-  return { paras, softs, empties }
-}
-
 /** True when the paragraph is the document's last child: doc-end is not a pressed break. */
 export function isTrailingParagraph(doc: PMNode, node: PMNode, pos: number): boolean {
   return node.type.name === 'paragraph' && pos + node.nodeSize === doc.content.size
@@ -116,19 +93,4 @@ export function handleBreakBackspace(view: EditorView, event: KeyboardEvent): bo
   tr.setSelection(Selection.atEnd(tr.doc))
   view.dispatch(tr)
   return true
-}
-
-/** Test helper: split a DecorationSet back into node decorations and widget decorations. */
-export function splitDecorations(set: DecorationSet, doc: PMNode): { nodes: Decoration[]; widgets: Decoration[] } {
-  const all = set.find(0, doc.content.size)
-  const nodes: Decoration[] = []
-  const widgets: Decoration[] = []
-  for (const decoration of all) {
-    // Widget decorations carry a toDOM renderer; node decorations carry attrs. No deep
-    // prosemirror-view imports needed for the split (Decoration.type is internal API).
-    const inner = decoration as unknown as { type: { toDOM?: unknown } }
-    if (typeof inner.type.toDOM === 'function') widgets.push(decoration)
-    else nodes.push(decoration)
-  }
-  return { nodes, widgets }
 }

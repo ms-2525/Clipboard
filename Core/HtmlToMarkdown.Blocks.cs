@@ -235,7 +235,7 @@ namespace Clip.Core
             void CloseItem()
             {
                 if (!AtRoot) return;
-                if (_pendingItem) { _pendingItem = false; return; } // empty <li>: no bullet, like HtmlToRtf
+                if (_pendingItem) { _pendingItem = false; return; } // empty <li>: no bullet
                 if (!_lineStart) Newline(); // items stay tight: no blank line between them
             }
 

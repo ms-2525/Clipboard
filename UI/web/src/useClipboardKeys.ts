@@ -50,7 +50,6 @@ export function useClipboardKeys(actions: KeyActions) {
 
       const target = event.target as HTMLElement
       if (!target || typeof target.closest !== 'function') return
-      const inSearch = target === searchRef.current
       const isTextField = (el: HTMLElement | null) =>
         !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable)
       // A field owns its caret: the event target or whatever currently holds focus.
@@ -121,15 +120,17 @@ export function useClipboardKeys(actions: KeyActions) {
           }
           return
         }
-        // Ctrl+T must not fire while the search box owns the caret: T is a letter first.
-        if (lower === 't' && !typing) {
+        // Ctrl+T must not fire while text is being typed: T is a letter first. An empty search
+        // box is still the list, and the footer advertises the chord there.
+        if (lower === 't' && (!typing || search.trim() === '')) {
           if (selected) {
             take()
             actions.onTagPicker()
           }
           return
         }
-        if (lower === 'z') {
+        // Ctrl+Z belongs to the search field while it owns the caret: undo the typing, not a delete.
+        if (lower === 'z' && !typing) {
           take()
           actions.onRestore()
           return
@@ -214,7 +215,7 @@ export function useClipboardKeys(actions: KeyActions) {
         return
       }
 
-      // Digits 1-9 are ordinary search text; `/5` (handled by the search field) is the paste key.
+      // Digits 1-9 are ordinary search text; the search field owns paste keys.
       if (key === 'Delete') {
         if (selected) {
           take()

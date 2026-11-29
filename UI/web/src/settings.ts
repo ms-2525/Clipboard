@@ -21,7 +21,7 @@ export interface HostSettings {
   hotkey: string
   hotkeyPlain: string
   startOnLogin: boolean
-  notification: { width: number; height: number; maxLines: number; size: number; position: string }
+  notification: { width: number; height: number; maxLines: number; durationSec: number; position: string }
 }
 
 /** Only the fields the dialog edits; the host clamps and validates them. */
@@ -69,7 +69,14 @@ export function toSettings(config: HostConfig | null | undefined): HostSettings 
       width: typeof n.width === 'number' ? n.width : 420,
       height: typeof n.height === 'number' ? n.height : 160,
       maxLines: typeof n.maxLines === 'number' ? n.maxLines : 3,
-      size: typeof n.size === 'number' && n.size >= 0 && n.size <= 10 ? n.size : 0,
+      durationSec: (() => {
+        const raw = n as { durationSec?: unknown; durationMs?: unknown }
+        if (typeof raw.durationSec === 'number' && Number.isFinite(raw.durationSec))
+          return Math.min(10, Math.max(1, Math.round(raw.durationSec)))
+        if (typeof raw.durationMs === 'number' && Number.isFinite(raw.durationMs))
+          return Math.min(10, Math.max(1, Math.round(raw.durationMs / 1000)))
+        return 3
+      })(),
       position: typeof n.position === 'string' ? n.position : 'bottom-right',
     },
   }

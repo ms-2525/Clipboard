@@ -5,7 +5,7 @@ Owner: non-coder product owner. AI agents do all implementation; the owner judge
 ## Project layout (map to the builder contract)
 
 - `Clip.csproj` — WPF net10.0-windows app (UseWPF + UseWindowsForms). Packages: Microsoft.Data.Sqlite, H.NotifyIcon.Wpf, Microsoft.Web.WebView2, System.Text.Encoding.CodePages.
-- `Core\` — business rules + persistence (domain + store): `Config` (camelCase JSON in `%APPDATA%\<AssemblyName>\config.json`), `ClipboardItem`, `ClipboardStore` (SQLite: items / tabs / item_formats), `CaptureService` (debounced capture: text / rich / files / image; dedupe; Skipped), `SearchService`, `ImageCache`, `Autostart`.
+- `Core\` — business rules + persistence (domain + store): `Config` (camelCase JSON in `%APPDATA%\<AssemblyName>\config.json`), `ClipboardItem`, `ClipboardStore` (SQLite: items / tabs / item_formats), `CaptureService` (debounced capture: text / rich / files / image; dedupe; Skipped), `SearchService`, `Autostart`.
 - `Interop\` — Win32 / shared infrastructure: `ClipboardListener`, `HotKeyWindow`, `ClipboardFormats` (Snapshot/Restore), `PasteInjector`, `ForegroundApp`, `ScreenDpi`, `HtmlFragment`.
 - `UI\` — the shell + WPF toast and theme dictionaries (NO MVVM framework): `ShellWindow` (WebView2 host), `NotificationWindow` (toast), `Motion`, `Themes\Dark|Light.xaml` — the ONLY color homes. The React page lives in `UI\web`.
 - `UI\web\` — the product UI: React + TS, built by vite, embedded into the exe; Playwright e2e in `e2e\`.
@@ -19,7 +19,7 @@ Layering that HOLDS: `UI → Core|Interop` only; nothing imports `UI`; `App` imp
 - Compile: `dotnet build -c Release` — 0 errors, 0 warnings is the bar.
 - Owner build: double-click `build-release.cmd` → one self-contained exe at `dist\Clip.exe` (no .NET runtime needed on the target machine; `dist/` is gitignored).
 - Component verification: scratch harness in `%TEMP%\opencode` linking the REAL files; every `[H]` checklist item needs observed values.
-- Page e2e: `cd UI\web; npm.cmd run e2e` - 16 Playwright tests on the built page (`?mock=1000`) covering the owner's keyboard contract, using the Chromium already in `%LOCALAPPDATA%\ms-playwright` (Playwright pinned 1.63.0, so nothing downloads). A red test blocks release.
+- Page e2e: `cd UI\web; npm.cmd run e2e` - 65 Playwright tests across 9 spec files on the built page (`?mock=1000`) covering the owner's keyboard contract, using the Chromium already in `%LOCALAPPDATA%\ms-playwright` (Playwright pinned 1.63.0, so nothing downloads). A red test blocks release.
 - Visual verification: a FRESH `deepseek-v4.1-flash#high` sub-agent takes and reads its own screenshots; builders never mark `[U]` items.
 - Pre-release: `ca-milestone-audit` dual-axis pass over both checklists.
 

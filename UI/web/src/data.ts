@@ -173,16 +173,3 @@ export function makeClips(count = 1000): ClipItem[] {
   })
   return clips
 }
-
-export const RICH_EDITOR_CONTENT = `
-<p><strong>Release notes — Clip 2.4</strong><br><em>Prepared for the Thursday review</em></p>
-<p>This build focuses on the clipboard list: rows carry up to <strong>ten lines</strong> of source text, the list is virtualised, and selected rows keep the provenance line visible. Read the <a href="#">migration notes</a> before rolling out to the ops machine.</p>
-<blockquote><p><strong>Dark band</strong> — pasted from the client portal. Light text on a dark surface survives the paste path without a theme wash.</p></blockquote>
-<p>Numbers confirmed with finance:</p>
-<ul>
-  <li>Retention cap raised to <strong>5,000</strong> clips.</li>
-  <li>Total captured text this week: <strong>₹4,82,000</strong> in invoice values.</li>
-  <li>Two flagged entries were cleared manually.</li>
-</ul>
-<p>Pending: single-line mode for the paste preview, and a <em>discard changes</em> guard when the editor has unsaved work.</p>
-`

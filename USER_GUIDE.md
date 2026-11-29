@@ -102,8 +102,9 @@ The strip above the list holds **Inbox**, **Images**, **Pinned**, and any tabs y
 
 **Inbox** is the arrival list: every clip you have not filed into a tab or pinned. Move a clip to a
 tab, or pin it, and it leaves the Inbox. **Images** is a built-in view, not a folder: it shows every
-picture in Inbox, with a live count — it is the same as typing `tag:image`. Moving a clip into a
-tab does not remove it from Images.
+picture still in Inbox, with a live count — it is the same as typing `tag:image`. Filing a picture
+into a tab (or pinning it) takes it out of Inbox, so it leaves Images too; the clip itself is in
+that tab.
 
 - **Create:** click **+**, type a name, press **Enter**. **Esc** cancels. A blank name or one already
   in use is refused with a message.
@@ -245,12 +246,14 @@ sections down the left: **General**, **Shortcuts**, **Capture**, **Appearance**,
   - *Zoom* — 80%, 100%, 125% or 150%. It changes on screen as you pick it and is saved at once;
     **Ctrl +** and **Ctrl −** step it, **Ctrl+0** returns to 100%.
 - **Notifications** — the toast that confirms each capture.
-  - *Toast lines* (1–10) — the longest a capture toast may grow. The toast fits its content both
-    ways: a short copy gets a narrow, short toast; a long one widens to the maximum, wraps, and
-    stops at the line cap. **Preview** shows the real toast, where it will appear, with your
-    current settings.
-  - *Toast size* (0–10) — how big that toast is: 0 is the default size, 10 is double.
-    The toast still auto-fits its content inside the bigger or smaller box.
+  - *Seconds to display* (1–10) — how long the toast stays on screen.
+  - *Lines to display* (1–10) — how many wrapped lines of the copy the toast shows; longer
+    copies are cut with an ellipsis.
+  - *Maximum width* (240–900) and *Maximum height* (60–700) — the largest the toast may
+    grow. A short copy gets a narrow, short toast; a long one widens to the maximum, wraps,
+    and stops at the line cap. Image copies preview large, up to the same maximums.
+    **Preview** shows the real toast, where it will appear, with your current settings. Each click
+    shows the next case — short text, long text, then an image — so every limit can be judged.
 - **Storage**
   - Everything lives in one storage file with a 1 GB guide, far above normal use (a full day of
     copying is a few MB). If it is ever crossed, Clip says so the next time the list opens and

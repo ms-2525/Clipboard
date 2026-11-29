@@ -87,7 +87,9 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
   const [rowLines, setRowLines] = useState(settings.previewLines)
   const [showImagesInAll, setShowImagesInAll] = useState(settings.showImagesInAll)
   const [lines, setLines] = useState(settings.notification.maxLines)
-  const [toastSize, setToastSize] = useState(settings.notification.size ?? 0)
+  const [seconds, setSeconds] = useState(settings.notification.durationSec)
+  const [notifWidth, setNotifWidth] = useState(settings.notification.width)
+  const [notifHeight, setNotifHeight] = useState(settings.notification.height)
   const [themeChoice, setThemeChoice] = useState(settings.themeChoice)
   const [timeFormat, setTimeFormat] = useState(settings.timeFormat)
   const [hotkey, setHotkey] = useState(settings.hotkey)
@@ -102,6 +104,8 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
   const bodyRef = useRef<HTMLDivElement>(null)
   const navRef = useRef<HTMLDivElement>(null)
   const wasOpen = useRef(false)
+  /** True once a save has committed: the close that follows must not undo the new theme. */
+  const committed = useRef(false)
   // The fade is the scroll affordance: it is present exactly while content remains below.
   const [more, setMore] = useState(false)
   // The scroll gutter exists only while the body really scrolls (a 10px reserve would skew the pane).
@@ -122,7 +126,9 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
       setRowLines(settings.previewLines)
       setShowImagesInAll(settings.showImagesInAll)
       setLines(settings.notification.maxLines)
-      setToastSize(settings.notification.size ?? 0)
+      setSeconds(settings.notification.durationSec)
+      setNotifWidth(settings.notification.width)
+      setNotifHeight(settings.notification.height)
       setThemeChoice(settings.themeChoice)
       setTimeFormat(settings.timeFormat)
       setHotkey(settings.hotkey)
@@ -133,6 +139,7 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
       setConfirmClear(false)
       setStorage(null)
       setSection('general')
+      committed.current = false
       // Advisory readout: a failure leaves the Clear row without a usage figure, never an error.
       void onStorageUsage().then(setStorage).catch(() => {})
     }
@@ -194,6 +201,19 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
     if (choice !== 'system') onPreviewTheme(choice)
   }
 
+  /**
+   * Radix calls this for Cancel, Close, Esc and the save path. A theme picked for preview is a
+   * draft: leaving without saving puts the saved theme back, so Cancel really cancels.
+   */
+  const requestOpenChange = (next: boolean) => {
+    setCapturing(null)
+    if (!next) {
+      if (!committed.current && themeChoice !== settings.themeChoice) onPreviewTheme(settings.theme)
+      committed.current = false
+    }
+    onOpenChange(next)
+  }
+
   const pickZoom = (zoom: number) => {
     setCapturing(null)
     onZoom(zoom)
@@ -221,7 +241,7 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
         hotkey,
         hotkeyPlain: plainHotkey,
         startOnLogin: autostart,
-        notification: { maxLines: lines, size: toastSize },
+        notification: { durationSec: seconds, maxLines: lines, width: notifWidth, height: notifHeight },
       })
       if (result.hotkeyError) {
         // The host kept the bindings that still work; say which ones are live and leave the dialog open.
@@ -231,6 +251,7 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
         setSection('shortcuts')
         return
       }
+      committed.current = true
       onOpenChange(false)
     } catch (failure) {
       setError(messageOf(failure))
@@ -242,7 +263,7 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
 
   return (
     <>
-    <Dialog.Root open={open} onOpenChange={(next) => { setCapturing(null); onOpenChange(next) }}>
+    <Dialog.Root open={open} onOpenChange={requestOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="overlay" />
         <Dialog.Content
@@ -402,23 +423,25 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
                         </div>
                       </div>
                       {/* The globals are edited above; the matrix below repeats only the fixed in-list keys. */}
-                      {shortcutSections(hotkey, plainHotkey)
-                        .filter((group) => group.title !== 'Global')
-                        .map((group) => (
-                          <div className="set-group" key={group.title}>
-                            <div className="set-subtitle">{group.title}</div>
-                            {group.entries.map((entry) => (
-                              <div className="set-row" key={entry.combo + entry.label}>
-                                <div className="grow">
-                                  <div className="label" style={{ fontWeight: 400 }}>
-                                    {entry.label}
+                      <div className="shortcut-groups">
+                        {shortcutSections(hotkey, plainHotkey)
+                          .filter((group) => group.title !== 'Global')
+                          .map((group) => (
+                            <div className="set-group" key={group.title}>
+                              <div className="set-subtitle">{group.title}</div>
+                              {group.entries.map((entry) => (
+                                <div className="set-row" key={entry.combo + entry.label}>
+                                  <div className="grow">
+                                    <div className="label" style={{ fontWeight: 400 }}>
+                                      {entry.label}
+                                    </div>
                                   </div>
+                                  <ShortcutCombo combo={entry.combo} />
                                 </div>
-                                <ShortcutCombo combo={entry.combo} />
-                              </div>
-                            ))}
-                          </div>
-                        ))}
+                              ))}
+                            </div>
+                          ))}
+                      </div>
                     </>
                   )}
 
@@ -525,37 +548,63 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
                     <>
                       <div className="settings-pane-head">
                         <div className="t-title">Notifications</div>
-                        <div className="t-sec">The toast that confirms each capture. Preview shows the real one.</div>
+                        <div className="t-sec">The toast that confirms each capture. Preview shows the real one — each click shows the next case: short text, long text, then image.</div>
                       </div>
                       <div className="set-group">
                         <div className="set-row">
                           <div className="grow">
-                            <div className="label">Toast lines</div>
+                            <div className="label">Seconds to display</div>
+                            <div className="t-sec">How long the toast stays on screen.</div>
+                          </div>
+                          <Slider.Root className="slider" min={1} max={10} step={1} value={[seconds]} onValueChange={([value]) => setSeconds(value)} aria-label="Seconds to display">
+                            <Slider.Track className="slider-track">
+                              <Slider.Range className="slider-range" />
+                            </Slider.Track>
+                            <Slider.Thumb className="slider-thumb" />
+                          </Slider.Root>
+                          <span className="set-value">{seconds}s</span>
+                        </div>
+                        <div className="set-row">
+                          <div className="grow">
+                            <div className="label">Lines to display</div>
                             <div className="t-sec">Longest toast body; the toast itself still auto-fits.</div>
                           </div>
-                          <Slider.Root className="slider" min={1} max={MAX_LINES} step={1} value={[lines]} onValueChange={([value]) => setLines(value)} aria-label="Toast lines">
+                          <Slider.Root className="slider" min={1} max={MAX_LINES} step={1} value={[lines]} onValueChange={([value]) => setLines(value)} aria-label="Lines to display">
                             <Slider.Track className="slider-track">
                               <Slider.Range className="slider-range" />
                             </Slider.Track>
                             <Slider.Thumb className="slider-thumb" />
                           </Slider.Root>
                           <span className="set-value">{lines}</span>
-                          <button className="btn ghost sm" onClick={onPreviewToast} type="button">
-                            Preview
-                          </button>
                         </div>
                         <div className="set-row">
                           <div className="grow">
-                            <div className="label">Toast size</div>
-                            <div className="t-sec">0 is the default size, 10 is double. Preview shows the real one.</div>
+                            <div className="label">Maximum width</div>
+                            <div className="t-sec">Widest the toast may grow.</div>
                           </div>
-                          <Slider.Root className="slider" min={0} max={10} step={1} value={[toastSize]} onValueChange={([value]) => setToastSize(value)} aria-label="Toast size">
+                          <Slider.Root className="slider" min={240} max={900} step={10} value={[notifWidth]} onValueChange={([value]) => setNotifWidth(value)} aria-label="Maximum width">
                             <Slider.Track className="slider-track">
                               <Slider.Range className="slider-range" />
                             </Slider.Track>
                             <Slider.Thumb className="slider-thumb" />
                           </Slider.Root>
-                          <span className="set-value">{toastSize === 0 ? 'Default size' : toastSize === 10 ? '2x' : `${toastSize} · ${(1 + toastSize / 10).toFixed(1)}×`}</span>
+                          <span className="set-value">{notifWidth} px</span>
+                        </div>
+                        <div className="set-row">
+                          <div className="grow">
+                            <div className="label">Maximum height</div>
+                            <div className="t-sec">Tallest the toast may grow.</div>
+                          </div>
+                          <Slider.Root className="slider" min={60} max={700} step={10} value={[notifHeight]} onValueChange={([value]) => setNotifHeight(value)} aria-label="Maximum height">
+                            <Slider.Track className="slider-track">
+                              <Slider.Range className="slider-range" />
+                            </Slider.Track>
+                            <Slider.Thumb className="slider-thumb" />
+                          </Slider.Root>
+                          <span className="set-value">{notifHeight} px</span>
+                          <button className="btn ghost sm" onClick={onPreviewToast} type="button">
+                            Preview
+                          </button>
                         </div>
                       </div>
                     </>

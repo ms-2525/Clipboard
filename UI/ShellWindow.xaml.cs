@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
-using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Interop;
@@ -34,12 +33,17 @@ namespace Clip.UI
         readonly Action _previewToast;
         IntPtr _returnTarget;
         ClipHost _host;
-        /// <summary>Set from CLIP_WEB_URL in OnLoaded; the vite dev server origin the guard lets through.</summary>
-        string _devUrl;
+        /// <summary>Set from CLIP_WEB_URL in a DEBUG build; the vite dev server origin the guard lets through.</summary>
+        string _devUrl = null;
 
         public ShellWindow(ClipboardStore store, Config cfg, string dbPath, Action previewToast = null)
         {
             InitializeComponent();
+            // A fixed 900x700 is taller than the work area on a 1366x768 laptop at 125%; without this the
+            // footer and the last row sit off-screen and a borderless, non-resizable window cannot be fixed.
+            var work = SystemParameters.WorkArea;
+            Width = Math.Min(Width, Math.Max(360, work.Width - 24));
+            Height = Math.Min(Height, Math.Max(240, work.Height - 24));
             Title = Assembly.GetEntryAssembly()?.GetName().Name ?? "Clip";
             _store = store;
             _cfg = cfg;
@@ -94,11 +98,19 @@ namespace Clip.UI
                 Web.CoreWebView2.NavigationStarting += OnNavigationStarting;
                 Web.CoreWebView2.NavigationCompleted += OnNavigationCompleted;
                 Web.CoreWebView2.NewWindowRequested += (s, args) => args.Handled = true;
+                // Nothing in this product asks for a device or a download; deny both by default so a
+                // compromised page cannot turn the shell into a permission prompt.
+                Web.CoreWebView2.PermissionRequested += (s, args) => args.State = CoreWebView2PermissionState.Deny;
+                Web.CoreWebView2.DownloadStarting += (s, args) => args.Cancel = true;
 
                 _host = new ClipHost(Web, _store, _cfg, _dbPath, () => _returnTarget, HideForPaste, ShowAfterPaste, _modals, _previewToast);
 
                 // Dev loop (dev.cmd): a vite server with instant HMR instead of the bundle.
+#if DEBUG
                 _devUrl = (Environment.GetEnvironmentVariable("CLIP_WEB_URL") ?? "").Trim().TrimEnd('/');
+#endif
+                _host.DevOrigin = _devUrl;
+#if DEBUG
                 if (_devUrl.Length > 0)
                 {
                     settings.AreDevToolsEnabled = true;
@@ -106,6 +118,7 @@ namespace Clip.UI
                     Web.Source = new Uri(_devUrl + "/", UriKind.Absolute);
                     return;
                 }
+#endif
 
                 string webRoot = DeveloperWebRoot();
                 if (webRoot != null)
@@ -130,10 +143,14 @@ namespace Clip.UI
 
                 Web.Source = new Uri($"https://{HostName}/index.html");
             }
-            catch
+            catch (Exception ex)
             {
-                // A runtime-less machine has no browser at all: say so instead of taking the process down.
-                Notice.Text = "The WebView2 runtime is not available, so the v2 shell cannot be shown.";
+                // A runtime-less machine has no browser at all; anything else (a locked profile, a broken
+                // bundle host) used to wear the same message. Log the real one and say where it is.
+                global::Clip.App.LogCrash("shell", ex);
+                Notice.Text = ex is WebView2RuntimeNotFoundException
+                    ? "The WebView2 runtime is not available, so the Clip window cannot be shown."
+                    : "Clip could not start its window. Details are in crash.log in the Clip data folder.";
                 Notice.Visibility = Visibility.Visible;
                 EndWarm(); // no frame will ever arrive; give the window its real show settings
             }
@@ -163,9 +180,9 @@ namespace Clip.UI
 
         void WatchForeground()
         {
-            var hwnd = GetForegroundWindow();
+            var hwnd = NativeMethods.GetForegroundWindow();
             if (hwnd == IntPtr.Zero || hwnd == _shellHwnd) return;
-            GetWindowThreadProcessId(hwnd, out uint pid);
+            NativeMethods.GetWindowThreadProcessId(hwnd, out uint pid);
             if (pid != 0 && pid != (uint)Environment.ProcessId) _returnTarget = hwnd;
         }
 
@@ -202,12 +219,6 @@ namespace Clip.UI
             try { Web.CoreWebView2?.Reload(); }
             catch (InvalidOperationException) { } // browser already tearing down: the next launch starts clean
         }
-
-        [DllImport("user32.dll")]
-        static extern IntPtr GetForegroundWindow();
-
-        [DllImport("user32.dll")]
-        static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
 
         const string WebBundlePrefix = "clip.assets.web/";
 
@@ -289,7 +300,8 @@ namespace Clip.UI
             if (!string.IsNullOrEmpty(_devUrl) &&
                 e.Uri.StartsWith(_devUrl + "/", StringComparison.OrdinalIgnoreCase)) return;
             if (e.Uri == "about:blank") return; // NavigateToString (the fallback page) lands here
-            if (e.Uri.StartsWith("data:text/html", StringComparison.OrdinalIgnoreCase)) return; // and here on some runtimes
+            // data:/file:/http: are not this app's page and would still be able to reach the bridge's origin
+            // check only by lying; refuse the navigation outright.
             e.Cancel = true;
         }
 

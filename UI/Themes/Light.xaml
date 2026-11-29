@@ -2,6 +2,11 @@
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
 
   <FontFamily x:Key="UiFont">pack://application:,,,/Assets/Fonts/#Sora</FontFamily>
+  <!-- The app's one monospace face (the shell's fallback page). The capture toast
+       sets a spreadsheet body in it: a padded grid can only line columns up when every glyph, and the
+       space used for padding, has one width. Sora is proportional (measured: '1    |' 22.49 px vs
+       '300  |' 28.85 px), so padding a proportional face never aligns. -->
+  <FontFamily x:Key="MonoFont">Consolas</FontFamily>
 
   <!-- LAYER A only: application chrome. Rich content (LAYER B) never reads these. -->
   <!-- Tools3000-derived language (docs\DESIGN-language.md). Ratios computed with
