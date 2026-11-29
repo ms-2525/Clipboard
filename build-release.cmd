@@ -84,12 +84,7 @@ if errorlevel 1 (
 rem The marker above exists in EVERY build. The stamp is what proves this exe has THIS page; a stale
 rem page used to pass the name-only check and ship an old UI.
 findstr /M /C:"clip-build content=%buildstamp%" "%~dp0dist\Clip.exe" >nul
-if errorlevel 1 (
-    echo ERROR: the exe embeds a different web page (stamp %buildstamp% not found).
-    echo The page and the exe are out of step; nothing was started.
-    pause
-    exit /b 1
-)
+if errorlevel 1 goto stampmismatch
 echo Embedded page build: %buildstamp%
 echo.
 echo Embedded page: clip.assets.web/index.html
@@ -146,6 +141,14 @@ exit /b 0
 echo.
 echo BUILD FAILED: the web UI could not be built, so there is no page to embed.
 echo Fix the error above (try "npm install" in UI\web), then run this script again.
+pause
+exit /b 1
+
+:stampmismatch
+echo.
+echo BUILD FAILED: the exe embeds a web page whose build stamp is not %buildstamp%.
+echo The page and the exe are out of step, so nothing was started.
+echo Re-run this script; if it repeats, delete UI\web\dist and obj and run it again.
 pause
 exit /b 1
 
