@@ -21,7 +21,7 @@ export interface HostSettings {
   hotkey: string
   hotkeyPlain: string
   startOnLogin: boolean
-  notification: { width: number; height: number; maxLines: number; durationSec: number; position: string }
+  notification: { width: number; height: number; maxLines: number; durationSec: number; position: string; mainMonitorOnly: boolean }
 }
 
 /** Only the fields the dialog edits; the host clamps and validates them. */
@@ -78,6 +78,7 @@ export function toSettings(config: HostConfig | null | undefined): HostSettings 
         return 3
       })(),
       position: typeof n.position === 'string' ? n.position : 'bottom-right',
+      mainMonitorOnly: n.mainMonitorOnly === true,
     },
   }
 }

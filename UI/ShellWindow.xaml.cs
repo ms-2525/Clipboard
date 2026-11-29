@@ -39,11 +39,8 @@ namespace Clip.UI
         public ShellWindow(ClipboardStore store, Config cfg, string dbPath, Action previewToast = null)
         {
             InitializeComponent();
-            // A fixed 900x700 is taller than the work area on a 1366x768 laptop at 125%; without this the
-            // footer and the last row sit off-screen and a borderless, non-resizable window cannot be fixed.
-            var work = SystemParameters.WorkArea;
-            Width = Math.Min(Width, Math.Max(360, work.Width - 24));
-            Height = Math.Min(Height, Math.Max(240, work.Height - 24));
+            // Size and placement are resolved per monitor at show time (MonitorPlacement), against the work
+            // area of the monitor the user is actually on — not the primary and not a fixed 900x700.
             Title = Assembly.GetEntryAssembly()?.GetName().Name ?? "Clip";
             _store = store;
             _cfg = cfg;

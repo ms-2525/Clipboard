@@ -90,6 +90,7 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
   const [seconds, setSeconds] = useState(settings.notification.durationSec)
   const [notifWidth, setNotifWidth] = useState(settings.notification.width)
   const [notifHeight, setNotifHeight] = useState(settings.notification.height)
+  const [mainMonitorOnly, setMainMonitorOnly] = useState(settings.notification.mainMonitorOnly)
   const [themeChoice, setThemeChoice] = useState(settings.themeChoice)
   const [timeFormat, setTimeFormat] = useState(settings.timeFormat)
   const [hotkey, setHotkey] = useState(settings.hotkey)
@@ -129,6 +130,7 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
       setSeconds(settings.notification.durationSec)
       setNotifWidth(settings.notification.width)
       setNotifHeight(settings.notification.height)
+      setMainMonitorOnly(settings.notification.mainMonitorOnly)
       setThemeChoice(settings.themeChoice)
       setTimeFormat(settings.timeFormat)
       setHotkey(settings.hotkey)
@@ -241,7 +243,7 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
         hotkey,
         hotkeyPlain: plainHotkey,
         startOnLogin: autostart,
-        notification: { durationSec: seconds, maxLines: lines, width: notifWidth, height: notifHeight },
+        notification: { durationSec: seconds, maxLines: lines, width: notifWidth, height: notifHeight, mainMonitorOnly },
       })
       if (result.hotkeyError) {
         // The host kept the bindings that still work; say which ones are live and leave the dialog open.
@@ -605,6 +607,15 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
                           <button className="btn ghost sm" onClick={onPreviewToast} type="button">
                             Preview
                           </button>
+                        </div>
+                        <div className="set-row">
+                          <div className="grow">
+                            <div className="label">Show on main monitor only</div>
+                            <div className="t-sec">Off: the toast appears on the screen you copied from. On: always your main display.</div>
+                          </div>
+                          <Switch.Root className="switch" checked={mainMonitorOnly} onCheckedChange={setMainMonitorOnly} aria-label="Show on main monitor only">
+                            <span className="thumbdot" />
+                          </Switch.Root>
                         </div>
                       </div>
                     </>

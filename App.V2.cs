@@ -277,12 +277,15 @@ namespace Clip
             _cfg.Theme = live;
         }
 
-        /// <summary>Both trays open on the cursor pixel scaled to DIP; Win11 refused H.NotifyIcon's own routing.</summary>
+        /// <summary>Both trays open at the cursor; Win11 refused H.NotifyIcon's own routing.</summary>
         void OpenTrayMenuAtCursor(ContextMenu menu)
         {
+            // The menu belongs to the monitor under the cursor. Land the 1px host there first so the DIP
+            // coordinates below are interpreted at that monitor's scale — cursor pixels divided by a
+            // different monitor's scale (the old bug) put the menu off the cursor on a mixed-DPI setup.
+            var target = MonitorPlacement.Cursor();
+            double scale = target.Scale;
             var cursor = System.Windows.Forms.Cursor.Position;
-            var screen = System.Windows.Forms.Screen.FromPoint(cursor);
-            double scale = ScreenDpi.Scale(screen);
             double dipX = cursor.X / scale;
             double dipY = cursor.Y / scale;
             // An unparented menu never takes foreground, so outside clicks and Esc go to the
@@ -301,6 +304,7 @@ namespace Clip
                 Topmost = true,
                 ShowActivated = true,
             };
+            MonitorPlacement.MoveTo(host, target);
             _trayHost = host;
             menu.PlacementTarget = host;
             menu.Placement = System.Windows.Controls.Primitives.PlacementMode.AbsolutePoint;

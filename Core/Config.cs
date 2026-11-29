@@ -105,6 +105,12 @@ namespace Clip.Core
             public bool ShowApp { get; set; } = true;
             public bool ShowTime { get; set; } = true;
             public int MaxLines { get; set; } = 3;
+            /// <summary>
+            /// Where the toast appears. False (default): the screen the capture came from — the monitor of the
+            /// app the user copied from, so a toast never pulls the eye to another display. True: always the
+            /// user's main display (Windows Settings → "Make this my main display"), at that monitor's DPI.
+            /// </summary>
+            public bool MainMonitorOnly { get; set; } = false;
         }
 
         public static Config Load()

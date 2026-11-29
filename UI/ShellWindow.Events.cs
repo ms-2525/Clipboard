@@ -25,10 +25,9 @@ namespace Clip.UI
         bool _warming = true;
         bool _pageReady;
         bool _allowClose;
-        // Warm() parks the window offscreen (a hosted HWND ignores Opacity); the centered
-        // position from the first Show is stashed here so EndWarm can put it back.
-        double _warmLeft = double.NaN;
-        double _warmTop = double.NaN;
+        // The window's designed DIP size, captured from XAML before any per-monitor clamp overwrites Width/Height.
+        double _desiredWidth;
+        double _desiredHeight;
         /// <summary>Last time the shell hid; a hidden-&gt;shown gap beyond <see cref="ResetIdleSeconds"/> resets the page to the 1st row.</summary>
         DateTime _lastHideUtc;
         const double ResetIdleSeconds = 5;
@@ -40,17 +39,13 @@ namespace Clip.UI
         /// </summary>
         public void Warm()
         {
+            _desiredWidth = Width;
+            _desiredHeight = Height;
             ShowActivated = false;
             ShowInTaskbar = false;
             Opacity = 0;
-            // Park BEFORE the first Show, not after: Show-then-move loses a DWM race on slow
-            // cold starts (single-file extraction) and flashes one black centered frame. The
-            // centered show position is computed up front, never shown-then-stashed.
-            var screen = System.Windows.Forms.Screen.FromPoint(System.Windows.Forms.Cursor.Position);
-            double scale = ScreenDpi.Scale(screen);
-            var wa = screen.WorkingArea;
-            _warmLeft = wa.Left / scale + (wa.Width / scale - Width) / 2;
-            _warmTop = wa.Top / scale + (wa.Height / scale - Height) / 2;
+            // Park offscreen BEFORE the first Show: a hosted HWND ignores Opacity, so the surface is built
+            // where the user cannot see it. The real per-monitor position is chosen on each demand show.
             WindowStartupLocation = WindowStartupLocation.Manual;
             Left = -32000;
             Top = -32000;
@@ -85,6 +80,10 @@ namespace Clip.UI
             _host?.SetPlainMode(plain);
             // Warm() turned activation off; a later Show() would inherit that and never take the keyboard.
             ShowActivated = true;
+            // A fresh open lands centered on the monitor of the window the user is working in — not the
+            // monitor the cursor happens to be on, and never straddling two DIP scales. Placed while hidden
+            // so no frame flashes at the previous position.
+            if (wasHidden) PlaceOnActiveMonitor();
             if (wasHidden) Show();
             Activate();
             // Activate() alone is refused while another app owns the foreground, and the page then never sees
@@ -118,6 +117,17 @@ namespace Clip.UI
                 "document.querySelector('button[aria-label=\"Settings\"]')?.click()");
         }
 
+        /// <summary>
+        /// Centers the shell on the active window's monitor at that monitor's own DPI. Runs before Show so
+        /// the two-phase move-then-DIP placement in <see cref="MonitorPlacement"/> never flashes a frame.
+        /// </summary>
+        void PlaceOnActiveMonitor()
+        {
+            double width = _desiredWidth > 0 ? _desiredWidth : Width;
+            double height = _desiredHeight > 0 ? _desiredHeight : Height;
+            MonitorPlacement.CenterOnActiveMonitor(this, width, height);
+        }
+
         /// <summary>Fired once when the warm surface is real (or never will be): the app is fully loaded.</summary>
         internal event Action Ready;
 
@@ -128,8 +138,6 @@ namespace Clip.UI
             if (!_warming) return;
             _warming = false;
             Hide();
-            if (!double.IsNaN(_warmLeft)) Left = _warmLeft;
-            if (!double.IsNaN(_warmTop)) Top = _warmTop;
             Opacity = 1;
             ShowActivated = true;
             Ready?.Invoke();

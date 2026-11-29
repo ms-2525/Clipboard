@@ -68,7 +68,8 @@ namespace Clip.Host
                     height = n.Height,
                     maxLines = n.MaxLines,
                     durationSec = Math.Clamp((int)Math.Round(n.DurationMs / 1000.0), 1, 10),
-                    position = n.Position
+                    position = n.Position,
+                    mainMonitorOnly = n.MainMonitorOnly
                 }
             };
         }
@@ -170,12 +171,14 @@ namespace Clip.Host
             int? durationMs = IntOrNull(n, "durationMs");
             IntOrNull(n, "size"); // legacy scaler: accepted so old payloads don't throw, otherwise ignored
             string position = Choice(n, "position", null, "bottom-right", "bottom-left", "top-right", "top-left");
+            bool? mainMonitorOnly = BoolOrNull(n, "mainMonitorOnly");
             if (width.HasValue) _cfg.Notification.Width = Math.Clamp(width.Value, 240, 900);
             if (height.HasValue) _cfg.Notification.Height = Math.Clamp(height.Value, 60, 700);
             if (lines.HasValue) _cfg.Notification.MaxLines = Math.Clamp(lines.Value, 1, 10);
             if (durationMs.HasValue) _cfg.Notification.DurationMs = Math.Clamp(durationMs.Value, 1000, 10_000);
             if (durationSec.HasValue) _cfg.Notification.DurationMs = Math.Clamp(durationSec.Value, 1, 10) * 1000;
             if (position != null) _cfg.Notification.Position = position;
+            if (mainMonitorOnly.HasValue) _cfg.Notification.MainMonitorOnly = mainMonitorOnly.Value;
         }
 
         // ---- theme ----------------------------------------------------------------------------

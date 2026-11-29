@@ -221,17 +221,28 @@ namespace Clip.UI
             // A newer toast owns the window: the previous fade (in or out) must not paint over it.
             int generation = ++_generation;
             Root.BeginAnimation(OpacityProperty, null);
+            // Blank the content before the window is repositioned: a toast that arrives while the previous
+            // one is still fading must never flash its predecessor's pixels at the new location.
+            Root.Opacity = 0;
             var n = _cfg.Notification;
             // Â§3.2: content decides both dimensions, the configured values cap them. A one-word copy
             // gets a narrow toast; a long paragraph stops at the maximum width and wraps until the
             // maximum height, never a fixed box with dead space.
-            var s = WF.Screen.FromPoint(WF.Cursor.Position);
             // "Clip" alone binds to Window.Clip (Geometry), so qualify globally.
-            double sc = global::Clip.Interop.ScreenDpi.Scale(s);
-            var wa = s.WorkingArea;
+            // Where the toast appears is a setting. Default: the screen the capture came from — the monitor
+            // of the app the user copied from (a toast takes no focus, so the foreground window is still
+            // that app). "Main monitor only": always the primary display the user set in Windows. Either
+            // way the HWND is moved to the chosen monitor FIRST, so the DIP Left/Top written below are
+            // interpreted at that monitor's scale; the old cursor-screen DIP math used another monitor's
+            // scale and straddled the seam on a mixed-DPI setup.
+            var target = n.MainMonitorOnly
+                ? global::Clip.Interop.MonitorPlacement.Primary()
+                : global::Clip.Interop.MonitorPlacement.Active();
+            double sc = target.Scale;
+            global::Clip.Interop.MonitorPlacement.MoveTo(this, target);
 
-            double capW = Math.Min(n.Width, wa.Width / sc - EdgeGap * 2);
-            double capH = Math.Min(n.Height, wa.Height / sc - EdgeGap * 2);
+            double capW = Math.Min(n.Width, target.DipWidth - EdgeGap * 2);
+            double capH = Math.Min(n.Height, target.DipHeight - EdgeGap * 2);
             if (ThumbImg.Visibility == Visibility.Visible)
             {
                 ThumbImg.MaxWidth = capW;
@@ -245,30 +256,32 @@ namespace Clip.UI
 
             string pos = (n.Position ?? "").ToLowerInvariant();
 
+            double dipRight = target.DipLeft + target.DipWidth;
+            double dipBottom = target.DipTop + target.DipHeight;
+
             // Offsets are DIP so the 16 DIP gap stays a gap at every display scale.
             Left = pos switch
             {
-                "top-right" or "bottom-right" => wa.Right / sc - n.OffsetX - Width,
-                "center" => wa.Left / sc + (wa.Width / sc - Width) / 2,
-                _ => wa.Left / sc + n.OffsetX,
+                "top-right" or "bottom-right" => dipRight - n.OffsetX - Width,
+                "center" => target.DipLeft + (target.DipWidth - Width) / 2,
+                _ => target.DipLeft + n.OffsetX,
             };
 
             Top = pos switch
             {
-                "bottom-left" or "bottom-right" => wa.Bottom / sc - n.OffsetY - Height,
-                "center" => wa.Top / sc + (wa.Height / sc - Height) / 2,
-                _ => wa.Top / sc + n.OffsetY,
+                "bottom-left" or "bottom-right" => dipBottom - n.OffsetY - Height,
+                "center" => target.DipTop + (target.DipHeight - Height) / 2,
+                _ => target.DipTop + n.OffsetY,
             };
 
             // Breathing room: an extreme offset can never pin the toast to (or past) a screen edge.
-            Left = Math.Min(Math.Max(Left, wa.Left / sc + EdgeGap), wa.Right / sc - Width - EdgeGap);
-            Top = Math.Min(Math.Max(Top, wa.Top / sc + EdgeGap), wa.Bottom / sc - Height - EdgeGap);
+            Left = Math.Min(Math.Max(Left, target.DipLeft + EdgeGap), dipRight - Width - EdgeGap);
+            Top = Math.Min(Math.Max(Top, target.DipTop + EdgeGap), dipBottom - Height - EdgeGap);
 
             // Same pixel snap as the popup: a fractional DIP origin blurs the whole toast.
             Left = Math.Round(Left * sc) / sc;
             Top = Math.Round(Top * sc) / sc;
 
-            Root.Opacity = 0;
             Show();
 
             if (!Motion.On)
