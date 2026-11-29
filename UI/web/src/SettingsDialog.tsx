@@ -13,7 +13,7 @@ interface Props {
   settings: HostSettings
   /** Applies a theme immediately so the dialog previews its own choice. */
   onPreviewTheme: (theme: 'light' | 'dark') => void
-  /** Zoom is live: presets apply and persist as soon as they are chosen. */
+  /** Zoom is live: it applies and persists as soon as it changes. */
   onZoom: (zoom: number) => void
   onSave: (patch: SettingsPatch) => Promise<SaveConfigResult>
   onClearHistory: () => void
@@ -31,7 +31,8 @@ interface Props {
   returnFocus?: RefObject<HTMLElement | null>
 }
 
-const ZOOMS = [80, 100, 125, 150]
+const ZOOM_MIN = 75
+const ZOOM_MAX = 100
 const MAX_LINES = 10
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -534,14 +535,20 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
                       </div>
                       <div className="set-group">
                         <div className="set-subtitle">Zoom</div>
-                        <div className="radio-row" role="radiogroup" aria-label="Zoom">
-                          {ZOOMS.map((zoom) => (
-                            <button key={zoom} className="radio-card" data-on={settings.uiZoom === zoom} role="radio" aria-checked={settings.uiZoom === zoom} onClick={() => pickZoom(zoom)} type="button">
-                              {zoom}%
-                            </button>
-                          ))}
+                        <div className="set-row">
+                          <div className="grow">
+                            <div className="label">App size</div>
+                            <div className="t-sec">Scales text and spacing together; 100% is the designed size.</div>
+                          </div>
+                          <Slider.Root className="slider" min={ZOOM_MIN} max={ZOOM_MAX} step={1} value={[settings.uiZoom]} onValueChange={([value]) => pickZoom(value)} aria-label="App size">
+                            <Slider.Track className="slider-track">
+                              <Slider.Range className="slider-range" />
+                            </Slider.Track>
+                            <Slider.Thumb className="slider-thumb" />
+                          </Slider.Root>
+                          <span className="set-value">{settings.uiZoom}%</span>
                         </div>
-                        <div className="t-sec">Zoom is saved as soon as it changes; Ctrl + / Ctrl − step it.</div>
+                        <div className="t-sec">Saved as soon as it changes; Ctrl + / Ctrl − step it, Ctrl 0 resets to 100%.</div>
                       </div>
                     </>
                   )}

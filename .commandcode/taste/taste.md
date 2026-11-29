@@ -8,3 +8,5 @@
 - Prefers delegating execution/implementation work (e.g., applying code changes) to a sub-agent rather than doing it directly. Confidence: 0.8
 - Prefers spec/handoff documents to be fully self-contained — carrying baseline measurements, rejected alternatives with reasons, and any defects found — so a fresh agent can proceed from the document alone after chat compaction. Confidence: 0.7
 - When delegating work to a sub-agent, prefers the assistant to hand over a ready-to-paste prompt (delegation protocol + constraints + safety rails) rather than prose to paraphrase. Confidence: 0.7
+- Prefers orchestrating multi-ticket implementation batches via parallel sub-agents, launching as many concurrently as conflict-safety (disjoint file ownership) allows. Confidence: 0.6
+- Prefers adjustable UI settings (e.g., zoom) as a continuous slider with fine whole-number steps rather than discrete preset buttons. Confidence: 0.7

@@ -918,10 +918,10 @@ export default function App() {
   zoomRef.current = settings.uiZoom
   const zoomSeq = useRef(0)
 
-  /** Zoom is a host setting (WebView2 ZoomFactor): apply, persist, and step through the presets. */
+  /** Zoom is a host setting (WebView2 ZoomFactor): apply, persist, and step through the range. */
   const applyZoom = useCallback(
     (zoom: number) => {
-      const next = Math.min(150, Math.max(80, Math.round(zoom)))
+      const next = Math.min(100, Math.max(75, Math.round(zoom)))
       if (next === zoomRef.current) return
       zoomRef.current = next
       setSettings((current) => ({ ...current, uiZoom: next }))
@@ -938,13 +938,13 @@ export default function App() {
   )
 
   useEffect(() => {
-    const steps = [80, 100, 125, 150]
+    // Whole-percent steps across the 75–100 range: Ctrl+0 jumps to the designed size.
     const onKey = (event: KeyboardEvent) => {
       if (!(event.ctrlKey || event.metaKey) || event.altKey) return
       let next: number | null = null
       if (event.key === '0') next = 100
-      else if (event.key === '+' || event.key === '=') next = steps.find((value) => value > zoomRef.current) ?? 150
-      else if (event.key === '-') next = [...steps].reverse().find((value) => value < zoomRef.current) ?? 80
+      else if (event.key === '+' || event.key === '=') next = Math.min(100, zoomRef.current + 5)
+      else if (event.key === '-') next = Math.max(75, zoomRef.current - 5)
       if (next == null) return
       event.preventDefault()
       applyZoom(next)

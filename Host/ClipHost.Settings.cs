@@ -17,8 +17,8 @@ namespace Clip.Host
     /// </summary>
     internal sealed partial class ClipHost
     {
-        const int ZoomMin = 80;
-        const int ZoomMax = 150;
+        const int ZoomMin = 75;
+        const int ZoomMax = 100;
         // Same ceiling the F2 editor refuses to load; a page that sends more is not describing a clip.
         const int MaxEditorHtml = 2_000_000;
 

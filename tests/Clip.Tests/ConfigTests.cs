@@ -103,10 +103,10 @@ namespace Clip.Tests
         }
 
         [Theory]
-        [InlineData(0, 80)]
-        [InlineData(500, 150)]
-        [InlineData(120, 120)]
-        public void UiZoom_IsClampedTo80Through150(int written, int expected)
+        [InlineData(0, 75)]
+        [InlineData(500, 100)]
+        [InlineData(88, 88)]
+        public void UiZoom_IsClampedTo75Through100(int written, int expected)
         {
             Directory.CreateDirectory(DataDir);
             File.WriteAllText(ConfigFile, "{\"uiZoom\":" + written + "}");
@@ -254,7 +254,7 @@ namespace Clip.Tests
                 MaxItems = 750,
                 PreviewLines = 4,
                 Theme = "dark",
-                UiZoom = 125,
+                UiZoom = 88,
                 TimeFormat = "12h",
                 MinTextLength = 7,
             };
@@ -267,7 +267,7 @@ namespace Clip.Tests
             Assert.Equal(750, read.MaxItems);
             Assert.Equal(4, read.PreviewLines);
             Assert.Equal("dark", read.Theme);
-            Assert.Equal(125, read.UiZoom);
+            Assert.Equal(88, read.UiZoom);
             Assert.Equal("12h", read.TimeFormat);
             Assert.Equal(7, read.MinTextLength);
             Assert.Equal(500, read.Notification.Width);

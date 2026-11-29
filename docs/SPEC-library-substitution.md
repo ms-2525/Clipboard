@@ -1,6 +1,11 @@
 # Clip — reduce hand-rolled code: Buckets 2, 3 and 4 (agent spec)
 
-**Status:** ready for an implementation agent. Baseline after the dead-code deletion pass: Release build
+**Status (2026-11-29):** Buckets 1 and 2 are **done**. Bucket 3 has **not started**. The authoritative
+state, the measured baseline and the B3 orchestration plan (file ownership per wave, hard rails for
+sub-agents) live in `docs/SPEC-library-substitution.IMPL.md`. **Read that file first**; its numbers
+supersede the original baseline below.
+
+**Original baseline (kept for history):** after the dead-code deletion pass — Release build
 0 warnings / 0 errors, xUnit 77/77, Playwright 65/65 across 9 spec files, typecheck clean.
 
 **Scope note:** Bucket 1 (delete dead code) is **already done** and is not part of this spec:

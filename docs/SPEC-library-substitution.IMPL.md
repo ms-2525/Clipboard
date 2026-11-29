@@ -3,6 +3,11 @@
 Running record of slices completed. Written so state survives a chat compaction: if you are a
 later agent, read this to learn what is already done and what the measured deltas are.
 
+**Picking this up on/after 2026-11-29?** Buckets 1 and 2 are closed. Jump to **"Bucket 3 —
+orchestration plan"** near the end of this file: it carries the verified baseline, the dirty-tree
+inventory, the single-writer conflict map, the wave-by-wave file ownership and the verbatim hard rails
+to put in each sub-agent prompt.
+
 **Do not commit anything without the owner's approval.** The tree also carries pre-existing
 uncommitted work that is not part of this spec.
 
@@ -12,8 +17,8 @@ uncommitted work that is not part of this spec.
 |---|---|---|---|
 | Build | `dotnet build -c Release` | 0 warn / 0 err | **0 / 0** |
 | xUnit | `dotnet test tests\Clip.Tests\Clip.Tests.csproj -c Release` | 77 passed | **357 passed** |
-| Typecheck | `cd UI\web; npm.cmd run typecheck` | clean | **clean** |
-| e2e | `cd UI\web; npm.cmd run e2e` | 65 passed | **65 passed** |
+| Typecheck | `cd UI\web; npm.cmd run typecheck` | clean | **clean (exit 0, 2026-11-29)** |
+| e2e | `cd UI\web; npm.cmd run e2e` | 65 passed | **66 tests in 9 specs — NOT re-run on 2026-11-29** |
 
 ---
 
@@ -263,25 +268,161 @@ Deliberately not done: the spec's `Window.Topmost` swap (a behaviour change, not
 
 ---
 
-## Next slice
+## Bucket 1 + Bucket 2 — CLOSED (2026-11-29)
 
-**B2-1** (consolidate 11 duplicated P/Invoke declarations). Notes from the spec:
-- `GetClipboardSequenceNumber`, `GetForegroundWindow`, `GetWindowThreadProcessId` are each declared 3×.
-- `ClipHost.Actions.cs:360-393` is a verbatim duplicate of `ForegroundApp.cs:44-70` while `:251`
-  already calls `ForegroundApp.Force` — the file imports the same API twice.
-- Do NOT widen the accepted `Core ↔ Interop` deviation. `CaptureService`'s three clipboard calls
-  should move behind the existing Interop surface.
-- Do NOT adopt `Vanara.PInvoke.*` (10–15 packages). `Microsoft.Windows.CsWin32` only if it proves
-  to add no runtime assembly.
-- Add one assertion that `Marshal.SizeOf<INPUT>()` is 40 bytes on x64 — the current `InputUnion`
-  comment says the size is load-bearing and nothing verifies it.
+Buckets 1 and 2 are done and committed (`cf879d3`, `6e31ac1`). Where each deletion lives:
 
-Then: B2-4 (colours/entities, test first), B2-3 (bounded OCR channel), B2-8, then Bucket 3.
+- **B2-1** — one declarations home at `Interop/NativeMethods.cs`; **zero duplicate `static extern`
+  remain**. `Interop/ScreenDpi.cs` deleted, monitor placement moved to `Interop/MonitorPlacement.cs`.
+- **B2-2** — `Core/ClipTags.cs` is `partial` with 16 `[GeneratedRegex]`; no `new Regex(` remains.
+- **B2-3** — `Core/OcrQueue.cs`, bounded `Channel` with `BoundedChannelFullMode.DropOldest`, capacity 4;
+  `OcrQueueTests.cs` (+12). OCR accuracy still needs a live run (Slice 8 note above).
+- **B2-5** — `Core/ClipExport.cs` uses `Path.GetInvalidFileNameChars()`.
+- **B2-6** — `UI/web/src/format.ts` hoists three `Intl.DateTimeFormat` instances.
+- **B2-7** — `Core/Config.cs` has `ConfigJsonContext : JsonSerializerContext`.
+- **B2-8** — `PointFromScreen` in `UI/NotificationWindow.xaml.cs`; `Motion.On`
+  (`SystemParameters.ClientAreaAnimation`) is now consulted at `NotificationWindow.xaml.cs:287,312`.
+- **B2-4** — **deliberately NOT substituted.** `ColorTranslator.FromHtml` and `WebUtility.HtmlDecode`
+  both failed the pinned suite (22 and 10 behaviour differences) and were reverted. The value delivered
+  is `tests/Clip.Tests/HtmlToMarkdownTests.cs`. **Do not re-attempt either swap.**
+
+### Baseline re-verified 2026-11-29 (this machine)
+
+| Gate | Result |
+|---|---|
+| `dotnet build -c Release` | **0 warnings, 0 errors** |
+| `dotnet test tests\Clip.Tests\Clip.Tests.csproj -c Release` | **357 passed, 0 failed** |
+| `npm.cmd run typecheck` | **exit 0** |
+| `npm.cmd run build` | succeeded — `UI/web/dist/index.html` = **3,187,805 bytes** |
+| `npm.cmd run e2e` | **not run to completion this session** — last clean run was 65; the specs now hold **66** `test(` calls in 9 files |
+
+**Cold open is not measured here.** Last recorded 262.7 / 282.4 / 309.9 ms vs the <150 ms budget
+(`docs/ACCEPTANCE-v2.md`). No headless agent can measure it; record the built-page byte delta per wave
+and hand the live ×3 measurement to the owner or a fresh visual agent.
+
+### Working tree at handoff — 10 dirty paths (the owner's B2-8 work)
+
+```
+ M App.V2.cs                       ?? Interop/MonitorPlacement.cs
+ M Core/Config.cs                  M UI/NotificationWindow.xaml.cs
+ M Host/ClipHost.Settings.cs       M UI/ShellWindow.Events.cs
+ D Interop/ScreenDpi.cs            M UI/ShellWindow.xaml.cs
+ M UI/web/src/SettingsDialog.tsx   M UI/web/src/settings.ts
+```
+
+**Do not stash, revert, clean or reformat it.** `SettingsDialog.tsx` is dirty **and is a B3-4 target** —
+build on what is there.
+
+---
+
+## Bucket 3 — orchestration plan (NOT STARTED)
+
+### Why "start 7 agents at once" is not possible
+
+Four resources are single-writer and every B3 ticket wants at least one:
+
+| Shared resource | Wanted by | Rule |
+|---|---|---|
+| `UI/web/package.json` + `package-lock.json` | B3-1/2/3/4/5 | **orchestrator only**, one install in W0 |
+| `UI/web/src/styles.css` | B3-4 (maybe), B3-6, B3-7, B3-5 | **one owner per wave** |
+| `UI/web/dist/` | `npm run build`, `npm run e2e` | **orchestrator only**, never concurrent |
+| `bin/` `obj/` `node_modules/` | `dotnet build`, `npm` | **orchestrator only**, never concurrent |
+
+`playwright.config.ts` is `workers: 1`, `fullyParallel: false` — the suite is serial by design. The old
+warning stands: **concurrent agents that build corrupt each other's output.**
+
+Ceiling: **3 concurrent agents in W1**, 2 in W2, 1 from W3 on. Agents **edit only**; the orchestrator
+runs every gate.
+
+### Conflict map
+
+| File | Tickets that want it | Owner |
+|---|---|---|
+| `src/icons.tsx` | B3-1 | A — W1 |
+| `src/RowMenu.tsx` | B3-2 | B — W1 |
+| `src/TabStrip.tsx` | B3-3 | C — W1 |
+| `src/SettingsDialog.tsx` | B3-4 | D — W2 |
+| `src/styles.css` | B3-4 (maybe), B3-6, B3-7, B3-5 | E — W2 |
+| `src/EditorToolbar.tsx` | B3-7 | E — W2 |
+| `src/DeleteConfirm.tsx`, `ClipInfo.tsx`, `MoveToTab.tsx`, `TagPicker.tsx`, `TabStrip.tsx` | B3-4 hook | W3 — **split, ≤5 files/slice** |
+| almost every `src/*.tsx` | B3-5 `clsx` | W4 — alone |
+
+### W0 — orchestrator, serial, once
+
+1. Re-run the baseline gates above. Stop if any is red.
+2. Install every B3 package in **one** command so the lockfile is written once:
+
+```
+cd UI\web
+npm.cmd install lucide-react @radix-ui/react-context-menu @radix-ui/react-radio-group @radix-ui/react-progress @radix-ui/react-dropdown-menu @dnd-kit/core @dnd-kit/sortable clsx
+```
+
+`@radix-ui/react-{roving-focus,primitive,popper,slot,...}` are already in `node_modules`, so the Radix
+additions reuse them. A package adds **no bundle bytes until it is imported**, so deferring a wave
+costs nothing.
+3. Typecheck → build → e2e; record `dist/index.html` bytes (should be ≈unchanged; nothing is imported yet).
+
+### W1 — three parallel agents, three disjoint files
+
+| Agent | Ticket | File it may edit | "Done" means |
+|---|---|---|---|
+| **A** | B3-1 icons | `src/icons.tsx` | ~38 generic icons become `lucide-react` imports; **keep** `IconAddRow`, `IconTaskList`, `IconOrderedList` hand-drawn; **every export name unchanged**; keep `size`/1.5-stroke mapping via `absoluteStrokeWidth`; every `aria-label` untouched |
+| **B** | B3-2 menu | `src/RowMenu.tsx` | Radix Context Menu provides dismissal / roving focus / Home / End / Escape / collision; delete the manual outside-click listener, `querySelector` focus dance, `offsetParent` walk and the `innerWidth-256` / `innerHeight-360` clamps; menu stays **flat** (Move-to-tab stays an inline `menuitemradio` section, never a `Sub`); every existing `className` preserved |
+| **C** | B3-3 tabs | `src/TabStrip.tsx` | `@dnd-kit` sortable for custom tabs + `KeyboardSensor` / `sortableKeyboardCoordinates` + `activationConstraint:{distance:8}`; the tab context popover becomes a Radix dropdown; **do not touch the single-tab-stop roving workaround** (`focusId` / `tabIndex`) — it has its own regression history |
+
+**Hard rails — put verbatim in every W1 prompt:**
+- Edit **only** the file listed above. Do not create new files.
+- **Do not run** `npm install`, `npm run build`, `npm run e2e`, `dotnet build`, `dotnet test`, or any
+  git command. The orchestrator gates centrally.
+- Do not touch `package.json`, `package-lock.json`, `styles.css`, or any other component.
+- No new hardcoded colours; no TODO/FIXME/stub; no `any` to silence the compiler.
+- Report: files changed, line count before/after, the behaviours you moved to the library, what you
+  deliberately left alone, and anything you could not complete.
+
+**Gate after W1:** typecheck → build → e2e → `dotnet build`; record bytes.
+
+### W2 — two parallel agents, disjoint including CSS
+
+| Agent | Ticket | Files | Notes |
+|---|---|---|---|
+| **D** | B3-4 radios + progress | `src/SettingsDialog.tsx` | `@radix-ui/react-radio-group` for the three 3-option groups (time format, theme, zoom) — this is the arrow-key fix for the nine radios. Keep the visual state by passing `data-on={value === option}` yourself; **do not rely on new CSS**. `@radix-ui/react-progress` for the storage bar, `aria-valuemin/max/now`. **Do not edit `styles.css`** — report any rule you need |
+| **E** | B3-6 + B3-7 | `src/styles.css` + `src/EditorToolbar.tsx` | (a) `prosemirror-tables` was never imported: add token-based rules for `.selectedCell:after`, `.ProseMirror-gapcursor`, `.column-resize-handle`, `.ProseMirror-selectednode` — **do not import the library stylesheet** (it hardcodes colours). (b) `EditorToolbar.tsx:277` holds five literals `#C2410C #2F8A5B #3B82C4 #C23B3B #8A92A1`; add named ink tokens **in both the light and dark blocks** and reference them. `#C2410C` duplicates `--accent-text`; `#8A92A1` equals dark `--fg48`. |
+
+D and E are disjoint. The only shared risk is a CSS rule D wants, which E owns — D reports it and E or
+the orchestrator applies it before the gate.
+
+**Gate after W2**, plus two new Playwright assertions: (i) arrow keys change time format / theme / zoom;
+(ii) a table cell range is visibly highlighted.
+
+### W3 — shared dialog hook, ONE agent, split into two slices
+
+The `Escape` stop-propagation block exists in `SettingsDialog`, `DeleteConfirm`, `ClipInfo`, `MoveToTab`,
+`TagPicker`, `TabStrip`, `EditorOverlay` and `App`. The `.row[tabindex="0"]` close-focus fallback is
+copy-pasted in `DeleteConfirm`, `ClipInfo`, `MoveToTab`, `TagPicker`. That exceeds the 5-file budget:
+
+- **W3a:** new `src/useDialogBehaviour.ts` + four dialogs (5 files).
+- **W3b:** the remaining call sites.
+
+Make the `.row[tabindex="0"]` coupling explicit (pass the fallback selector or row ref in); **do not
+silently change the focus target**. Keep `stopPropagation` — the window key matrix re-subscribes on close.
+
+### W4 — B3-5 `clsx`, ONE agent, last
+
+Touches ~13 files including everything above. `clsx` for class joins; move the worst inline-style objects
+to named classes. **Tailwind stays rejected** (124 certified contrast pairs). Do not churn token names.
+Run last so it rebases onto W1–W3.
+
+### Out of scope still binds
+
+`@tanstack/react-query`, `HtmlAgilityPack`, Tiptap `colwidth` / `resizable`, FTS5, Tailwind, and **any**
+change to the clipboard engine, paste injection, focus forcing, the keyboard matrix or CF_HTML offsets.
 
 ## Standing constraints for any agent picking this up
 
-- One slice at a time. Builds and e2e share `dist/`, `obj/`, `bin/` and `node_modules/`, so
-  **concurrent** sub-agents corrupt each other's output. Worktrees do not help: they branch from
-  `4dce899`, which lacks all the uncommitted work.
+- **Parallel edits are allowed; parallel builds are not.** `dist/`, `obj/`, `bin/`, `node_modules/` and
+  `package-lock.json` are single-writer. Sub-agents may run concurrently **only** when their file sets
+  are disjoint (see the B3 conflict map) and **only** as editors — the orchestrator runs every gate.
+  Worktrees are not a workaround: they miss the uncommitted B2-8 work, and `dist/` is shared anyway.
 - Never leave a red gate. Never commit without approval. Never `git stash`/`checkout --`/`clean`.
-- Report per slice: files changed, verbatim gate output, measured delta, what was not changed.
+- Report per wave/slice: files changed, verbatim gate output, `dist/index.html` byte delta, measured
+  behaviour delta, and what was deliberately not changed.

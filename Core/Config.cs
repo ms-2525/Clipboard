@@ -62,7 +62,8 @@ namespace Clip.Core
         // When false, image clips live only in the Images tab; the All/history list hides them.
         public bool ShowImagesInAll { get; set; } = true;
         public string Theme { get; set; } = "light";
-        // Web shell zoom percent; WebView2 ZoomFactor = UiZoom / 100 (80–150, clamped by the host).
+        // Web shell zoom percent; WebView2 ZoomFactor = UiZoom / 100. A whole number from 75 to 100:
+        // 100 is the designed size, lower shrinks the whole page (text and spacing) to fit more.
         public int UiZoom { get; set; } = 100;
         // "12h" or "24h"; any other value behaves as 24h (normalised on load).
         public string TimeFormat { get; set; } = "24h";
@@ -157,7 +158,7 @@ namespace Clip.Core
             cfg.TimeFormat = cfg.TimeFormat == "12h" ? "12h" : "24h";
             cfg.MaxItems = Math.Clamp(cfg.MaxItems, 20, 10_000);
             cfg.PreviewLines = Math.Clamp(cfg.PreviewLines, 1, 20);
-            cfg.UiZoom = Math.Clamp(cfg.UiZoom, 80, 150);
+            cfg.UiZoom = Math.Clamp(cfg.UiZoom, 75, 100);
             cfg.MinTextLength = Math.Clamp(cfg.MinTextLength, 0, 1000);
             cfg.MaxImageBytes = Math.Clamp(cfg.MaxImageBytes, 64 * 1024, 1024L * 1024 * 1024);
             cfg.MaxItemBytes = Math.Clamp(cfg.MaxItemBytes, 64 * 1024, 4L * 1024 * 1024 * 1024);
