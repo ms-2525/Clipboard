@@ -23,7 +23,8 @@ export interface KeyActions {
   onTab: (direction: 1 | -1) => void
   onPaste: (clip: ClipItem, plain: boolean) => void
   onEdit: () => void
-  onExport: () => void
+  onOpenDefault: () => void
+  onInfo: () => void
   onDelete: () => void
   onMove: () => void
   /** Ctrl+T: the selected clip's tags, as a keyboard path to the chip filter. */
@@ -135,9 +136,18 @@ export function useClipboardKeys(actions: KeyActions) {
           actions.onRestore()
           return
         }
-        if (lower === 'e') {
-          take()
-          actions.onExport()
+        if (lower === 'o') {
+          if (selected) {
+            take()
+            actions.onOpenDefault()
+          }
+          return
+        }
+        if (lower === 'i') {
+          if (selected) {
+            take()
+            actions.onInfo()
+          }
           return
         }
         // Ctrl+A/C/X stay with the search field.

@@ -134,11 +134,11 @@ Right-clicking a clip opens one menu:
 - **Edit** (F2) — open the editor (§8).
 - **Copy** — put the clip back on the clipboard without pasting. Double-clicking the row does the
   same.
-- **Export** (Ctrl+E) — save the clip as a file (§9). Not shown for file lists.
+- **Export** — save the clip as a file (§9). Not shown for file lists.
 - **Delete** (Del) — asks first; **Ctrl+Z** brings back the last delete.
-- **Open in default app** — saves the clip to a temporary file and opens it in its usual app.
+- **Open in default app** (Ctrl+O) — saves the clip to a temporary file and opens it in its usual app.
   Not shown for file lists.
-- **Clip info** — the full detail view (§6).
+- **Clip info** (Ctrl+I) — the full detail view (§6).
 - **Move to** — the destination tabs with a tick on the one the clip is in.
 
 ## 8. Editing a clip
@@ -157,7 +157,7 @@ changes it in place, it does not make a second copy.
 
 ## 9. Exporting a clip to a file
 
-Select a clip and press **Ctrl+E**, or choose **Export**. Clip offers the formats that make sense
+Select a clip and choose **Export**. Clip offers the formats that make sense
 for that clip:
 
 - **Text** saves as `.txt`: the plain words, exactly as copied. **Markdown** saves as `.md`: a rich
@@ -297,7 +297,8 @@ your current bindings and can be changed on the spot.
 | Ctrl+Z | undo the delete |
 | Ctrl+P | pin or unpin the selected clip |
 | Ctrl+M | move the selected clip to a tab |
-| Ctrl+E | save the selected clip as a file |
+| Ctrl+O | open the selected clip in its default app |
+| Ctrl+I | show the selected clip's details |
 | Ctrl+0 | zoom to 100% |
 | Ctrl++ / Ctrl+− | step the zoom |
 | ↑↓ Enter Esc (in dialogs) | choose, confirm, close |

@@ -40,15 +40,41 @@ namespace Clip.Host
 
         object Delete(JsonElement p)
         {
-            long id = Long(p, "id");
-            var item = ReadFullItem(_dbPath, id);
-            if (item == null) throw new ArgumentException("no clip with id " + id);
+            var ids = new List<long>();
+            if (TryParam(p, "ids", out var arr) && arr.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var v in arr.EnumerateArray())
+                {
+                    if (v.ValueKind == JsonValueKind.Number && v.TryGetInt64(out long n) && n > 0 && !ids.Contains(n))
+                        ids.Add(n);
+                    else if (v.ValueKind == JsonValueKind.String && long.TryParse(v.GetString(), out long s) && s > 0 && !ids.Contains(s))
+                        ids.Add(s);
+                }
+            }
+            else
+            {
+                ids.Add(Long(p, "id"));
+            }
+            if (ids.Count == 0) throw new ArgumentException("id required");
 
-            _store.Delete(id);
-            _deleted[id] = item;
-            // Queued so the reply lands first and the page has already dropped the row when the event arrives.
-            OnUi(() => Emit("deleted", new { id }));
-            return new { deleted = true };
+            var found = new List<(long id, ClipboardItem item)>();
+            foreach (long id in ids)
+            {
+                var item = ReadFullItem(_dbPath, id);
+                if (item != null) found.Add((id, item));
+            }
+            if (found.Count == 0) throw new ArgumentException("no clip with id " + ids[0]);
+
+            var delIds = found.Select(e => e.id).ToList();
+            _store.DeleteMany(delIds);
+            foreach (var (id, item) in found)
+            {
+                _deleted[id] = item;
+                // Queued so the reply lands first and the page has already dropped the row when the event arrives.
+                long emitId = id;
+                OnUi(() => Emit("deleted", new { id = emitId }));
+            }
+            return new { deleted = true, deletedIds = delIds };
         }
 
         object Restore(JsonElement p)

@@ -78,5 +78,20 @@ namespace Clip.Tests
             Assert.True(MeasuredBytes() < before / 2,
                 $"clear left {MeasuredBytes()} of {before} bytes with one pinned row surviving");
         }
+
+        [Fact]
+        public void DeleteMany_ShrinksDatabaseFile()
+        {
+            for (int i = 1; i <= 8; i++) _store.Insert(Image(i));
+            long before = MeasuredBytes();
+            Assert.True(before > 6L * RowBytes, "seeding did not grow the database");
+
+            var ids = _store.GetRecent(10).Take(6).Select(c => c.Id).ToList();
+            _store.DeleteMany(ids);
+
+            Assert.Equal(2, _store.GetRecent(10).Count);
+            Assert.True(MeasuredBytes() < before / 2,
+                $"delete left {MeasuredBytes()} of {before} bytes: the file never shrank");
+        }
     }
 }

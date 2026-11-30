@@ -180,11 +180,11 @@ export function RowMenu({
           </div>
           {item('edit', 'Edit', <IconEdit />, onEdit, 'F2')}
           {item('copy', 'Copy', <IconCopy />, onCopy)}
-          {canSave && item('save', 'Export', <IconDownload />, onSaveAs, 'Ctrl E')}
+          {canSave && item('save', 'Export', <IconDownload />, onSaveAs)}
           {item('delete', 'Delete', <IconTrash />, onDelete, 'Del', true)}
           {canOpen && <ContextMenu.Separator className="ctx-sep" />}
-          {canOpen && item('open', 'Open in default app', <IconOpen />, onOpenDefault)}
-          {item('info', 'Clip info', <IconInfo />, onInfo)}
+          {canOpen && item('open', 'Open in default app', <IconOpen />, onOpenDefault, 'Ctrl O')}
+          {item('info', 'Clip info', <IconInfo />, onInfo, 'Ctrl I')}
           <ContextMenu.Separator className="ctx-sep" />
           <ContextMenu.Item
             ref={moveRef}

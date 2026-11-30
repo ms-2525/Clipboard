@@ -343,13 +343,20 @@ export function createMockHost(): Host {
     },
     copy: async () => wait(undefined),
     paste: async () => wait({ pasted: false, error: 'Paste is not wired yet' }),
-    delete: async ({ id }) => {
-      const index = clips.findIndex((clip) => clip.id === id)
-      if (index < 0) throw new Error('Clip not found')
-      deleted.push({ clip: clips[index], index })
-      clips = clips.filter((clip) => clip.id !== id)
-      emit({ event: 'deleted', data: { id } })
-      return wait(undefined)
+    delete: async ({ id, ids }: { id?: number; ids?: number[] }) => {
+      const wanted = Array.isArray(ids) && ids.length > 0 ? ids : typeof id === 'number' ? [id] : []
+      if (wanted.length === 0) throw new Error('Clip not found')
+      const gone: number[] = []
+      for (const target of wanted) {
+        const index = clips.findIndex((clip) => clip.id === target)
+        if (index < 0) continue
+        deleted.push({ clip: clips[index], index })
+        clips = clips.filter((clip) => clip.id !== target)
+        emit({ event: 'deleted', data: { id: target } })
+        gone.push(target)
+      }
+      if (gone.length === 0) throw new Error('Clip not found')
+      return wait({ deleted: true, deletedIds: gone })
     },
     restore: async ({ id }) => {
       const index = deleted.findIndex((entry) => entry.clip.id === id)

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import clsx from 'clsx'
 import * as Tooltip from '@radix-ui/react-tooltip'
+import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { ClipList, type ClipListHandle } from './ClipList'
 import { DeleteConfirm } from './DeleteConfirm'
 import { EditorOverlay } from './EditorOverlay'
@@ -142,6 +143,7 @@ export default function App() {
   /** A keyboard tab switch (Left/Right, Ctrl+Tab) re-hands the keyboard to the new view's row. */
   const [handoff, setHandoff] = useState(0)
   const [rowMenu, setRowMenu] = useState<{ clip: ClipItem; x: number; y: number } | null>(null)
+  const [countMenu, setCountMenu] = useState<{ x: number; y: number } | null>(null)
   const [moveClip, setMoveClip] = useState<ClipItem | null>(null)
   const [tagClip, setTagClip] = useState<ClipItem | null>(null)
   const [infoClip, setInfoClip] = useState<ClipItem | null>(null)
@@ -924,12 +926,6 @@ export default function App() {
     [host, showToast],
   )
 
-  /** Ctrl+E: the host shows the Save dialog straight away; file lists have nothing to save. */
-  const quickSave = useCallback(() => {
-    if (!selected || exportOptions(selected).length === 0) return
-    void saveClip(selected, 'auto')
-  }, [saveClip, selected])
-
   const zoomRef = useRef(settings.uiZoom)
   zoomRef.current = settings.uiZoom
   const zoomSeq = useRef(0)
@@ -1014,15 +1010,22 @@ export default function App() {
     }
     const deleted: ClipItem[] = []
     try {
-      for (const clip of clips) {
-        await host.delete({ id: clip.id })
-        deleted.push(clip)
-      }
+      // One bridge call for the whole range: the host deletes in one transaction and compacts
+      // once, so deleting 20 images shrinks the file instead of rewriting it 20 times.
+      const result = (await host.delete({ ids: clips.map((clip) => clip.id) })) as
+        | { deletedIds?: number[] }
+        | undefined
+      const goneIds = new Set(
+        Array.isArray(result?.deletedIds) && result.deletedIds.length > 0
+          ? result.deletedIds
+          : clips.map((clip) => clip.id),
+      )
+      for (const clip of clips) if (goneIds.has(clip.id)) deleted.push(clip)
       // The host also emits `deleted`; removing here keeps the rows gone even when it does not.
       // The count is owned by that event (it also covers a delete the page did not start).
       lastDeleted.current = deleted.map(undoEntry)
       drop(deleted)
-      showToast(clips.length === 1 ? 'Deleted' : `Deleted ${clips.length} clips`, 'Press Ctrl+Z to bring it back')
+      showToast(deleted.length === 1 ? 'Deleted' : `Deleted ${deleted.length} clips`, 'Press Ctrl+Z to bring it back')
     } catch (error) {
       if (deleted.length > 0) {
         lastDeleted.current = deleted.map(undoEntry)
@@ -1060,7 +1063,7 @@ export default function App() {
    * keeps its caret.
    */
   const focusRowsOnShow = useCallback(() => {
-    if (editorOpen || settingsOpen || confirm != null || tabOverlay || rowMenu != null || moveClip != null || tagClip != null || infoClip != null || storageNotice != null) return
+    if (editorOpen || settingsOpen || confirm != null || tabOverlay || rowMenu != null || countMenu != null || moveClip != null || tagClip != null || infoClip != null || storageNotice != null) return
     if (selectedId == null) return
     const active = document.activeElement
     const emptySearch = active === searchRef.current && search.trim() === ''
@@ -1087,6 +1090,7 @@ export default function App() {
     setImages(false)
     setTab(null)
     selByTab.current.clear()
+    setCountMenu(null)
     // The cleared-query reload stays parked: lastQuery is already empty, so the
     // query effect below early-returns and never fights this selection.
     searchSeq.current++
@@ -1154,7 +1158,7 @@ export default function App() {
   }, [status])
 
   useClipboardKeys({
-    enabled: !editorOpen && !settingsOpen && confirm == null && !tabOverlay && rowMenu == null && moveClip == null && tagClip == null && infoClip == null && storageNotice == null,
+    enabled: !editorOpen && !settingsOpen && confirm == null && !tabOverlay && rowMenu == null && countMenu == null && moveClip == null && tagClip == null && infoClip == null && storageNotice == null,
     rows: visible,
     selectedId,
     search,
@@ -1169,7 +1173,14 @@ export default function App() {
     onTab: cycleTab,
     onPaste: (clip, plain) => void pasteItem(clip, plain),
     onEdit: () => selected && setEditorOpen(true),
-    onExport: quickSave,
+    onOpenDefault: () => {
+      if (selected && selected.kind !== 'files') void openInApp(selected)
+    },
+    onInfo: () => {
+      if (!selected) return
+      infoReturn.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+      setInfoClip(selected)
+    },
     onDelete: () => {
       if (!selected) return
       // Delete acts on the whole Shift+Up/Down range; every other action uses the cursor row.
@@ -1497,7 +1508,13 @@ export default function App() {
             {searchActive && <span className="chip accent">Filtered</span>}
             <span
               className="t-meta shown-count"
-              title={activeSearch ? `${visible.length.toLocaleString()} of ${activeSearch.total.toLocaleString()} matches on screen` : `${tabCount.toLocaleString()} clips in ${tabLabel}`}
+              style={{ cursor: 'context-menu' }}
+              title={activeSearch ? `${visible.length.toLocaleString()} of ${activeSearch.total.toLocaleString()} matches on screen · Right-click to delete shown` : `${tabCount.toLocaleString()} clips in ${tabLabel} · Right-click to delete shown`}
+              onContextMenu={(event) => {
+                event.preventDefault()
+                if (visible.length === 0) return
+                setCountMenu({ x: event.clientX, y: event.clientY })
+              }}
             >
               {activeSearch ? `${visible.length.toLocaleString()}/${activeSearch.total.toLocaleString()}` : tabCount.toLocaleString()}
             </span>
@@ -1662,6 +1679,47 @@ export default function App() {
           }}
           onClose={() => setRowMenu(null)}
         />
+      )}
+
+      {countMenu && visible.length > 0 && (
+        <DropdownMenu.Root open onOpenChange={(open) => { if (!open) setCountMenu(null) }}>
+          <DropdownMenu.Trigger
+            aria-hidden
+            tabIndex={-1}
+            style={{ position: 'fixed', left: countMenu.x, top: countMenu.y, width: 0, height: 0, padding: 0, border: 0 }}
+          />
+          <DropdownMenu.Portal>
+            <DropdownMenu.Content
+              className="popover tab-menu"
+              aria-label="Shown clips"
+              side="bottom"
+              align="start"
+              loop
+              onEscapeKeyDown={(event) => {
+                event.preventDefault()
+                stopDialogEscape(event)
+                setCountMenu(null)
+              }}
+              onCloseAutoFocus={(event) => event.preventDefault()}
+            >
+              <DropdownMenu.Item
+                className="pop-item danger"
+                onSelect={() => {
+                  const clips = [...visible]
+                  setCountMenu(null)
+                  if (clips.length === 1) {
+                    void deleteClips(clips)
+                    return
+                  }
+                  confirmReturn.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+                  setConfirm(clips)
+                }}
+              >
+                {searchActive ? `Delete ${visible.length.toLocaleString()} filtered…` : `Delete ${visible.length.toLocaleString()} shown…`}
+              </DropdownMenu.Item>
+            </DropdownMenu.Content>
+          </DropdownMenu.Portal>
+        </DropdownMenu.Root>
       )}
 
       <MovePicker

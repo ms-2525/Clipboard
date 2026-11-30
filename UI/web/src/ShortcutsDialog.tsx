@@ -51,7 +51,8 @@ export function shortcutSections(openHotkey: string, plainHotkey: string): Short
         { combo: 'Ctrl+P', label: 'Pin or unpin' },
         { combo: 'Ctrl+M', label: 'Move to a tab' },
         { combo: 'Ctrl+T', label: 'Filter by tag' },
-        { combo: 'Ctrl+E', label: 'Export the selected clip' },
+        { combo: 'Ctrl+O', label: 'Open in the default app' },
+        { combo: 'Ctrl+I', label: 'Show clip info' },
       ],
     },
     {

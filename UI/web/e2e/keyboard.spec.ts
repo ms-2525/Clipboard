@@ -244,6 +244,28 @@ test('the Settings preview and the known-limits note are on screen', async ({ pa
   await expect(page.locator('.dialog')).toHaveCount(0)
 })
 
+test('the Shortcuts section stacks one group below the other with room to read', async ({ page }) => {
+  await page.locator('button[aria-label="Settings"]').click()
+  await page.getByRole('button', { name: 'Shortcuts' }).click()
+  await expect(page.locator('.settings-pane .t-title')).toHaveText('Shortcuts')
+  // Single column, so the combos never starve the labels.
+  const columns = await page.evaluate(() => {
+    const groups = document.querySelector('.shortcut-groups') as HTMLElement
+    return getComputedStyle(groups).gridTemplateColumns.split(' ').filter(Boolean).length
+  })
+  expect(columns).toBe(1)
+  // The worst case is the longest label beside the widest combo: one line, not a word per line.
+  const labelHeight = await page.evaluate(() => {
+    const labels = [...document.querySelectorAll('.shortcut-groups .label')] as HTMLElement[]
+    const worst = labels.find((label) => label.textContent === 'Move the clip to the next tab')
+    return worst ? worst.getBoundingClientRect().height : -1
+  })
+  expect(labelHeight).toBeGreaterThan(0)
+  expect(labelHeight).toBeLessThanOrEqual(24)
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.dialog')).toHaveCount(0)
+})
+
 test('arrow keys change time format, theme and zoom', async ({ page }) => {
   await page.locator('button[aria-label="Settings"]').click()
   const time = page.getByRole('radiogroup', { name: 'Time format' })

@@ -431,16 +431,96 @@ ORDER BY sort_seq DESC, id DESC LIMIT $m";
             return list;
         }
 
-        public void Delete(long id)
+        public void Delete(long id) => DeleteMany(new[] { id });
+
+        /// <summary>
+        /// One history delete (single or multi-select) in ONE transaction, then one best-effort
+        /// compaction so the Settings meter actually drops. SQLite DELETEs only free pages; without
+        /// the VACUUM below the file stays at its peak size until new clips reuse the space.
+        /// The compaction is gated on the freelist size: deleting a few KB of text must not rewrite
+        /// a hundreds-of-MB database, while deleting images must visibly shrink it.
+        /// </summary>
+        public void DeleteMany(IReadOnlyList<long> ids)
         {
-            using var tx = _conn.BeginTransaction();
-            using var cmd = _conn.CreateCommand();
-            cmd.Transaction = tx;
-            // One transaction: a crash can never leave the format blobs of a deleted row behind.
-            cmd.CommandText = "DELETE FROM item_formats WHERE item_id = $id; DELETE FROM items WHERE id = $id";
-            cmd.Parameters.AddWithValue("$id", id);
-            cmd.ExecuteNonQuery();
-            tx.Commit();
+            if (ids == null || ids.Count == 0) return;
+            var distinct = new HashSet<long>(ids);
+            if (distinct.Count == 0) return;
+
+            using (var tx = _conn.BeginTransaction())
+            {
+                using var fmt = _conn.CreateCommand();
+                fmt.Transaction = tx;
+                fmt.CommandText = "DELETE FROM item_formats WHERE item_id = $id";
+                var pFmt = fmt.Parameters.Add("$id", SqliteType.Integer);
+                using var itm = _conn.CreateCommand();
+                itm.Transaction = tx;
+                itm.CommandText = "DELETE FROM items WHERE id = $id";
+                var pItm = itm.Parameters.Add("$id", SqliteType.Integer);
+                foreach (long id in distinct)
+                {
+                    pFmt.Value = id;
+                    fmt.ExecuteNonQuery();
+                    pItm.Value = id;
+                    itm.ExecuteNonQuery();
+                }
+                tx.Commit();
+            }
+            MaybeCompact();
+        }
+
+        /// <summary>Compacts only when the freelist holds enough to matter (see <see cref="DeleteMany"/>).</summary>
+        void MaybeCompact()
+        {
+            try
+            {
+                long freelist = 0, pageSize = 4096;
+                using (var cmd = _conn.CreateCommand())
+                {
+                    cmd.CommandText = "PRAGMA freelist_count";
+                    freelist = Convert.ToInt64(cmd.ExecuteScalar());
+                }
+                using (var cmd = _conn.CreateCommand())
+                {
+                    cmd.CommandText = "PRAGMA page_size";
+                    pageSize = Convert.ToInt64(cmd.ExecuteScalar());
+                }
+                if (freelist * pageSize < 512 * 1024) return; // tiny text deletes: reuse is enough
+            }
+            catch (SqliteException)
+            {
+                return; // advisory only: the rows are already gone
+            }
+            TryCompact();
+        }
+
+        /// <summary>Best-effort file shrink shared by Clear and DeleteMany: never fails the delete itself.</summary>
+        void TryCompact()
+        {
+            // A racing capture may hold the DB for a moment; the rows are already gone, so a busy compaction
+            // is retried once and then left for the next write. It must never fail the caller itself.
+            for (int attempt = 0; attempt < 2; attempt++)
+            {
+                try
+                {
+                    // DELETEs only free pages; without this the file (and the Settings meter) stays at its
+                    // peak size until new clips reuse the space.
+                    using var vacuum = _conn.CreateCommand();
+                    vacuum.CommandText = "VACUUM";
+                    vacuum.ExecuteNonQuery();
+
+                    // VACUUM rewrites the database through the WAL, so on its own it never shrinks the pair the
+                    // Settings meter measures: the main file keeps its peak size and the journal keeps its
+                    // high-water mark until a truncating checkpoint copies the compacted pages home.
+                    using var checkpoint = _conn.CreateCommand();
+                    checkpoint.CommandText = "PRAGMA wal_checkpoint(TRUNCATE)";
+                    checkpoint.ExecuteNonQuery();
+                    return;
+                }
+                catch (SqliteException)
+                {
+                    if (attempt == 0) Thread.Sleep(60); // a short-lived reader is finishing; try once more
+                }
+            }
         }
 
         /// <summary>
@@ -473,31 +553,7 @@ DELETE FROM item_formats WHERE item_id NOT IN (SELECT id FROM items)";
                 cmd.ExecuteNonQuery();
                 tx.Commit();
             }
-            // A racing capture may hold the DB for a moment; the rows are already gone, so a busy compaction
-            // is retried once and then left for the next clear. It must never fail the clear itself.
-            for (int attempt = 0; attempt < 2; attempt++)
-            {
-                try
-                {
-                    // DELETEs only free pages; without this the file (and the Settings meter) stays at its
-                    // peak size until new clips reuse the space.
-                    using var vacuum = _conn.CreateCommand();
-                    vacuum.CommandText = "VACUUM";
-                    vacuum.ExecuteNonQuery();
-
-                    // VACUUM rewrites the database through the WAL, so on its own it never shrinks the pair the
-                    // Settings meter measures: the main file keeps its peak size and the journal keeps its
-                    // high-water mark until a truncating checkpoint copies the compacted pages home.
-                    using var checkpoint = _conn.CreateCommand();
-                    checkpoint.CommandText = "PRAGMA wal_checkpoint(TRUNCATE)";
-                    checkpoint.ExecuteNonQuery();
-                    return;
-                }
-                catch (SqliteException)
-                {
-                    if (attempt == 0) Thread.Sleep(60); // a short-lived reader is finishing; try once more
-                }
-            }
+            TryCompact();
         }
 
         public void EnforceCap(int max)

@@ -599,7 +599,7 @@ export function EditorOverlay({ clip, timeFormat, getItem, getImage, onSave, onS
                       {/* Reserved frame: the sheet must not jump when the picture bytes arrive. */}
                       <div style={{ height: 240, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                         {imgSrc && (
-                          <img src={imgSrc} alt="" draggable={false} style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain', borderRadius: 8 }} />
+                          <img src={imgSrc} alt="" draggable={false} style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }} />
                         )}
                       </div>
                       <div className="t-sec" style={{ marginTop: 6 }}>

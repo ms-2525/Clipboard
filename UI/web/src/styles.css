@@ -24,7 +24,7 @@
   /* Active tab: the same vivid accent + dark-ink treatment every other on-state uses (≈6.9:1). */
   --tab-active: var(--accent);
   --tab-active-ink: var(--on-accent);
-  --row-selected: #edf1f6;
+  --row-selected: #fff1e7;
   --selection-ring: #b26e28;
   --rail: #a93a0c;
   --key-bg: #f1f3f6;
@@ -81,7 +81,7 @@
   /* Active tab: same vivid treatment as every other on-state (see light theme). */
   --tab-active: var(--accent);
   --tab-active-ink: var(--on-accent);
-  --row-selected: #232b39;
+  --row-selected: #2e2318;
   --selection-ring: #647ea6;
   --rail: #ff9c6b;
   --key-bg: #1f2532;
@@ -883,7 +883,6 @@ mark.hit {
   margin: 0 auto;
   height: auto;
   max-height: 260px;
-  border-radius: 8px;
   border: 1px solid var(--hairline);
   object-fit: contain;
 }
@@ -1033,7 +1032,6 @@ mark.hit {
   display: block;
   max-width: 100%;
   max-height: 160px;
-  border-radius: 4px;
   margin: 2px 0;
 }
 .rich-img-ph {
@@ -2616,20 +2614,15 @@ mark.hit {
   border-radius: 999px;
   background: var(--accent);
 }
-/* The shortcut matrix is long; two columns keep the pane within a screen or two instead of 3.5. */
+/* One group below the other: two columns starved the labels (a word per line) for little saved scroll. */
 .shortcut-groups {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 0 24px;
+  grid-template-columns: 1fr;
+  gap: 0;
   align-items: start;
 }
 .shortcut-groups .set-row {
   padding: 5px 0;
-}
-@media (max-width: 620px) {
-  .shortcut-groups {
-    grid-template-columns: 1fr;
-  }
 }
 @keyframes pane-in {
   from {

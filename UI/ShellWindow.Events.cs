@@ -23,6 +23,8 @@ namespace Clip.UI
         readonly string _timingPath = Environment.GetEnvironmentVariable("CLIP_V2_TIMING");
 #endif
         bool _warming = true;
+        /// <summary>Who owned the foreground before the invisible warm window showed; EndWarm hands it back if the warm surface stole it.</summary>
+        IntPtr _foregroundBeforeWarm;
         bool _pageReady;
         bool _allowClose;
         // The window's designed DIP size, captured from XAML before any per-monitor clamp overwrites Width/Height.
@@ -49,6 +51,7 @@ namespace Clip.UI
             WindowStartupLocation = WindowStartupLocation.Manual;
             Left = -32000;
             Top = -32000;
+            _foregroundBeforeWarm = NativeMethods.GetForegroundWindow();
             Show();
         }
 
@@ -76,7 +79,12 @@ namespace Clip.UI
             // A parked warm window reports visible while sitting offscreen: a demand show
             // during warming is a real hidden->shown transition, not a no-op.
             bool wasHidden = !IsVisible || _warming;
-            if (_warming) EndWarm(); // demanded before the first frame: finish the warm surface instead of reloading
+            if (_warming)
+            {
+                // A demanded show owns the foreground: EndWarm must not hand it back below.
+                _foregroundBeforeWarm = IntPtr.Zero;
+                EndWarm(); // demanded before the first frame: finish the warm surface instead of reloading
+            }
             _host?.SetPlainMode(plain);
             // Warm() turned activation off; a later Show() would inherit that and never take the keyboard.
             ShowActivated = true;
@@ -137,9 +145,16 @@ namespace Clip.UI
         {
             if (!_warming) return;
             _warming = false;
+            // The warm window is invisible and was never demanded: if it somehow owns the
+            // foreground (console-launched cold start), hand focus back where it was.
+            IntPtr before = _foregroundBeforeWarm;
+            _foregroundBeforeWarm = IntPtr.Zero;
             Hide();
             Opacity = 1;
             ShowActivated = true;
+            if (before != IntPtr.Zero && before != _shellHwnd &&
+                NativeMethods.GetForegroundWindow() == _shellHwnd && NativeMethods.IsWindow(before))
+                ForegroundApp.Force(before);
             Ready?.Invoke();
         }
 

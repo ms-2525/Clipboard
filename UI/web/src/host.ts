@@ -141,7 +141,7 @@ export interface Host {
   getImage?(id: number): Promise<string | null>
   copy(params: { id: number; plain?: boolean }): Promise<void>
   paste(params: { id: number; plain?: boolean }): Promise<PasteResult>
-  delete(params: { id: number }): Promise<void>
+  delete(params: { id: number } | { ids: number[] }): Promise<{ deletedIds?: number[] } | void>
   restore(params: { id: number }): Promise<void>
   togglePin(params: { id: number }): Promise<void>
   moveToTab(params: { id: number; tabId: number | null }): Promise<void>
@@ -363,8 +363,9 @@ class WebViewHost implements Host {
     return { pasted: result?.pasted !== false, error: result?.error }
   }
 
-  delete = async (params: { id: number }) => {
-    await this.send('delete', { id: params.id })
+  delete = async (params: { id: number } | { ids: number[] }) => {
+    const result = await this.send<{ deletedIds?: number[] } | undefined>('delete', params)
+    return result ?? undefined
   }
 
   restore = async (params: { id: number }) => {

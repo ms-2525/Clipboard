@@ -46,7 +46,7 @@
   <SolidColorBrush x:Key="RowHover"      Color="#0FFFFFFF"/>
   <SolidColorBrush x:Key="StateHover"    Color="#0FFFFFFF"/>
   <SolidColorBrush x:Key="StatePressed"  Color="#1AFFFFFF"/>
-  <SolidColorBrush x:Key="RowSelected"   Color="#1C2536"/>
+  <SolidColorBrush x:Key="RowSelected"   Color="#2E2318"/>
   <SolidColorBrush x:Key="SelectionRing" Color="#3A4A66"/>
   <SolidColorBrush x:Key="SelectionRail" Color="#FF7A1A"/>
   <SolidColorBrush x:Key="PulseFill" Color="#15221A"/>

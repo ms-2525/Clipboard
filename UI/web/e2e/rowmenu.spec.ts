@@ -19,7 +19,7 @@ test('the header has no Edit/Save-as buttons; the menu holds every action', asyn
   await page.locator('.row.selected').click({ button: 'right' })
   await expect(page.locator('.ctx-menu')).toBeVisible()
   for (const name of ['Edit', 'Copy', 'Export', 'Delete', 'Open in default app', 'Clip info', 'Move to tab']) {
-    // Hint keycaps ("F2", "Ctrl E") join the accessible name, so this is a contains match.
+    // Hint keycaps ("F2", "Ctrl O") join the accessible name, so this is a contains match.
     await expect(page.getByRole('menuitem', { name })).toHaveCount(1)
   }
   // Delete reads red; every other row reads the normal ink.
@@ -69,8 +69,12 @@ test('Move to tab expands inline and ticks the current tab', async ({ page }) =>
   await expect(page.locator('.ctx-menu')).toHaveCount(0)
 })
 
-test('Ctrl+E still saves with no header button', async ({ page }) => {
+test('Ctrl+I shows clip info and Ctrl+O opens in the default app', async ({ page }) => {
   await page.locator('.row.selected').focus()
-  await page.keyboard.press('Control+e')
-  await expect(page.locator('.toast').first()).toContainText('Saved')
+  await page.keyboard.press('Control+i')
+  await expect(page.getByRole('dialog')).toContainText('Clip info')
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await page.keyboard.press('Control+o')
+  await expect(page.locator('.toast').first()).toContainText('Opened')
 })
