@@ -71,6 +71,26 @@ namespace Clip.Interop
         };
 
         /// <summary>
+        /// UTF-16 byte size of the current CF_UNICODETEXT without copying it, or -1 when there is
+        /// none / the clipboard stayed locked. Lets the capture refuse a 10L-row range BEFORE
+        /// Clipboard.GetText allocates a 600 MB string that would hitch the UI and risk an OOM.
+        /// Still forces Excel's one delayed render, but avoids the managed copy plus every extra
+        /// format render the snapshot would then trigger.
+        /// </summary>
+        public static long PeekUnicodeTextBytes()
+        {
+            if (!OpenWithRetry()) return -1; // locked for the whole window: caller falls back to GetText
+            try
+            {
+                IntPtr handle = GetClipboardData(13); // CF_UNICODETEXT
+                if (handle == IntPtr.Zero) return -1;
+                ulong size = GlobalSize(handle).ToUInt64();
+                return size == 0 || size > int.MaxValue ? -1 : (long)size;
+            }
+            finally { CloseClipboard(); }
+        }
+
+        /// <summary>
         /// Every kept format, an empty list when the clipboard opened and nothing was kept, or null when it
         /// stayed locked for the whole retry window. Null is not "plain text": the caller still has the words
         /// and must not treat the miss as an empty format set.

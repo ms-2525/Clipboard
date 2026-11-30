@@ -10,7 +10,7 @@
 import { useEffect, useMemo, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import clsx from 'clsx'
 import DOMPurify from 'dompurify'
-import type { ClipBody, ClipItem } from './host'
+import type { ClipBody, ClipItem, ItemPreview } from './host'
 import { clampFontSize, isExcelHtml, mapFontFamily, mapFontWeight, normalizeBorder, normalizeFill, readStyleSheet, resolveDecls, SAFE_VALUE, toCssLength, CELL_PROPS, TEXT_PROPS } from './clipStyles'
 import { isTableText, tsvTableHtml } from './tsvTable'
 
@@ -373,12 +373,48 @@ export function clearTitle(e: ReactMouseEvent<HTMLElement>): void {
 }
 
 /** The row body: rich HTML when the clip has a safe body, plain preview until it arrives. */
-export function RowBody({ clip, getItem, highlight, maxLines }: { clip: ClipItem; getItem: GetItem; highlight?: string[]; maxLines?: number }) {
+export function RowBody({ clip, getItem, getItemPreview, highlight, maxLines }: { clip: ClipItem; getItem: GetItem; getItemPreview?: (id: number, maxRows?: number) => Promise<ItemPreview | null>; highlight?: string[]; maxLines?: number }) {
   // 10 lines = 10 wrapped visual lines of this clip's body in its row (not 10 rows in the window).
   const lines = Math.min(20, Math.max(1, Math.round(maxLines ?? 10)))
   const rich = isRich(clip)
   const [body, setBody] = useState<ClipBody | null | undefined>(() => (rich ? bodyCache.get(clip.id) : undefined))
   const [recall, setRecall] = useState(0)
+
+  // The 1200-char list preview cannot name the rows, and the "+N lines" footer chip counts
+  // preview lines, not stored rows (your 43-row grid showing "5+ lines"). Fetch the exact head
+  // stats once per truncated row so the main window names truthful totals for anything pasted:
+  // tables, notes, code — if rows hide below the clamp, the banner names the true count.
+  // Rich bodies still load for small clips (cheap); only large skips them.
+  const totalEstimate = (clip.text?.length ?? 0) + (clip.truncated ? clip.remainingChars : 0)
+  const isLargeRow = clip.truncated && !clip.hasImage && clip.kind !== 'files' && totalEstimate > 50_000 && !!getItemPreview
+  const needHead = !isLargeRow && !!getItemPreview && clip.truncated && !clip.hasImage && clip.kind !== 'files'
+  const [stats, setStats] = useState<ItemPreview | null>(null)
+  useEffect(() => {
+    if (!isLargeRow && !needHead) return
+    let alive = true
+    getItemPreview!(clip.id, 50)
+      .then((head) => {
+        if (alive && head) setStats(head)
+      })
+      .catch(() => {})
+    return () => {
+      alive = false
+    }
+  }, [clip.id, isLargeRow, needHead, getItemPreview])
+  // The row shows the top 50 data rows; the CSS clamp keeps the visible ~10, the banner names the rest.
+  const headText = isLargeRow ? (stats?.text ?? clip.text ?? '') : null
+  // "Rows × columns" only for a real grid: Shape counts first-line tabs, so tab-indented prose
+  // would fake a table — the grid detector (two rows, a cell that is actually full) says no.
+  // The banner names rows only; the footer now carries the exact character count on every row.
+  const looksTable = (stats?.totalCols ?? 1) > 1 && isTableText(stats?.text ?? '')
+  const statsLine =
+    stats && stats.totalRows > lines
+      ? looksTable
+        ? `${stats.totalRows.toLocaleString()} rows × ${stats.totalCols} · top ${lines} shown — paste pastes all`
+        : `${stats.totalRows.toLocaleString()} lines · top ${lines} shown — paste pastes all`
+      : isLargeRow
+        ? `Large table · loading row count…`
+        : null
 
   useEffect(() => {
     const listener = (id: number) => {
@@ -391,6 +427,11 @@ export function RowBody({ clip, getItem, highlight, maxLines }: { clip: ClipItem
   }, [clip.id])
 
   useEffect(() => {
+    // Large rows never touch the full body: even one multi-MB HTML read would hitch scrolling.
+    if (isLargeRow) {
+      setBody(undefined)
+      return
+    }
     if (!rich) {
       setBody(undefined)
       return
@@ -406,10 +447,11 @@ export function RowBody({ clip, getItem, highlight, maxLines }: { clip: ClipItem
     return () => {
       alive = false
     }
-  }, [clip.id, rich, getItem, recall])
+  }, [clip.id, rich, getItem, recall, isLargeRow])
 
-  const safe = useMemo(() => (body?.html ? toRichHtml(body.html) : ''), [body])
-  const plain = (body?.text || clip.text || clip.title || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n')
+  const safe = useMemo(() => (isLargeRow ? '' : (body?.html ? toRichHtml(body.html) : '')), [body, isLargeRow])
+  // Large rows render from the head (row-aligned top 50); everything else keeps the old source.
+  const plain = ((isLargeRow ? headText : null) ?? (body?.text || clip.text || clip.title || '')).replace(/\r\n/g, '\n').replace(/\r/g, '\n')
   // Cells with no HTML table beside them (the payload is TSV only) still render as a real table.
   const gridHtml = useMemo(() => (!safe && isTableText(plain) ? tsvTableHtml(plain) : ''), [safe, plain])
   const title = plain
@@ -448,12 +490,40 @@ export function RowBody({ clip, getItem, highlight, maxLines }: { clip: ClipItem
   }
 
   if (rich && safe) {
+    // Same stacked wrapper as the grid path: the banner sits above the table, never beside it.
+    if (statsLine) {
+      return (
+        <div className="large-row">
+          <div className="large-stats">{statsLine}</div>
+          <div className="row-text clip-rich" style={{ maxHeight: lines * 20 }} data-full={title} onMouseEnter={overflowTitle} onMouseLeave={clearTitle} dangerouslySetInnerHTML={{ __html: safe }} />
+        </div>
+      )
+    }
     return <div className="row-text clip-rich" style={{ maxHeight: lines * 20 }} data-full={title} onMouseEnter={overflowTitle} onMouseLeave={clearTitle} dangerouslySetInnerHTML={{ __html: safe }} />
   }
   // A tab-separated grid with no HTML table beside it: the row renders it as a real table so the
   // cells stay in their columns, exactly as the editor does for the same payload.
+  // The wrapper is load-bearing: .row-body is a flex ROW, so a bare fragment would lay the banner
+  // beside the body (the screenshot bug). One column flex child keeps them stacked.
   if (gridHtml) {
-    return <div className="row-text clip-rich" style={{ maxHeight: lines * 20 }} data-full={title} onMouseEnter={overflowTitle} onMouseLeave={clearTitle} dangerouslySetInnerHTML={{ __html: gridHtml }} />
+    return (
+      <div className="large-row">
+        {statsLine && <div className="large-stats">{statsLine}</div>}
+        <div className="row-text clip-rich" style={{ maxHeight: lines * 20 }} data-full={title} onMouseEnter={overflowTitle} onMouseLeave={clearTitle} dangerouslySetInnerHTML={{ __html: gridHtml }} />
+      </div>
+    )
   }
-  return <div className="row-text" style={{ WebkitLineClamp: lines }} data-full={title} onMouseEnter={overflowTitle} onMouseLeave={clearTitle}>{highlightParts(plain, highlight)}</div>
+  // Large single-column pastes (one voucher number per line) are plain text, not a grid: same
+  // stacked wrapper so the banner never squeezes beside the values.
+  if (statsLine) {
+    return (
+      <div className="large-row">
+        <div className="large-stats">{statsLine}</div>
+        <div className="row-text" style={{ WebkitLineClamp: lines }} data-full={title} onMouseEnter={overflowTitle} onMouseLeave={clearTitle}>{highlightParts(plain, highlight)}</div>
+      </div>
+    )
+  }
+  return (
+    <div className="row-text" style={{ WebkitLineClamp: lines }} data-full={title} onMouseEnter={overflowTitle} onMouseLeave={clearTitle}>{highlightParts(plain, highlight)}</div>
+  )
 }

@@ -429,7 +429,7 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
                           <div className="grow">
                             <div className="label">Plain-paste hotkey</div>
                             <div className="t-sec">
-                              {capturing === 'plain' ? 'Press the new combination. Esc keeps the current one.' : 'Opens the list ready to paste as plain text.'}
+                              {capturing === 'plain' ? 'Press the new combination. Esc keeps the current one.' : 'Pastes the newest clip as plain text, without opening the list.'}
                             </div>
                           </div>
                           <button

@@ -336,6 +336,23 @@ export function createMockHost(): Host {
           : null,
       )
     },
+    getItemPreview: async (id: number, maxRows = 500) => {
+      const body = realBodies.get(id)
+      const clip = clips.find((entry) => entry.id === id)
+      const full = body?.text ?? clip?.text ?? ''
+      const lines = full.split(/\r\n|\r|\n/)
+      if (lines.length > 0 && lines[lines.length - 1] === '') lines.pop()
+      const preview = lines.slice(0, maxRows).join('\n')
+      const firstTabs = (lines[0] ?? '').split('\t').length - 1
+      return wait({
+        text: lines.length > maxRows ? preview + '\n' : preview,
+        totalChars: full.length,
+        totalRows: lines.length,
+        totalCols: firstTabs > 0 ? firstTabs + 1 : 1,
+        previewRows: Math.min(lines.length, maxRows),
+        truncated: lines.length > maxRows || full.length > preview.length,
+      })
+    },
     getThumb: async (id: number) => {
       counter.__mockGetThumbCalls = (counter.__mockGetThumbCalls ?? 0) + 1
       counter.__mockGetThumbIds?.push(id)

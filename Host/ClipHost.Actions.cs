@@ -26,16 +26,6 @@ namespace Clip.Host
         /// </summary>
         internal static Action<uint> SuppressCapture;
 
-        /// <summary>Ctrl+Shift+V armed the next paste as plain text; the flag is consumed by that paste only.</summary>
-        bool _plainNext;
-
-        /// <summary>The page also hears this as "plainMode" so it can show the mode in its own UI.</summary>
-        public void SetPlainMode(bool on)
-        {
-            _plainNext = on;
-            Emit("plainMode", new { on });
-        }
-
         // ---- delete / restore -------------------------------------------------
 
         object Delete(JsonElement p)
@@ -130,8 +120,7 @@ namespace Clip.Host
             try
             {
                 long clipId = Long(p, "id");
-                plain = Bool(p, "plain") || _plainNext;
-                _plainNext = false; // one paste only: the next open is a normal one
+                plain = Bool(p, "plain");
                 item = ReadFullItem(_dbPath, clipId);
                 if (item == null) throw new ArgumentException("no clip with id " + clipId);
             }
@@ -195,6 +184,62 @@ namespace Clip.Host
                     : PasteInjector.ClipboardWriteError;
                 Reply(Ok(id, new { pasted = false, error = message }));
             }
+        }
+
+        /// <summary>
+        /// Global Ctrl+Shift+V: paste the newest history row as plain text into the app that already
+        /// has focus, without ever showing the shell. Images and empty bodies do nothing by design.
+        /// </summary>
+        public void PasteLatestPlain()
+        {
+            ClipboardItem item;
+            try
+            {
+                var recent = _store.GetRecent(1);
+                if (recent.Count == 0) return;
+                item = ReadFullItem(_dbPath, recent[0].Id);
+                if (item == null) return;
+                if (string.Equals(item.Kind, "image", StringComparison.OrdinalIgnoreCase)) return;
+                if (string.IsNullOrEmpty(item.Text)) return;
+            }
+            catch { return; } // store busy: a hotkey must never throw
+
+            IntPtr fg;
+            try { fg = NativeMethods.GetForegroundWindow(); }
+            catch { return; }
+            uint pid = 0;
+            try { NativeMethods.GetWindowThreadProcessId(fg, out pid); }
+            catch { }
+            bool self = fg != IntPtr.Zero && pid == (uint)Environment.ProcessId;
+
+            if (self)
+            {
+                // The popup already owns the keys: its own Ctrl+Shift+V pastes the selected
+                // row as plain text. A global latest-paste here would double-paste over it.
+                return;
+            }
+
+            IntPtr direct = fg;
+            if (direct == IntPtr.Zero || !IsWindow(direct))
+            {
+                var fallback = _returnTarget?.Invoke() ?? IntPtr.Zero;
+                if (fallback != IntPtr.Zero && IsWindow(fallback)) direct = fallback;
+                else return;
+            }
+            if (BlockedByElevation(direct)) return;
+            PasteLatestPlainNow(item);
+        }
+
+        /// <summary>Direct plain-text write + Ctrl+V for the global hotkey: no reply, no shell, never throws.</summary>
+        void PasteLatestPlainNow(ClipboardItem item)
+        {
+            try
+            {
+                uint seq = PasteInjector.CopyAndPastePlain(item);
+                SuppressCapture?.Invoke(seq);
+                TouchAndNotify(item.Id);
+            }
+            catch { } // intentional: a global hotkey never opens the shell to report
         }
 
         /// <summary>Reusing a clip makes it the newest; the page moves the emitted row to the top.</summary>

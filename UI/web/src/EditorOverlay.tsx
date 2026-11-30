@@ -15,7 +15,7 @@ import { EditorToolbar, type EditorPop } from './EditorToolbar'
 import { BreakMarks, handleBreakBackspace } from './breakMarks'
 import { cfHtmlFragment } from './rich'
 import { isTableText, tsvTableHtml } from './tsvTable'
-import type { ClipBody, ClipItem } from './host'
+import type { ClipBody, ClipItem, ItemPreview } from './host'
 import { formatTime, type TimeFormat } from './format'
 import { IconCheck, IconClose, IconWarning } from './icons'
 import { stopDialogEscape } from './useDialogBehaviour'
@@ -24,6 +24,8 @@ interface Props {
   clip: ClipItem
   timeFormat: TimeFormat
   getItem: (id: number) => Promise<ClipBody | null>
+  /** Power Query head for large clips: top rows + exact totals, never the full multi-MB body. */
+  getItemPreview?: (id: number, maxRows?: number) => Promise<ItemPreview | null>
   /** Full image for image clips; the OCR text below is what F2 is for. */
   getImage?: (id: number) => Promise<string | null>
   onSave: (html: string, text: string) => Promise<{ saved: boolean; error?: string }>
@@ -134,7 +136,7 @@ const ClipBlockFont = Extension.create({
   },
 })
 
-export function EditorOverlay({ clip, timeFormat, getItem, getImage, onSave, onSaveAs, onOpenInApp, onReOcr, onClose, onSaved }: Props) {
+export function EditorOverlay({ clip, timeFormat, getItem, getItemPreview, getImage, onSave, onSaveAs, onOpenInApp, onReOcr, onClose, onSaved }: Props) {
   const [dirty, setDirty] = useState(false)
   const [confirmDiscard, setConfirmDiscard] = useState(false)
   const [confirmConvert, setConfirmConvert] = useState(false)
@@ -160,6 +162,10 @@ export function EditorOverlay({ clip, timeFormat, getItem, getImage, onSave, onS
   const baseline = useRef('')
   /** Clip id whose body is on screen: a same-id refresh must not clobber fresh typing. */
   const loadedId = useRef<number | null>(null)
+  /** Power Query head for large clips: exact totals while only 500 rows render. Never saved back. */
+  const [preview, setPreview] = useState<ItemPreview | null>(null)
+  const isLarge = (clip.truncated ? clip.remainingChars + (clip.text?.length ?? 0) : 0) > 100_000
+  const readOnlyPreview = isLarge && preview != null && preview.truncated
   // Captured during the first render, before Radix moves focus into the dialog.
   const returnFocus = useRef<HTMLElement | null>(document.activeElement instanceof HTMLElement ? document.activeElement : null)
 
@@ -209,6 +215,16 @@ export function EditorOverlay({ clip, timeFormat, getItem, getImage, onSave, onS
     },
   })
 
+  // Large heads are read-only by construction: the toolbar writes HTML into the doc, so hiding it
+  // (plus non-editable below) blocks rich-text edits that would freeze on 50k rows or silently
+  // fork the stored body. Paste/copy/export/Open-in-app still use the full stored body.
+  // Guarded to large only: calling setEditable on every small-clip open marked the doc dirty and
+  // broke F2-to-close (e2e keyboard.spec 174/294/330/409), so the small-clip path stays untouched.
+  useEffect(() => {
+    if (!editor || !readOnlyPreview) return
+    editor.setEditable(false)
+  }, [editor, readOnlyPreview])
+
   useEffect(() => {
     if (!editor) return
     // A same-clip refresh (the post-save reload) racing fresh keystrokes must not
@@ -229,6 +245,39 @@ export function EditorOverlay({ clip, timeFormat, getItem, getImage, onSave, onS
       setError('')
     }
     void (async () => {
+      // Large clips open the Power Query head (top 500 rows + exact totals), never the full
+      // multi-MB body: TipTap would freeze on 50k rows, and saving a head would destroy data.
+      // Paste/copy/export/Open-in-app still use the full stored body, so display is capped, data is not.
+      if (isLarge && getItemPreview) {
+        try {
+          const head = await getItemPreview(clip.id, 500)
+          if (cancelled) return
+          if (editor.getHTML() !== before) {
+            if (firstLoad) setLoading(false)
+            return
+          }
+          if (head) {
+            setPreview(head)
+            const html = bodyToHtml(head.text ?? clip.text ?? '')
+            primeSheetFrom(html)
+            if (editor.getHTML() !== html) {
+              editor.commands.setContent(html || '<p></p>', plainContent)
+              editor.view.updateState(
+                EditorState.create({ schema: editor.schema, doc: editor.state.doc, plugins: editor.state.plugins }),
+              )
+            }
+            // Read-only head: no baseline to get dirty against, and no caret steal for a preview.
+            baseline.current = editor.getHTML()
+            loadedId.current = clip.id
+            setDirty(false)
+            if (firstLoad) setLoading(false)
+            return
+          }
+        } catch {
+          // Fall through to the full-body path below (small clips keep editing in full).
+        }
+      }
+      setPreview(null)
       let body: ClipBody | null = null
       try {
         body = await getItem(clip.id)
@@ -277,7 +326,7 @@ export function EditorOverlay({ clip, timeFormat, getItem, getImage, onSave, onS
     return () => {
       cancelled = true
     }
-  }, [clip.id, clip.kind, clip.text, editor, getItem])
+  }, [clip.id, clip.kind, clip.text, editor, getItem, getItemPreview, isLarge])
 
   // Image clips: the picture on top, the OCR text below it in the editor.
   useEffect(() => {
@@ -345,6 +394,11 @@ export function EditorOverlay({ clip, timeFormat, getItem, getImage, onSave, onS
   /** Writes the editor body to the store; true when the stored clip now matches the screen. Never closes. */
   const persist = useCallback(async (): Promise<boolean> => {
     if (!editor || saving || loading) return false
+    // A large-clip head is read-only by construction: saving 500 rows would destroy the rest.
+    if (readOnlyPreview) {
+      setError('Large clips open read-only: use Open in app to see it all. Paste still pastes everything.')
+      return false
+    }
     if (!dirty) return true
     const html = editor.getHTML()
     const text = bodyTextOf(editor)
@@ -512,11 +566,22 @@ export function EditorOverlay({ clip, timeFormat, getItem, getImage, onSave, onS
                   </button>
                 </>
               )}
-              <button className="btn primary" onClick={() => void save()} disabled={saving || loading} title="Save clip (Ctrl+S)">
+              <button className="btn primary" onClick={() => void save()} disabled={saving || loading || readOnlyPreview} title={readOnlyPreview ? 'Large clips open read-only — paste still pastes everything' : 'Save clip (Ctrl+S)'}>
                 {saving ? 'Saving…' : 'Save clip'}
               </button>
             </div>
           </div>
+
+          {readOnlyPreview && preview && (
+            <div className="discard-banner" role="status" style={flowBanner}>
+              <IconWarning />
+              <span style={{ fontWeight: 600 }}>
+                Showing {preview.previewRows.toLocaleString()} of {preview.totalRows.toLocaleString()} rows
+                {preview.totalCols > 1 ? ` × ${preview.totalCols} columns` : ''} ({preview.totalChars.toLocaleString()} characters)
+              </span>
+              <span className="banner-sub">Read-only preview — rich editing is off for this size. Data is never truncated: paste still pastes everything; use Open in app to see it all.</span>
+            </div>
+          )}
 
           {error && (
             <div className="discard-banner error-banner" role="alert" style={flowBanner}>
@@ -586,7 +651,9 @@ export function EditorOverlay({ clip, timeFormat, getItem, getImage, onSave, onS
             )
           )}
 
-          <EditorToolbar editor={editor} pop={pop} setPop={setPop} size={size} onSize={setSize} onSingleLine={singleLine} highlight={highlight} showBreaks={showBreaks} onToggleBreaks={() => setShowBreaks((value) => !value)} />
+          {!readOnlyPreview && (
+            <EditorToolbar editor={editor} pop={pop} setPop={setPop} size={size} onSize={setSize} onSingleLine={singleLine} highlight={highlight} showBreaks={showBreaks} onToggleBreaks={() => setShowBreaks((value) => !value)} />
+          )}
 
           <div className="editor-scroll">
             <div className={clsx('editor-page', showBreaks && 'show-breaks')} style={{ minHeight: '100%' }}>
@@ -629,7 +696,9 @@ export function EditorOverlay({ clip, timeFormat, getItem, getImage, onSave, onS
           {/* Outside the scrolling sheet: the count, save state and keycaps stay visible on a long clip. */}
           <div className="editor-foot">
             <span className="t-meta">
-              {characterCount.toLocaleString()} {characterCount === 1 ? 'character' : 'characters'}
+              {readOnlyPreview && preview
+                ? `Showing ${preview.previewRows.toLocaleString()} of ${preview.totalRows.toLocaleString()} rows · ${preview.totalChars.toLocaleString()} characters total`
+                : `${characterCount.toLocaleString()} ${characterCount === 1 ? 'character' : 'characters'}`}
             </span>
             {clip.tags.map((id) => (
               <span key={id} className="chip tag">

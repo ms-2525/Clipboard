@@ -84,6 +84,12 @@ namespace Clip.Core
         public long MaxImageBytes { get; set; } = 5242880;
         // Per-item budget for the stored all-formats blobs (see ClipboardFormats.Snapshot).
         public long MaxItemBytes { get; set; } = 10485760;
+        // Plain-text ceiling: a copy whose UTF-16 size passes it is never read into a managed
+        // string in full (see PeekUnicodeTextBytes) and never stored — the clipboard itself still
+        // holds it for a direct paste, so Clip staying out of the way beats an OOM + DB blowup.
+        // 10 MB covers a ~50k-row Excel range as text-only; a 10Lx50 range (~600 MB UTF-16)
+        // is far past it and is refused with a toast instead of freezing Excel and Clip.
+        public long MaxTextBytes { get; set; } = 10485760;
         // Advisory ceiling for clip.db + its WAL: over it the list asks once per run to clear space.
         // Copies are never refused (owner decision 25 Nov): the limit advises, it does not block.
         public long MaxStorageBytes { get; set; } = 1073741824;
@@ -162,6 +168,7 @@ namespace Clip.Core
             cfg.MinTextLength = Math.Clamp(cfg.MinTextLength, 0, 1000);
             cfg.MaxImageBytes = Math.Clamp(cfg.MaxImageBytes, 64 * 1024, 1024L * 1024 * 1024);
             cfg.MaxItemBytes = Math.Clamp(cfg.MaxItemBytes, 64 * 1024, 4L * 1024 * 1024 * 1024);
+            cfg.MaxTextBytes = Math.Clamp(cfg.MaxTextBytes, 256 * 1024, 1024L * 1024 * 1024);
             cfg.MaxStorageBytes = Math.Clamp(cfg.MaxStorageBytes, 64 * 1024 * 1024, 100L * 1024 * 1024 * 1024);
             var n = cfg.Notification;
             n.Width = Math.Clamp(n.Width, 240, 900);

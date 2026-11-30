@@ -206,7 +206,7 @@ namespace Clip
             _hotkeyPlain = null;
 
             var popup = new HotKeyWindow(_cfg.Hotkey, () => _shell?.Toggle());
-            var plain = new HotKeyWindow(_cfg.HotkeyPlain, () => _shell?.ShowPlain());
+            var plain = new HotKeyWindow(_cfg.HotkeyPlain, () => _shell?.PasteLatestPlain());
             // Each binding reports its own failure: a taken Ctrl+Shift+V must never disable Alt+V.
             if (popup.Registered) _hotkey = popup;
             else

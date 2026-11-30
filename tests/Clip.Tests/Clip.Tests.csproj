@@ -37,6 +37,7 @@
          net10.0, so linking them would fail to compile. See SPEC-library-substitution.md slice 1. -->
     <Compile Include="..\..\Core\ClipTags.cs" Link="Prod\Core\ClipTags.cs" />
     <Compile Include="..\..\Core\Config.cs" Link="Prod\Core\Config.cs" />
+    <Compile Include="..\..\Core\LargeClipPolicy.cs" Link="Prod\Core\LargeClipPolicy.cs" />
     <!-- The OCR queue POLICY only. OcrService itself stays out (WinRT above); the capacity, drop-oldest
          and single-consumer rules it uses were extracted into this pure file so they are testable. -->
     <Compile Include="..\..\Core\OcrQueue.cs" Link="Prod\Core\OcrQueue.cs" />

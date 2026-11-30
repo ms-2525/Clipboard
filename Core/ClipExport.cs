@@ -35,7 +35,8 @@ namespace Clip.Core
 
     /// <summary>
     /// Converts one clip to the bytes "Export" writes. Frozen rules (STEP-PLAN export, 25/11/2026):
-    /// text and markdown are the same UTF-8 bytes without a BOM; a spreadsheet exports as CSV from the
+    /// text is UTF-8 without a BOM; markdown is the same bytes except a TSV grid or rich HTML
+    /// becomes a pipe table; a spreadsheet exports as CSV from the
     /// clipboard's tab-separated text, UTF-8 WITH a BOM and never a "sep=" line; an image is the stored PNG
     /// untouched; a file list has nothing to save. No IO here except <see cref="Write"/>.
     /// </summary>
@@ -143,7 +144,8 @@ namespace Clip.Core
                     string ext = requested == "md" ? ".md" : ".txt";
                     if (requested == "md")
                     {
-                        // A rich clip keeps its structure in .md; a plain clip falls through unchanged.
+                        // A rich clip keeps its structure in .md; a TSV grid becomes a pipe table;
+                        // other plain text falls through unchanged.
                         string markdown = RichMarkdown(item);
                         if (markdown != null) return Ok(kind, ext, Utf8.GetBytes(markdown));
                     }
@@ -160,18 +162,91 @@ namespace Clip.Core
         static ClipExportResult Fail(ClipExportKind kind, string error) =>
             new ClipExportResult { Kind = kind, Error = error };
 
-        /// <summary>Rich HTML as Markdown for ".md" exports; null when there is no HTML or it converts to nothing.</summary>
+        /// <summary>Rich HTML as Markdown for ".md" exports; a TSV grid without HTML becomes a pipe table; null when neither exists.</summary>
         static string RichMarkdown(ClipboardItem item)
         {
-            if (string.IsNullOrEmpty(item?.Html)) return null;
+            string markdown = ConvertHtmlMarkdown(item?.Html);
+            if (!string.IsNullOrWhiteSpace(markdown)) return markdown;
+            // No HTML (a TSV-only copy, or a hostile fragment): the row and the editor already
+            // render this as a table, so the .md file must be a pipe table too, not raw tabs.
+            return TsvToMarkdown(item?.Text);
+        }
+
+        /// <summary>Open-in-app Markdown: the HTML table when it converts, else the TSV pipe table
+        /// (but never for spreadsheets — they stay on CSV for Excel). Null when another path owns it.</summary>
+        internal static string TryOpenMarkdown(string html, string text, IReadOnlyList<string> formats, string kind)
+        {
+            string markdown = ConvertHtmlMarkdown(html);
+            if (!string.IsNullOrWhiteSpace(markdown)) return markdown; // rich wins, even for sheets
+            if (KindOf(new ClipboardItem { Kind = kind }, formats) == ClipExportKind.Spreadsheet) return null;
+            return TsvToMarkdown(text);
+        }
+
+        static string ConvertHtmlMarkdown(string html)
+        {
+            if (string.IsNullOrEmpty(html)) return null;
             string fragment;
-            try { fragment = HtmlFragment.Extract(item.Html); }
-            catch { return null; } // sloppy producer offsets: the plain text below still saves
+            try { fragment = HtmlFragment.Extract(html); }
+            catch { return null; } // sloppy producer offsets: the caller falls through
             if (string.IsNullOrEmpty(fragment)) return null;
-            string markdown;
+            string markdown = null;
             try { markdown = HtmlToMarkdown.Convert(fragment); }
-            catch { return null; } // a hostile fragment must not break the save
+            catch { markdown = null; } // a hostile fragment must not break the save
             return string.IsNullOrWhiteSpace(markdown) ? null : markdown;
+        }
+
+        /// <summary>Tab-separated text as a Markdown pipe table; null when it is not a grid.</summary>
+        internal static string TsvToMarkdown(string tsv)
+        {
+            if (string.IsNullOrEmpty(tsv) || tsv.IndexOf('\t') < 0) return null;
+            var rows = ParseRows(tsv);
+            if (rows.Count < 2) return null;
+            bool grid = false;
+            int cols = 1;
+            foreach (var row in rows)
+            {
+                if (row.Count > cols) cols = row.Count;
+                int filled = 0;
+                foreach (string cell in row) if (cell.Length > 0) filled++;
+                if (filled >= 2) grid = true;
+            }
+            if (!grid || cols == 0) return null;
+            var sb = new StringBuilder(tsv.Length + 32);
+            for (int i = 0; i < rows.Count; i++)
+            {
+                sb.Append("| ");
+                for (int c = 0; c < cols; c++)
+                {
+                    if (c > 0) sb.Append(" | ");
+                    sb.Append(c < rows[i].Count ? MarkdownCell(rows[i][c]) : "");
+                }
+                sb.Append(" |\n");
+                if (i == 0)
+                {
+                    sb.Append("| ");
+                    for (int c = 0; c < cols; c++)
+                    {
+                        if (c > 0) sb.Append(" | ");
+                        sb.Append("---");
+                    }
+                    sb.Append(" |\n");
+                }
+            }
+            return sb.ToString();
+        }
+
+        static string MarkdownCell(string s)
+        {
+            var sb = new StringBuilder(s.Length);
+            bool space = true; // trims the edges the same way it collapses the middle
+            foreach (char c in s)
+            {
+                if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f') { space = true; continue; }
+                if (space && sb.Length > 0) sb.Append(' ');
+                space = false;
+                sb.Append(c == '|' ? "\\|" : c.ToString());
+            }
+            return sb.ToString();
         }
 
         static bool IsPng(byte[] bytes)

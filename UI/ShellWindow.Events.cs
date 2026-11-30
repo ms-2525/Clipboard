@@ -64,18 +64,15 @@ namespace Clip.UI
             else ShowShell();
         }
 
-        internal void ShowShell() => ShowShell(false);
+        internal void ShowShell() => ShowShell(allowReset: true);
 
-        /// <summary>
-        /// Ctrl+Shift+V: the shell opens with the next paste forced to plain text. The flag lives in the host;
-        /// the page also hears a "plainMode" event if it wants to show it.
-        /// </summary>
-        internal void ShowPlain() => ShowShell(true);
+        /// <summary>Global Ctrl+Shift+V: paste the newest row as plain text, never showing the shell.</summary>
+        internal void PasteLatestPlain() => _host?.PasteLatestPlain();
 
-        void ShowShell(bool plain, bool allowReset = true)
+        void ShowShell(bool allowReset = true)
         {
-            // Only a real hidden->shown transition can reset; arming plain mode or
-            // re-showing while already visible must keep the list exactly where it is.
+            // Only a real hidden->shown transition can reset; re-showing while already
+            // visible must keep the list exactly where it is.
             // A parked warm window reports visible while sitting offscreen: a demand show
             // during warming is a real hidden->shown transition, not a no-op.
             bool wasHidden = !IsVisible || _warming;
@@ -85,7 +82,6 @@ namespace Clip.UI
                 _foregroundBeforeWarm = IntPtr.Zero;
                 EndWarm(); // demanded before the first frame: finish the warm surface instead of reloading
             }
-            _host?.SetPlainMode(plain);
             // Warm() turned activation off; a later Show() would inherit that and never take the keyboard.
             ShowActivated = true;
             // A fresh open lands centered on the monitor of the window the user is working in — not the
@@ -120,7 +116,7 @@ namespace Clip.UI
         internal void ShowForSettings()
         {
             // An explicit jump to Settings must not reset the list underneath it.
-            ShowShell(false, allowReset: false);
+            ShowShell(allowReset: false);
             _ = Web.CoreWebView2?.ExecuteScriptAsync(
                 "document.querySelector('button[aria-label=\"Settings\"]')?.click()");
         }

@@ -264,7 +264,6 @@ namespace Clip.Host
             // The session undo buffer still holds full image/format blobs and would restore a clip the user
             // just cleared. Clearing means clearing: drop the buffer with the rows.
             _deleted.Clear();
-            SetPlainMode(false);
             OnUi(() => Emit("cleared", new { }));
             return new { cleared = true };
         }
@@ -295,6 +294,10 @@ namespace Clip.Host
             if (item == null) return new { saved = false, error = "That clip no longer exists." };
             if (item.IsTruncated)
                 return new { saved = false, error = "The full clip could not be loaded, so saving would lose text. Nothing was saved." };
+            // A large-clip preview (top 500 rows) must never overwrite the full stored body: the
+            // editor opens previews read-only, but an old page could still send one back as a save.
+            if (_store.GetTextLength(id) > LargeClipPolicy.TextOnlyChars)
+                return new { saved = false, error = "Large clips open read-only: use Open in app to see it all. Paste still pastes everything." };
 
             // An image clip's save is the words under the picture. The general path would store HTML,
             // drop formats and can turn a table-shaped read into a spreadsheet, so the picture stops

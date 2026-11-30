@@ -106,6 +106,16 @@ export interface ClipBody {
   formats: string[]
 }
 
+/** Power Query head: top rows for display + exact totals. Paste still uses the full stored body. */
+export interface ItemPreview {
+  text: string | null
+  totalChars: number
+  totalRows: number
+  totalCols: number
+  previewRows: number
+  truncated: boolean
+}
+
 export interface HostEvent {
   event: string
   data?: unknown
@@ -136,6 +146,8 @@ export interface Host {
   getItems(query?: ItemsQuery): Promise<ClipItem[]>
   search(query: ItemsQuery & { query: string }): Promise<SearchResult>
   getItem(id: number): Promise<ClipBody | null>
+  /** Top 500 rows + exact totals for large clips; the full body stays in the DB for paste. */
+  getItemPreview(id: number, maxRows?: number): Promise<ItemPreview | null>
   getThumb(id: number): Promise<string | null>
   /** Full-resolution PNG for an image row and the F2 editor; absent on older hosts. */
   getImage?(id: number): Promise<string | null>
@@ -311,6 +323,19 @@ class WebViewHost implements Host {
   }
 
   getItem = (id: number) => this.send<ClipBody | null>('getItem', { id })
+
+  getItemPreview = async (id: number, maxRows = 500): Promise<ItemPreview | null> => {
+    const result = await this.send<ItemPreview | null>('getItemPreview', { id, maxRows })
+    if (!result) return null
+    return {
+      text: result.text ?? '',
+      totalChars: Math.max(0, result.totalChars ?? 0),
+      totalRows: Math.max(0, result.totalRows ?? 0),
+      totalCols: Math.max(0, result.totalCols ?? 1),
+      previewRows: Math.max(0, result.previewRows ?? 0),
+      truncated: Boolean(result.truncated),
+    }
+  }
 
   search = async (query: ItemsQuery & { query: string }): Promise<SearchResult> => {
     const result = await this.send<{ total?: number; items?: ClipItem[]; unknownTags?: string[] }>('search', {

@@ -307,6 +307,32 @@ ORDER BY sort_seq DESC, id DESC LIMIT $m";
             return r.Read() && !r.IsDBNull(0) ? r.GetString(0) : null;
         }
 
+        /// <summary>Stored length in SQLite code points without loading the body (save-guard + stats).</summary>
+        public long GetTextLength(long id)
+        {
+            using var cmd = _conn.CreateCommand();
+            cmd.CommandText = "SELECT length(text) FROM items WHERE id = $id";
+            cmd.Parameters.AddWithValue("$id", id);
+            using var r = cmd.ExecuteReader();
+            return r.Read() && !r.IsDBNull(0) ? r.GetInt64(0) : 0;
+        }
+
+        /// <summary>
+        /// Power Query head for one row: the first maxRows lines plus exact totals, without ever
+        /// handing the UI the full multi-MB body. Paste/export/Open-in-app still read the full body
+        /// via GetText/ReadFullItem, so previewing never truncates data — only the display is capped.
+        /// Single-row cost (one read + two O(n) char scans); never called for list pages.
+        /// </summary>
+        public (string preview, long totalChars, int totalRows, int totalCols, int previewRows) GetItemPreview(long id, int maxRows)
+        {
+            string full = GetText(id);
+            if (full == null) return (null, 0, 0, 0, 0);
+            var (rows, cols) = LargeClipPolicy.Shape(full);
+            string preview = LargeClipPolicy.TakeTopRows(full, maxRows);
+            var (previewRows, _) = LargeClipPolicy.Shape(preview);
+            return (preview, full.Length, rows, cols, previewRows);
+        }
+
         /// <summary>One stored 96 px preview — the Images strip decodes only the tiles on screen.</summary>
         public byte[] GetThumb(long id)
         {

@@ -154,6 +154,26 @@ namespace Clip.Host
                     };
                 }
 
+                case "getItemPreview":
+                {
+                    // Power Query head: top N rows + exact totals for the list/editor, never the full
+                    // multi-MB body over the bridge. Paste/copy/export still use the full stored body.
+                    long id = Long(p, "id");
+                    int maxRows = Int(p, "maxRows", LargeClipPolicy.PreviewRows);
+                    maxRows = Math.Clamp(maxRows, 50, 2000);
+                    var (preview, totalChars, totalRows, totalCols, previewRows) = _store.GetItemPreview(id, maxRows);
+                    if (preview == null) throw new ArgumentException("no clip with id " + id);
+                    return new
+                    {
+                        text = preview,
+                        totalChars,
+                        totalRows,
+                        totalCols,
+                        previewRows,
+                        truncated = totalChars > preview.Length
+                    };
+                }
+
                 case "getThumb":
                 {
                     byte[] thumb = _store.GetThumb(Long(p, "id"));

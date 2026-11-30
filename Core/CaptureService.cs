@@ -70,13 +70,35 @@ namespace Clip.Core
             foreach (var format in _cfg.IgnoreFormats)
                 if (IsClipboardFormatAvailable(NativeMethods.RegisterClipboardFormat(format))) { _retries = 0; return; } // intentional: password-manager opt-out, no history row
 
+            // Gigantic-range guard BEFORE the managed copy: a 10Lx50 Excel range is ~600 MB UTF-16
+            // and GetText alone would hitch the UI + risk an OOM. The clipboard keeps the data, so
+            // refusing history here still leaves the user's direct paste intact.
+            try
+            {
+                long peek = ClipboardFormats.PeekUnicodeTextBytes();
+                if (LargeClipPolicy.IsTooLargePeek(peek, _cfg.MaxTextBytes))
+                {
+                    _retries = 0;
+                    Skipped?.Invoke($"This copy was not saved: too large (over the {Megabytes(_cfg.MaxTextBytes)} MB text limit). Paste directly from the clipboard.");
+                    return;
+                }
+            }
+            catch { } // peek is advisory only; the length checks below still guard
+
             string text;
             try { text = System.Windows.Clipboard.GetText(); }
             catch { RetryLocked(); return; } // transient lock: re-arm debounce for one bounded retry
 
             if (!string.IsNullOrEmpty(text))
             {
-                if (text.Trim().Length < _cfg.MinTextLength) { _retries = 0; return; } // intentional: below MinTextLength, no history row
+                // Length checks run BEFORE Trim: Trim copies a 5 MB range just to test emptiness.
+                if (LargeClipPolicy.IsTooLarge(text, _cfg.MaxTextBytes))
+                {
+                    _retries = 0;
+                    Skipped?.Invoke($"This copy was not saved: too large (over the {Megabytes(_cfg.MaxTextBytes)} MB text limit). Paste directly from the clipboard.");
+                    return;
+                }
+                if (text.Length < 1000 ? text.Trim().Length < _cfg.MinTextLength : false) { _retries = 0; return; } // intentional: below MinTextLength, no history row
 
                 var (app, title) = ForegroundApp.Get();
                 var item = new ClipboardItem
@@ -88,8 +110,20 @@ namespace Clip.Core
                     CapturedAt = ClipboardItem.Stamp(),
                     SizeBytes = Encoding.UTF8.GetByteCount(text)
                 };
-                ReadRichText(item);
-                Store(item);
+                if (LargeClipPolicy.IsTextOnly(text))
+                {
+                    // Large Excel range: text-only, no RTF/HTML read and no format snapshot. Each extra
+                    // format forces Excel to render it on its UI thread, which is what froze Excel for
+                    // seconds on 50k rows. TSV text still pastes back as a grid. shortcut: row/col shape
+                    // is not stored; the toast recomputes it from the body.
+                    item.Formats = new System.Collections.Generic.List<(string fmt, byte[] bytes)>(); // marker: Store keeps this empty set, never snapshots
+                    StoreTextOnly(item);
+                }
+                else
+                {
+                    ReadRichText(item);
+                    Store(item);
+                }
             }
             else
             {
@@ -186,6 +220,30 @@ namespace Clip.Core
             // text is simply rewritten with the same result.
             if (item.Kind == "image" && item.Image != null)
                 _ocr.Enqueue(item.Id, item.Image, (id, text) => WriteOcr(id, text));
+        }
+
+        /// <summary>
+        /// Large-range write: the Formats list is already the empty marker, so no snapshot runs and no
+        /// dropped-formats toast fires. Dedupe still moves an exact re-copy to the top.
+        /// </summary>
+        void StoreTextOnly(ClipboardItem item)
+        {
+            _retries = 0;
+            try
+            {
+                _store.WriteWithRecovery(() =>
+                {
+                    if (!_store.TryDedupeMoveToTop(item))
+                        _store.InsertWithFormats(item);
+                    _store.EnforceCap(_cfg.MaxItems);
+                });
+            }
+            catch (Microsoft.Data.Sqlite.SqliteException)
+            {
+                Skipped?.Invoke("This clip was not saved: the database is busy. Try copying it again.");
+                return;
+            }
+            Captured?.Invoke(item);
         }
 
         /// <summary>Marshals an OCR result to the UI thread, the store's one writer; an optional write never throws.</summary>

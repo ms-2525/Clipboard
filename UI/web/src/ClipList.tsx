@@ -1,7 +1,7 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import clsx from 'clsx'
 import { useVirtualizer } from '@tanstack/react-virtual'
-import type { ClipBody, ClipItem } from './host'
+import type { ClipBody, ClipItem, ItemPreview } from './host'
 import { formatStamp, dateBucket, type TimeFormat } from './format'
 import { IconEmptyStack, IconPin } from './icons'
 import { isRich, loadBody, overflowTitle, clearTitle, RowBody, pathsOf } from './rich'
@@ -36,6 +36,8 @@ interface Props {
   /** Full-resolution image; falls back to the thumbnail when the host predates it. */
   getImage?: (id: number) => Promise<string | null>
   getItem: (id: number) => Promise<ClipBody | null>
+  /** Power Query head for large rows: exact totals without the full body. */
+  getItemPreview?: (id: number, maxRows?: number) => Promise<ItemPreview | null>
   emptyTitle: string
   emptySub: string
   /** Plain query words (no `tag:` filter): what plain row text highlights. */
@@ -136,7 +138,7 @@ function FullImage({
 }
 
 export const ClipList = forwardRef<ClipListHandle, Props>(function ClipList(
-  { clips, selectedId, selectedIds, timeFormat, hidePins, showGroups, onSelect, onCopy, onContextMenu, onTag, getThumb, getImage, getItem, emptyTitle, emptySub, highlight, maxLines },
+  { clips, selectedId, selectedIds, timeFormat, hidePins, showGroups, onSelect, onCopy, onContextMenu, onTag, getThumb, getImage, getItem, getItemPreview, emptyTitle, emptySub, highlight, maxLines },
   ref,
 ) {
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -343,6 +345,12 @@ export const ClipList = forwardRef<ClipListHandle, Props>(function ClipList(
               const shownTags = tags.slice(0, richOnly ? 1 : 2)
               const hiddenTags = tags.length - shownTags.length
               const extra = clip.truncated ? Math.max(0, clip.remainingChars) : 0
+              // Exact stored characters, sync and free: the list preview plus what it cut.
+              // Shown on every text row, fitting or not; the banner (body) owns row counts.
+              const totalChars = (clip.text?.length ?? 0) + extra
+              const showChars = clip.kind !== 'files' && !clip.hasImage && clip.text != null
+              // The body banner names exact totals from the preview head, so the footer drops the
+              // lying "+N lines" chip for truncated rows. Non-truncated clamped rows keep theirs.
               // shortcut: source lines (split on \n), not wrapped visual lines; upgrade when the row measures overflow.
               const linesCap = Math.min(20, Math.max(1, Math.round(maxLines ?? 10)))
               const previewLines = clip.kind === 'files' || clip.hasImage || !clip.text ? 0 : clip.text.split(/\r\n|\r|\n/).length
@@ -411,7 +419,7 @@ export const ClipList = forwardRef<ClipListHandle, Props>(function ClipList(
                           }}
                         />
                       ) : (
-                        <RowBody clip={clip} getItem={getItem} highlight={highlight} maxLines={maxLines} />
+                        <RowBody clip={clip} getItem={getItem} getItemPreview={getItemPreview} highlight={highlight} maxLines={maxLines} />
                       )}
                     </div>
                     <div className="row-prov">
@@ -423,6 +431,14 @@ export const ClipList = forwardRef<ClipListHandle, Props>(function ClipList(
                         )}
                         <span className="prov-app">{clip.app}</span> · {clip.title}
                       </span>
+                      {showChars && (
+                        <span
+                          className="prov-count"
+                          title={`${totalChars.toLocaleString()} characters stored — paste pastes everything`}
+                        >
+                          {totalChars.toLocaleString()} chars
+                        </span>
+                      )}
                       {richOnly && (
                         <span className="chip" title="Rich text (RTF) — the list shows its plain text">
                           Rich text
@@ -457,17 +473,22 @@ export const ClipList = forwardRef<ClipListHandle, Props>(function ClipList(
                         </span>
                       )}
                       {extra > 0 ? (
-                        <span
-                          className="chip facts-chip"
-                          title={
-                            hiddenLines > 0
-                              ? `${clip.remainingChars.toLocaleString()} more characters, at least ${hiddenLines.toLocaleString()} more ${hiddenLines === 1 ? 'line' : 'lines'}`
-                              : `${clip.remainingChars.toLocaleString()} more characters`
-                          }
-                        >
-                          +{compact(extra)}
-                          <span className="chip-unit"> chars{hiddenLines > 0 ? ` (${hiddenLines}+ ${hiddenLines === 1 ? 'line' : 'lines'})` : ''}</span>
-                        </span>
+                        // Truncated: the always-on footer count plus the body banner (when rows hide)
+                        // already name everything exactly, so no chip here.
+                        // No bridge (old host): fall back to the old estimate chip, lies and all.
+                        !getItemPreview && (
+                          <span
+                            className="chip facts-chip"
+                            title={
+                              hiddenLines > 0
+                                ? `${clip.remainingChars.toLocaleString()} more characters, at least ${hiddenLines.toLocaleString()} more ${hiddenLines === 1 ? 'line' : 'lines'}`
+                                : `${clip.remainingChars.toLocaleString()} more characters`
+                            }
+                          >
+                            +{compact(extra)}
+                            <span className="chip-unit"> chars{hiddenLines > 0 ? ` (${hiddenLines}+ ${hiddenLines === 1 ? 'line' : 'lines'})` : ''}</span>
+                          </span>
+                        )
                       ) : (
                         hiddenLines > 0 && (
                           <span className="chip facts-chip" title={`${hiddenLines.toLocaleString()} more ${hiddenLines === 1 ? 'line' : 'lines'} (row shows ${linesCap})`}>

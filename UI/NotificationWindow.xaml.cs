@@ -140,10 +140,23 @@ namespace Clip.UI
                 // (TextGrid.IsTabular), not which app produced it, so Word, Sheets, web tables and a
                 // spreadsheet whose Biff blob was over the clip budget all align too — and the same rule
                 // gates the list rows and the editor.
-                bool grid = TextGrid.IsTabular(item.Text);
+                // Large-range guard: ParseRows allocates per cell, so a 50k-row body would hitch the
+                // toast for seconds. Detect + format on a 50-line sample only, then name the full shape.
+                string body = item.Text ?? "";
+                string summary = null;
+                if (LargeClipPolicy.IsToastLarge(body))
+                {
+                    var (rows, cols) = LargeClipPolicy.Shape(body);
+                    body = LargeClipPolicy.SampleForToast(body);
+                    summary = rows > 0
+                        ? $"… + {rows:N0} rows{(cols > 1 ? $" × {cols} columns" : "")} ({Megabytes(item.SizeBytes)} MB{(LargeClipPolicy.IsTextOnly(item.Text) ? ", plain text" : "")})"
+                        : null;
+                }
+                bool grid = TextGrid.IsTabular(body);
                 // Padding only aligns in a monospace face; every other body keeps the system face, never Sora.
                 Body.FontFamily = grid ? (FontFamily)FindResource("MonoFont") : new FontFamily("Segoe UI");
-                SetBody(item.Text, n.MaxLines, spreadsheet: grid);
+                SetBody(body, n.MaxLines, spreadsheet: grid);
+                if (summary != null) Body.Text += "\n" + summary;
             }
 
             Present();
@@ -174,6 +187,8 @@ namespace Clip.UI
         }
 
         /// <summary>One visual line in DIP: the XAML line height, or 1.32x the font size as fallback.</summary>
+        static string Megabytes(long bytes) => (bytes / 1048576.0).ToString("0.#");
+
         double LineHeight()
         {
             double lh = Body.LineHeight;

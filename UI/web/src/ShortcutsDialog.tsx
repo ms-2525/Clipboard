@@ -15,7 +15,7 @@ export function shortcutSections(openHotkey: string, plainHotkey: string): Short
       title: 'Global',
       entries: [
         { combo: openHotkey, label: 'Show Clip' },
-        { combo: plainHotkey, label: 'Paste the selected clip as plain text' },
+        { combo: plainHotkey, label: 'Paste the newest clip as plain text, no window' },
       ],
     },
     {

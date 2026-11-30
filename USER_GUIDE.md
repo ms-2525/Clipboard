@@ -39,7 +39,7 @@ first run shows a toast naming the hotkey, since Clip starts silently in the tra
 
 - Press your hotkey (**Alt+V** by default) anywhere to open the list. Press **Esc** to hide it. One Esc first clears a
   search, a second Esc hides the window.
-- **Ctrl+Shift+V** (by default) opens the list ready to paste as plain text (see §12).
+- **Ctrl+Shift+V** (by default) pastes the newest clip as plain text into the current app, without opening the list (see §12).
 - Clicking another window also hides Clip. It does not quit — it waits in the tray.
 - To quit for good, right-click the tray icon and choose **Exit**.
 - The first open after signing in to Windows can take a moment while the window warms up. Later
@@ -276,7 +276,7 @@ your current bindings and can be changed on the spot.
 | Key | Action |
 |---|---|
 | Alt+V (default) | show Clip |
-| Ctrl+Shift+V (default) | open the list to paste as plain text |
+| Ctrl+Shift+V (default) | paste the newest clip as plain text, no window; images do nothing |
 | Enter | paste the selected clip |
 | Ctrl+Shift+V (in the list) | paste the selected clip as plain text |
 | Ctrl+1 … Ctrl+9 | paste row 1 to 9 (a bare digit searches) |

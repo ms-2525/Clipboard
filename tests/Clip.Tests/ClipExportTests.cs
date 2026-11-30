@@ -195,5 +195,48 @@ namespace Clip.Tests
         {
             Assert.Equal("Report.md", ClipExport.SuggestedName("Report", "md", When));
         }
+
+        // A TSV-only grid (no HTML beside it) saves as a pipe table in .md, not raw tabs:
+        // the row and the editor already render it as a table.
+
+        [Fact]
+        public void Prepare_MdWithTsvAndNoHtml_ExportsPipeTable()
+        {
+            var item = new ClipboardItem
+            {
+                Kind = "text",
+                Text = "Sl.No.\tParticulars\r\n1\tAjay N. Agarwal\r\n"
+            };
+            var result = ClipExport.Prepare(item, new System.Collections.Generic.List<string>(), "md");
+            Assert.True(result.Ok);
+            Assert.Equal(".md", result.Extension);
+            string saved = System.Text.Encoding.UTF8.GetString(result.Bytes);
+            Assert.Contains("| Sl.No. | Particulars |", saved);
+            Assert.Contains("| --- | --- |", saved);
+            Assert.DoesNotContain("\t", saved);
+        }
+
+        [Fact]
+        public void Prepare_MdWithQuotedMultilineHeader_CollapsesToOneCell()
+        {
+            var item = new ClipboardItem
+            {
+                Kind = "text",
+                Text = "Rate\t\"Additions 1st Half\r\n(upto 03/10)\"\r\n0.00%\t44,20,000\r\n"
+            };
+            var result = ClipExport.Prepare(item, new System.Collections.Generic.List<string>(), "md");
+            Assert.True(result.Ok);
+            string saved = System.Text.Encoding.UTF8.GetString(result.Bytes);
+            Assert.Contains("Additions 1st Half (upto 03/10)", saved);
+        }
+
+        [Fact]
+        public void Prepare_MdWithPlainTextAndNoHtml_SavesWordsUnchanged()
+        {
+            var item = new ClipboardItem { Kind = "text", Text = "just words, no tabs" };
+            var result = ClipExport.Prepare(item, new System.Collections.Generic.List<string>(), "md");
+            Assert.True(result.Ok);
+            Assert.Equal("just words, no tabs", System.Text.Encoding.UTF8.GetString(result.Bytes));
+        }
     }
 }

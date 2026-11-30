@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import clsx from 'clsx'
 import * as Tooltip from '@radix-ui/react-tooltip'
-import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { ClipList, type ClipListHandle } from './ClipList'
 import { DeleteConfirm } from './DeleteConfirm'
 import { EditorOverlay } from './EditorOverlay'
@@ -180,6 +179,8 @@ export default function App() {
   const imagesFound = useRef<SearchView | null>(null)
   /** Per-window cursor memory: view key -> last selected id. Cleared on reopen. */
   const selByTab = useRef(new Map<string, number>())
+  /** Switch-time Images memory: `undefined` = no pending switch search, `null` = first visit (must land on the fresh 1st row), id = revisit memory. The cursor writer saves the stale instant pick while the search is in flight, so the reply must use this snapshot, not the map. */
+  const imagesPending = useRef<number | null | undefined>(undefined)
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme
@@ -339,6 +340,11 @@ export default function App() {
 
     lastQuery.current = query
     const seq = ++searchSeq.current
+    // Switch-time snapshot wins over the map: by the time this debounced query runs, the cursor
+    // writer has already saved the stale instant pick, so re-reading the map would keep an id
+    // that is no longer 1st after captures made while hidden. First visit (null) always takes fresh[0].
+    const isImagesQuery = query.trim().toLowerCase() === 'tag:image'
+    const rememberedAtRequest = isImagesQuery ? (imagesPending.current !== undefined ? imagesPending.current : selByTab.current.get('images')) : undefined
     setSearching(true)
     host
       .search({ query, tabId: tab, limit: 500 })
@@ -348,10 +354,11 @@ export default function App() {
         // Focus is selection: a hit list with no selected row cannot be pasted or edited by keyboard.
         // The Images view has per-tab memory like every tab: restore it, never the Inbox cursor.
         if (query.trim().toLowerCase() === 'tag:image') {
-          const remembered = selByTab.current.get('images')
-          const pick = remembered != null && result.items.some((row) => row.id === remembered) ? remembered : (result.items[0]?.id ?? null)
+          const pick = rememberedAtRequest != null && result.items.some((row) => row.id === rememberedAtRequest) ? rememberedAtRequest : (result.items[0]?.id ?? null)
+          imagesPending.current = undefined
           setSelectedId(pick)
         } else {
+          imagesPending.current = undefined
           setSelectedId((current) =>
             current != null && result.items.some((row) => row.id === current) ? current : (result.items[0]?.id ?? null),
           )
@@ -374,6 +381,7 @@ export default function App() {
       if (selectedId != null) selByTab.current.set(fromKey, selectedId)
       const targetKey = cacheKeyOf(next)
       const remembered = selByTab.current.get(targetKey)
+      imagesPending.current = undefined
       setImages(false)
       // A typed query survives a tab change; a programmatic one (a tag chip) does not.
       const keepQuery = searchTyped.current && (search.trim() !== '' || query !== '')
@@ -450,6 +458,8 @@ export default function App() {
     const fromKey = images ? 'images' : cacheKeyOf(tab)
     if (selectedId != null) selByTab.current.set(fromKey, selectedId)
     const remembered = selByTab.current.get('images')
+    // Snapshot for the pending debounced search: first visit (null) must land on the fresh 1st row.
+    imagesPending.current = remembered ?? null
     setImages(true)
     setTab(null)
     // Same instant switch as a tab: the last answer shows at once, then the search refreshes it.
@@ -1090,6 +1100,7 @@ export default function App() {
     setImages(false)
     setTab(null)
     selByTab.current.clear()
+    imagesPending.current = undefined
     setCountMenu(null)
     // The cleared-query reload stays parked: lastQuery is already empty, so the
     // query effect below early-returns and never fights this selection.
@@ -1571,6 +1582,7 @@ export default function App() {
                 getThumb={host.getThumb}
                 getImage={host.getImage ?? host.getThumb}
                 getItem={host.getItem}
+                getItemPreview={host.getItemPreview}
                 emptyTitle={emptyTitle}
                 emptySub={emptySub}
                 highlight={highlight}
@@ -1682,44 +1694,58 @@ export default function App() {
       )}
 
       {countMenu && visible.length > 0 && (
-        <DropdownMenu.Root open onOpenChange={(open) => { if (!open) setCountMenu(null) }}>
-          <DropdownMenu.Trigger
+        <>
+          <div
             aria-hidden
-            tabIndex={-1}
-            style={{ position: 'fixed', left: countMenu.x, top: countMenu.y, width: 0, height: 0, padding: 0, border: 0 }}
+            style={{ position: 'fixed', inset: 0, zIndex: 79 }}
+            onClick={() => setCountMenu(null)}
+            onContextMenu={(event) => {
+              event.preventDefault()
+              setCountMenu(null)
+            }}
           />
-          <DropdownMenu.Portal>
-            <DropdownMenu.Content
-              className="popover tab-menu"
-              aria-label="Shown clips"
-              side="bottom"
-              align="start"
-              loop
-              onEscapeKeyDown={(event) => {
-                event.preventDefault()
-                stopDialogEscape(event)
+          <div
+            className="popover ctx-menu"
+            role="menu"
+            aria-label="Shown clips"
+            style={{
+              position: 'fixed',
+              // Clamp to the viewport like the row menu does: the count lives at the
+              // card's right edge, so an anchored menu would clip off-screen.
+              left: Math.max(8, Math.min(countMenu.x, window.innerWidth - 244)),
+              top: Math.max(8, Math.min(countMenu.y, window.innerHeight - 60)),
+              zIndex: 80,
+            }}
+            onKeyDown={(event) => {
+              if (event.key !== 'Escape') return
+              event.preventDefault()
+              stopDialogEscape(event)
+              setCountMenu(null)
+              listRef.current?.focusSelected()
+            }}
+          >
+            <button
+              type="button"
+              className="ctx-item danger"
+              role="menuitem"
+              autoFocus
+              onClick={() => {
+                const clips = [...visible]
                 setCountMenu(null)
+                if (clips.length === 1) {
+                  void deleteClips(clips)
+                  return
+                }
+                confirmReturn.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+                setConfirm(clips)
               }}
-              onCloseAutoFocus={(event) => event.preventDefault()}
             >
-              <DropdownMenu.Item
-                className="pop-item danger"
-                onSelect={() => {
-                  const clips = [...visible]
-                  setCountMenu(null)
-                  if (clips.length === 1) {
-                    void deleteClips(clips)
-                    return
-                  }
-                  confirmReturn.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
-                  setConfirm(clips)
-                }}
-              >
+              <span className="ctx-label">
                 {searchActive ? `Delete ${visible.length.toLocaleString()} filtered…` : `Delete ${visible.length.toLocaleString()} shown…`}
-              </DropdownMenu.Item>
-            </DropdownMenu.Content>
-          </DropdownMenu.Portal>
-        </DropdownMenu.Root>
+              </span>
+            </button>
+          </div>
+        </>
       )}
 
       <MovePicker
@@ -1757,6 +1783,7 @@ export default function App() {
           clip={selected}
           timeFormat={timeFormat}
           getItem={host.getItem}
+          getItemPreview={host.getItemPreview}
           getImage={host.getImage ?? host.getThumb}
           onSave={(html, text) => host.saveEditor({ id: selected.id, html, text })}
           onSaveAs={(format) => saveClip(selected, format)}
