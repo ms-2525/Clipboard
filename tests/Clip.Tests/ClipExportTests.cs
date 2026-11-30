@@ -238,5 +238,17 @@ namespace Clip.Tests
             Assert.True(result.Ok);
             Assert.Equal("just words, no tabs", System.Text.Encoding.UTF8.GetString(result.Bytes));
         }
+
+        [Fact]
+        public void WrapHtml_AddsScriptBlockingCspBeforeFragment()
+        {
+            string html = ClipExport.WrapHtml("<script>alert(1)</script><p>x</p>");
+            const string csp = "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; img-src data: https:\">";
+            int cspAt = html.IndexOf(csp, StringComparison.Ordinal);
+            Assert.True(cspAt >= 0);
+            Assert.True(cspAt > html.IndexOf("<meta charset=\"utf-8\">", StringComparison.Ordinal));
+            Assert.True(cspAt < html.IndexOf("<script>", StringComparison.Ordinal));
+            Assert.DoesNotContain("script-src", html);
+        }
     }
 }

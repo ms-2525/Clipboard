@@ -255,8 +255,8 @@ export function createMockHost(): Host {
     }
     for (const token of query.trim().toLowerCase().split(/\s+/)) {
       if (!token) continue
-      // A leading '-' negates, mirroring Core\ClipSearch.Parse.
-      const negated = token.startsWith('-') && token.length > 1
+      // A leading '-' negates unless an amount follows ("-1", "-.5"), mirroring Core\ClipSearch.Parse.
+      const negated = token.startsWith('-') && token.length > 1 && !/^-\.?\d/.test(token)
       const raw = negated ? token.slice(1) : token
       // The bare prefix is an empty filter (shows all), not a tag named "tag".
       if (raw === 'tag:') {
@@ -342,7 +342,12 @@ export function createMockHost(): Host {
       const clip = clips.find((entry) => entry.id === id)
       const full = body?.text ?? clip?.text ?? ''
       const { rows, cols } = tableShape(full)
-      const preview = takeTopTableRows(full, maxRows)
+      let preview = takeTopTableRows(full, maxRows)
+      // mirrors LargeClipPolicy.PreviewChars: 200k-char cap, never splitting a surrogate pair
+      if (preview.length > 200_000) {
+        const cut = preview.charCodeAt(199_999) >= 0xd800 && preview.charCodeAt(199_999) <= 0xdbff ? 199_999 : 200_000
+        preview = preview.slice(0, cut)
+      }
       const { rows: previewRows } = tableShape(preview)
       return wait({
         text: preview,

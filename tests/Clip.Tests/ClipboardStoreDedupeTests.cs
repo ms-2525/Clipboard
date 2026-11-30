@@ -70,5 +70,36 @@ namespace Clip.Tests
             Assert.Single(formats);
             Assert.Equal(new byte[] { 9 }, formats[0].bytes);
         }
+
+        [Fact]
+        public void PlainOnlyRecopy_KeepsTheEarlierRichBody()
+        {
+            // Same words from Word, then from Notepad: the Notepad copy must not wipe the Word formatting (M2).
+            var stored = Text("hello", "<p>hello</p>", ("HTML Format", new byte[] { 1, 2, 3 }), ("UnicodeText", new byte[] { 4 }));
+            _store.InsertWithFormats(stored);
+
+            var again = Text("hello", null, ("UnicodeText", new byte[] { 5 }), ("Text", new byte[] { 6 }), ("Locale", new byte[] { 7 }));
+            again.CapturedAt = "2026-11-30T11:00:00.000";
+            Assert.True(_store.TryDedupeMoveToTop(again));
+            Assert.Equal(stored.Id, again.Id);
+
+            Assert.Equal("<p>hello</p>", _store.GetRich(stored.Id).Html);
+            var formats = _store.GetFormats(stored.Id);
+            Assert.Equal(2, formats.Count);
+            Assert.Contains(formats, f => f.fmt == "HTML Format");
+        }
+
+        [Fact]
+        public void RichRecopy_ReplacesAnEarlierPlainBody()
+        {
+            var stored = Text("hello", null, ("UnicodeText", new byte[] { 4 }));
+            _store.InsertWithFormats(stored);
+
+            var again = Text("hello", "<p>hello</p>", ("HTML Format", new byte[] { 1, 2, 3 }), ("UnicodeText", new byte[] { 4 }));
+            Assert.True(_store.TryDedupeMoveToTop(again));
+
+            Assert.Equal("<p>hello</p>", _store.GetRich(stored.Id).Html);
+            Assert.Contains(_store.GetFormats(stored.Id), f => f.fmt == "HTML Format");
+        }
     }
 }

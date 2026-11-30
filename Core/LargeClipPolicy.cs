@@ -22,6 +22,9 @@ namespace Clip.Core
         /// <summary>Power Query style: the UI never renders the whole body, only the head.</summary>
         public const int PreviewRows = 500;
 
+        /// <summary>Row cap alone lets a 5M-char one-liner through whole; the head is char-capped too.</summary>
+        public const int PreviewChars = TextOnlyChars;
+
         /// <summary>Grid preview shows at most this many source lines; the rest is a summary.</summary>
         public const int ToastSampleLines = 50;
 
@@ -128,9 +131,18 @@ namespace Clip.Core
         /// quote-aware instead, so the head never ends inside a cell. The full body stays in
         /// the DB for paste/export/Open — only the display is capped.
         /// Stops at the maxRows-th row instead of scanning the whole 50k-row body, so opening
-        /// the editor costs the head only.
+        /// the editor costs the head only. Also capped at PreviewChars, cut between code points.
         /// </summary>
         public static string TakeTopRows(string text, int maxRows)
+        {
+            string head = HeadRows(text, maxRows);
+            if (head.Length <= PreviewChars) return head;
+            int cut = PreviewChars;
+            if (char.IsHighSurrogate(head[cut - 1])) cut--; // never halve an emoji
+            return head.Substring(0, cut);
+        }
+
+        private static string HeadRows(string text, int maxRows)
         {
             if (string.IsNullOrEmpty(text) || maxRows <= 0) return string.Empty;
             if (text.IndexOf('"') < 0)

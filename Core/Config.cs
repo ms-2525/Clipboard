@@ -56,6 +56,8 @@ namespace Clip.Core
 
         public string Hotkey { get; set; } = "Alt+V";
         public string HotkeyPlain { get; set; } = "Ctrl+Shift+V";
+        // The page loads at most 1,000 rows (no paging yet), so a larger history limit would be invisible.
+        public const int MaxItemsCap = 1000;
         public int MaxItems { get; set; } = 200;
         // Lines of text shown per card in the popup list.
         public int PreviewLines { get; set; } = 10;
@@ -80,7 +82,7 @@ namespace Clip.Core
             "CanIncludeInClipboardHistory",
             "CanUploadToCloudClipboard"
         };
-        public int MinTextLength { get; set; } = 3;
+        public int MinTextLength { get; set; } = 1;
         public long MaxImageBytes { get; set; } = 5242880;
         // Per-item budget for the stored all-formats blobs (see ClipboardFormats.Snapshot).
         public long MaxItemBytes { get; set; } = 10485760;
@@ -162,9 +164,11 @@ namespace Clip.Core
             cfg.HotkeyPlain = LooksLikeHotkey(cfg.HotkeyPlain) ? cfg.HotkeyPlain.Trim() : "Ctrl+Shift+V";
             cfg.Theme = cfg.Theme is "light" or "dark" or "system" ? cfg.Theme : "light";
             cfg.TimeFormat = cfg.TimeFormat == "12h" ? "12h" : "24h";
-            cfg.MaxItems = Math.Clamp(cfg.MaxItems, 20, 10_000);
+            cfg.MaxItems = Math.Clamp(cfg.MaxItems, 20, MaxItemsCap);
             cfg.PreviewLines = Math.Clamp(cfg.PreviewLines, 1, 20);
             cfg.UiZoom = Math.Clamp(cfg.UiZoom, 75, 100);
+            // No Settings UI sets this, so a stored 3 is the old default that dropped "OK", "42" and one emoji.
+            if (cfg.MinTextLength == 3) cfg.MinTextLength = 1;
             cfg.MinTextLength = Math.Clamp(cfg.MinTextLength, 0, 1000);
             cfg.MaxImageBytes = Math.Clamp(cfg.MaxImageBytes, 64 * 1024, 1024L * 1024 * 1024);
             cfg.MaxItemBytes = Math.Clamp(cfg.MaxItemBytes, 64 * 1024, 4L * 1024 * 1024 * 1024);

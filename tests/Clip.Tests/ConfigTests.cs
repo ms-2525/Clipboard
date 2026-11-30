@@ -55,7 +55,7 @@ namespace Clip.Tests
             Assert.Equal("light", cfg.Theme);
             Assert.Equal(100, cfg.UiZoom);
             Assert.Equal("24h", cfg.TimeFormat);
-            Assert.Equal(3, cfg.MinTextLength);
+            Assert.Equal(1, cfg.MinTextLength);
             Assert.True(cfg.Notification.Enabled);
         }
 
@@ -93,9 +93,11 @@ namespace Clip.Tests
         [InlineData(0, 20)]      // 0 emptied the whole history — the documented regression
         [InlineData(-5, 20)]
         [InlineData(19, 20)]
-        [InlineData(20000, 10000)]
+        [InlineData(20000, 1000)]
+        [InlineData(5000, 1000)] // an old config saved at the former 5,000 maximum
+        [InlineData(1000, 1000)]
         [InlineData(500, 500)]
-        public void MaxItems_IsClampedTo20Through10000(int written, int expected)
+        public void MaxItems_IsClampedTo20Through1000(int written, int expected)
         {
             Directory.CreateDirectory(DataDir);
             File.WriteAllText(ConfigFile, "{\"maxItems\":" + written + "}");
@@ -111,6 +113,17 @@ namespace Clip.Tests
             Directory.CreateDirectory(DataDir);
             File.WriteAllText(ConfigFile, "{\"uiZoom\":" + written + "}");
             Assert.Equal(expected, Config.Load().UiZoom);
+        }
+
+        [Theory]
+        [InlineData(3, 1)]   // the old default (M12): it dropped "OK", "42" and a single emoji
+        [InlineData(2, 2)]
+        [InlineData(7, 7)]
+        public void MinTextLength_OldDefaultNormalisesToOne(int written, int expected)
+        {
+            Directory.CreateDirectory(DataDir);
+            File.WriteAllText(ConfigFile, "{\"minTextLength\":" + written + "}");
+            Assert.Equal(expected, Config.Load().MinTextLength);
         }
 
         [Theory]

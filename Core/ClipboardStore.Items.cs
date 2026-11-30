@@ -109,9 +109,12 @@ VALUES ($id, $kind, $text, $html, $rtf, $image, $thumb, $uris, $app, $title, $at
         /// <param name="keepStoredBody">
         /// True when this copy could not read the clipboard's formats. The row still moves to the top,
         /// and its stored HTML, RTF and format blobs stay. Replacing them would wipe a good earlier copy.
+        /// A plain-only text copy (no HTML, no RTF, only Text/UnicodeText/OemText/Locale formats) is treated
+        /// the same way, so re-copying the same words from Notepad keeps the earlier Word formatting.
         /// </param>
         public bool TryDedupeMoveToTop(ClipboardItem it, bool keepStoredBody = false)
         {
+            keepStoredBody |= IsPlainOnlyText(it);
             var hash = ImageHash(it);
             long id;
             using (var find = _conn.CreateCommand())
@@ -166,6 +169,10 @@ DELETE FROM item_formats WHERE item_id = $id";
             it.Id = id;
             return true;
         }
+
+        static bool IsPlainOnlyText(ClipboardItem it) =>
+            it.Kind == "text" && string.IsNullOrEmpty(it.Html) && string.IsNullOrEmpty(it.Rtf)
+            && (it.Formats == null || it.Formats.TrueForAll(f => f.fmt is "Text" or "UnicodeText" or "OemText" or "Locale"));
 
         /// <summary>
         /// F2 editor: rewrites an item's body in ONE transaction (A2-22). The stored time is bumped for the

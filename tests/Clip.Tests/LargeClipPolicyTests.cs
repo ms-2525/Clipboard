@@ -18,6 +18,27 @@ namespace Clip.Tests
         }
 
         [Fact]
+        public void TakeTopRows_SingleHugeLine_IsCharCapped()
+        {
+            // One row of 5M chars: the row cap never fires, so the char cap must.
+            var text = new string('x', 5_000_000);
+            var head = LargeClipPolicy.TakeTopRows(text, 500);
+            Assert.True(head.Length <= LargeClipPolicy.PreviewChars);
+            Assert.True(head.Length > 0);
+            Assert.True(text.Length > head.Length); // host reports truncated = totalChars > preview.Length
+        }
+
+        [Fact]
+        public void TakeTopRows_CharCap_NeverSplitsSurrogatePair()
+        {
+            // Emoji straddles the cap: high surrogate at cap-1, low at cap.
+            var text = new string('x', LargeClipPolicy.PreviewChars - 1) + "\U0001F600" + new string('y', 100);
+            var head = LargeClipPolicy.TakeTopRows(text, 500);
+            Assert.Equal(LargeClipPolicy.PreviewChars - 1, head.Length);
+            Assert.False(char.IsHighSurrogate(head[head.Length - 1]));
+        }
+
+        [Fact]
         public void Shape_CountsRowsAndCols()
         {
             var (rows, cols) = LargeClipPolicy.Shape("a\tb\tc\n1\t2\t3\n");

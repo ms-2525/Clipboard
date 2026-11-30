@@ -100,7 +100,7 @@ namespace Clip.Host
             string hotkeyPlain = String(patch, "hotkeyPlain");
             bool? startOnLogin = BoolOrNull(patch, "startOnLogin");
             bool? showImagesInAll = BoolOrNull(patch, "showImagesInAll");
-            if (maxItems.HasValue) maxItems = Math.Clamp(maxItems.Value, 20, 10_000);
+            if (maxItems.HasValue) maxItems = Math.Clamp(maxItems.Value, 20, Config.MaxItemsCap);
             if (previewLines.HasValue) previewLines = Math.Clamp(previewLines.Value, 1, 20);
             if (zoom.HasValue) zoom = Math.Clamp(zoom.Value, ZoomMin, ZoomMax);
             if (hotkey != null && !IsHotkey(hotkey))

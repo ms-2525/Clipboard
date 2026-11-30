@@ -262,21 +262,16 @@ namespace Clip.Interop
         /// </summary>
         static uint FormatId(string name)
         {
-            switch (name)
-            {
-                case "Text": return 1;                          // CF_TEXT
-                case "DeviceIndependentBitmap": return 8;        // CF_DIB
-                case "UnicodeText": return 13;                   // CF_UNICODETEXT
-                case "FileDrop": return 15;                      // CF_HDROP
-                case "Locale": return 16;                        // CF_LOCALE
-                default: return NativeMethods.RegisterClipboardFormat(name);
-            }
+            // Reverse lookup of the capture table, so every standard name read is written back to its own id.
+            foreach (var pair in StandardNames)
+                if (pair.Value == name) return pair.Key;
+            return NativeMethods.RegisterClipboardFormat(name);
         }
 
-        /// <summary>Is a registered format currently on the clipboard? Used to confirm a raw write landed.</summary>
+        /// <summary>Is a format currently on the clipboard? Used to confirm a raw write landed.</summary>
         static bool IsFormatOnClipboard(string fmt)
         {
-            uint id = NativeMethods.RegisterClipboardFormat(fmt);
+            uint id = FormatId(fmt);
             if (id == 0) return false;
             if (!OpenWithRetry()) return false;
             try { return GetClipboardData(id) != IntPtr.Zero; }

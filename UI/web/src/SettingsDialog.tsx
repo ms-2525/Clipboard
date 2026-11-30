@@ -483,7 +483,7 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
                             <div className="label">History limit</div>
                             <div className="t-sec">Oldest unpinned clips are removed first.</div>
                           </div>
-                          <Slider.Root className="slider" min={100} max={5000} step={100} value={[cap]} onValueChange={([value]) => setCap(value)} aria-label="History limit">
+                          <Slider.Root className="slider" min={100} max={1000} step={100} value={[cap]} onValueChange={([value]) => setCap(value)} aria-label="History limit">
                             <Slider.Track className="slider-track">
                               <Slider.Range className="slider-range" />
                             </Slider.Track>

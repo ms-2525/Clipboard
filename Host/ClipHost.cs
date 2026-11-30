@@ -191,9 +191,13 @@ namespace Clip.Host
                 case "copy":
                 {
                     long id = Long(p, "id");
+                    bool plain = Bool(p, "plain");
+                    // The page's paste fallback lands here too: name the real reason, not a clipboard error.
+                    if (plain && _store.GetImage(id) != null && string.IsNullOrEmpty(_store.GetText(id)))
+                        return new { copied = false, error = NoPlainTextError };
                     // No reorder, no toast, no "copied": the page shows the failure instead of the user's
                     // next Ctrl+V pasting whatever the clipboard held before.
-                    if (!CopyToClipboard(_store, id, Bool(p, "plain")))
+                    if (!CopyToClipboard(_store, id, plain))
                         return new { copied = false, error = PasteInjector.ClipboardWriteError };
                     TouchAndNotify(id);
                     return new { copied = true };

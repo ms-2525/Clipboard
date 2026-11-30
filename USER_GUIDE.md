@@ -236,7 +236,7 @@ sections down the left: **General**, **Shortcuts**, **Capture**, **Appearance**,
   - The rest of the map on the page (Enter, Ctrl+1…Ctrl+9, Esc and the rest) is fixed and shown
     for reference.
 - **Capture**
-  - *History limit* — how many clips **Inbox** keeps (100 to 5,000, default 200). When it is full,
+  - *History limit* — how many clips **Inbox** keeps (100 to 1,000, default 200). When it is full,
     the oldest unfiled clips go first; a clip you just re-copied counts as newest. Your own tabs
     and Pinned are not counted.
   - *Row preview lines* — how many wrapped lines each clip shows (1–20, default 10); images

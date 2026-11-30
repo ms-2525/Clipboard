@@ -182,8 +182,8 @@ namespace Clip.Host
             var terms = new List<TextTerm>(q.Terms.Length);
             foreach (string term in q.Terms)
             {
-                // ClipSearch keeps the sign in Terms: one leading '-' means "must not occur".
-                bool negated = term.Length > 1 && term[0] == '-';
+                // ClipSearch owns the sign rule ("-1" is an amount, "-foo" an exclusion).
+                bool negated = ClipSearch.IsExcluded(term);
                 string text = negated ? term.Substring(1) : term;
                 terms.Add(new TextTerm
                 {

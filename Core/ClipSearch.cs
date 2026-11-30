@@ -36,7 +36,8 @@ namespace Clip.Core
                 if (i >= query.Length) break;
 
                 bool negate = false;
-                if (query[i] == '-' && i + 1 < query.Length && !char.IsWhiteSpace(query[i + 1]))
+                // "-1" / "-500" / "-.5" are negative amounts to find, not exclusions (AUDIT M5).
+                if (query[i] == '-' && i + 1 < query.Length && !char.IsWhiteSpace(query[i + 1]) && !IsNumberAt(query, i + 1))
                 {
                     negate = true;
                     i++;
@@ -90,7 +91,7 @@ namespace Clip.Core
             for (int i = 0; i < query.Terms.Length; i++)
             {
                 string term = query.Terms[i];
-                bool negated = term.Length > 1 && term[0] == '-';
+                bool negated = IsExcluded(term);
                 bool found = Contains(item, term.AsSpan(negated ? 1 : 0));
                 if (negated ? found : !found) return false;
             }
@@ -102,7 +103,19 @@ namespace Clip.Core
             return true;
         }
 
+        /// <summary>
+        /// How a <see cref="ClipSearchQuery.Terms"/> entry carries its sign: a leading '-' means "must not
+        /// occur", unless a number follows it ("-1" is the literal text the parser kept).
+        /// shortcut: a negated quoted phrase starting with a digit (-"1 x") reads back as literal text; give
+        /// Terms a separate sign if that ever matters.
+        /// </summary>
+        public static bool IsExcluded(string term) => term.Length > 1 && term[0] == '-' && !IsNumberAt(term, 1);
+
         // ---- grammar ----------------------------------------------------------------------------
+
+        /// <summary>A digit, or '.' then a digit, at <paramref name="i"/>: the start of an amount.</summary>
+        static bool IsNumberAt(string s, int i) =>
+            i < s.Length && (char.IsDigit(s[i]) || (s[i] == '.' && i + 1 < s.Length && char.IsDigit(s[i + 1])));
 
         /// <summary>
         /// A tag token is exactly the explicit prefix plus a known name ("tag:image").

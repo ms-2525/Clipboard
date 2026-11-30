@@ -224,7 +224,9 @@ namespace Clip.Core
 
         /// <summary>Temp-file HTML shell: the fragment plus the minimum CSS for a readable grid.</summary>
         internal static string WrapHtml(string fragment) =>
-            "<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<title>" + ProductStem + "</title>\n"
+            "<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n"
+            // Copied HTML is untrusted: no script-src means a <script> in the fragment never runs in the browser.
+            + "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; img-src data: https:\">\n<title>" + ProductStem + "</title>\n"
             + "<style>body{font-family:sans-serif}table{border-collapse:collapse}td,th{border:1px solid #999;padding:4px 8px;vertical-align:top}</style>\n"
             + "</head>\n<body>\n" + fragment + "\n</body>\n</html>";
 

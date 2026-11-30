@@ -123,6 +123,9 @@ namespace Clip.Host
                 plain = Bool(p, "plain");
                 item = ReadFullItem(_dbPath, clipId);
                 if (item == null) throw new ArgumentException("no clip with id " + clipId);
+                // Refused while the shell is still visible: a plain paste of an empty body would paste nothing.
+                if (plain && string.IsNullOrEmpty(item.Text))
+                    throw new InvalidOperationException(NoPlainTextError);
             }
             catch (Exception ex)
             {
@@ -255,6 +258,9 @@ namespace Clip.Host
         }
 
         // ---- elevation guard --------------------------------------------------
+
+        // Plain paste and plain copy of a clip with no text body (an image before OCR).
+        const string NoPlainTextError = "This clip has no plain text. Paste it normally instead.";
 
         const string ElevatedPasteError =
             "That app is running as administrator \u2014 Windows blocks paste into it. Copy the clip instead.";

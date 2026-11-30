@@ -98,17 +98,20 @@ namespace Clip.Core
             try { text = System.Windows.Clipboard.GetText(); }
             catch { RetryLocked(); return; } // transient lock: re-arm debounce for one bounded retry
 
-            if (!string.IsNullOrEmpty(text))
+            // Length checks run BEFORE Trim: Trim copies a 5 MB range just to test emptiness.
+            if (!string.IsNullOrEmpty(text) && LargeClipPolicy.IsTooLarge(text, _cfg.MaxTextBytes))
             {
-                // Length checks run BEFORE Trim: Trim copies a 5 MB range just to test emptiness.
-                if (LargeClipPolicy.IsTooLarge(text, _cfg.MaxTextBytes))
-                {
-                    _retries = 0;
-                    Skipped?.Invoke($"This copy was not saved: too large (over the {Megabytes(_cfg.MaxTextBytes)} MB text limit). Paste directly from the clipboard.");
-                    return;
-                }
-                if (text.Length < 1000 ? text.Trim().Length < _cfg.MinTextLength : false) { _retries = 0; return; } // intentional: below MinTextLength, no history row
+                _retries = 0;
+                Skipped?.Invoke($"This copy was not saved: too large (over the {Megabytes(_cfg.MaxTextBytes)} MB text limit). Paste directly from the clipboard.");
+                return;
+            }
+            // Whitespace-only (e.g. a blank Excel cell, which also carries a cell picture): no history row at all.
+            if (!string.IsNullOrEmpty(text) && text.Length < 1000 && text.Trim().Length == 0) { _retries = 0; return; }
+            // Text below MinTextLength counts as no text, so a file list or image copied with it is still captured.
+            bool hasText = !string.IsNullOrEmpty(text) && !(text.Length < 1000 && text.Trim().Length < _cfg.MinTextLength);
 
+            if (hasText)
+            {
                 var (app, title) = ForegroundApp.Get();
                 var item = new ClipboardItem
                 {
