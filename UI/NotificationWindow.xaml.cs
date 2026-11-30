@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.IO;
 using System.Reflection;
 using System.Windows;
@@ -83,7 +84,9 @@ namespace Clip.UI
 
             AppName.Text = item.AppName;
             AppName.Visibility = n.ShowApp ? Visibility.Visible : Visibility.Collapsed;
-            Time.Text = DateTime.TryParse(item.CapturedAt, out var t)
+            // Stored stamps are invariant Gregorian local time; parse the same way or a Hijri/Persian
+            // user calendar would reinterpret the date.
+            Time.Text = DateTime.TryParse(item.CapturedAt, CultureInfo.InvariantCulture, DateTimeStyles.None, out var t)
                 ? t.ToString(string.IsNullOrEmpty(ClipboardItem.ClockFormat) ? "HH:mm" : ClipboardItem.ClockFormat)
                 : "";
             Time.Visibility = n.ShowTime ? Visibility.Visible : Visibility.Collapsed;

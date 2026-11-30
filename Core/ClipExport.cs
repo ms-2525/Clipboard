@@ -139,8 +139,19 @@ namespace Clip.Core
                     return Ok(kind, ".csv", CsvBytes(item.Text));
 
                 default:
-                    if (requested == "csv" || requested == "png")
+                    if (requested == "png")
                         return Fail(kind, "This clip is text; save it as .txt or .md.");
+                    if (requested == "csv")
+                    {
+                        // A tabular text clip (a Google Sheets copy, or an Excel range over the
+                        // text-only size) has no Biff format to prove it, but its TSV body is the
+                        // same grid the list renders. "auto" stays .txt on purpose; only an
+                        // explicit csv request takes this path. IsTabular is one linear pass
+                        // that allocates per cell, so Prepare parses at most twice (check + encode).
+                        if (!TextGrid.IsTabular(item?.Text))
+                            return Fail(kind, "This clip is text; save it as .txt or .md.");
+                        return Ok(kind, ".csv", CsvBytes(item.Text));
+                    }
                     string ext = requested == "md" ? ".md" : ".txt";
                     if (requested == "md")
                     {
@@ -389,7 +400,7 @@ namespace Clip.Core
         /// <summary>Clipboard TSV -> RFC 4180 CSV with a UTF-8 BOM. Never writes a "sep=" line (it defeats the BOM in Excel).</summary>
         static byte[] CsvBytes(string tsv)
         {
-            string csv = TsvToCsv(tsv);
+            string csv = TsvToCsv(tsv, CsvDelimiter());
             byte[] body = Utf8.GetBytes(csv);
             var bytes = new byte[Bom.Length + body.Length];
             Buffer.BlockCopy(Bom, 0, bytes, 0, Bom.Length);
@@ -397,7 +408,21 @@ namespace Clip.Core
             return bytes;
         }
 
-        static string TsvToCsv(string tsv)
+        /// <summary>
+        /// The field separator the user's Excel expects: Windows' regional list separator, so
+        /// de-DE/fr-FR Excel reads ';' instead of putting the whole row in column A. Trimmed;
+        /// anything that is not one usable character (empty, multi-character, quote, line break,
+        /// whitespace) falls back to ','. Read per call so a changed locale is honoured.
+        /// </summary>
+        static char CsvDelimiter()
+        {
+            string separator = CultureInfo.CurrentCulture.TextInfo.ListSeparator?.Trim();
+            if (string.IsNullOrEmpty(separator) || separator.Length != 1) return ',';
+            char c = separator[0];
+            return c == '"' || c == '\r' || c == '\n' || char.IsWhiteSpace(c) ? ',' : c;
+        }
+
+        static string TsvToCsv(string tsv, char delimiter)
         {
             if (string.IsNullOrEmpty(tsv)) return string.Empty;
             var rows = ParseRows(tsv);
@@ -406,8 +431,8 @@ namespace Clip.Core
             {
                 for (int i = 0; i < row.Count; i++)
                 {
-                    if (i > 0) sb.Append(',');
-                    AppendField(sb, row[i]);
+                    if (i > 0) sb.Append(delimiter);
+                    AppendField(sb, row[i], delimiter);
                 }
                 sb.Append("\r\n"); // every record, including the last; trailing empty cells stay
             }
@@ -415,11 +440,12 @@ namespace Clip.Core
         }
 
         /// <summary>
-        /// RFC 4180 quoting: comma, quote, CR, LF and TAB are quoted (a tab would otherwise be mistaken for the
-        /// TSV separator), and the quotes are doubled. Edge spaces are quoted too so a reader that trims
-        /// unquoted fields cannot silently drop the padding.
+        /// RFC 4180 quoting: the delimiter, quote, CR, LF and TAB are quoted (a tab would otherwise be
+        /// mistaken for the TSV separator), and the quotes are doubled. Edge spaces are quoted too so a
+        /// reader that trims unquoted fields cannot silently drop the padding. A decimal comma is
+        /// therefore unquoted in a ';' locale, which is what lets Excel read it as a number.
         /// </summary>
-        static void AppendField(StringBuilder sb, string field)
+        static void AppendField(StringBuilder sb, string field, char delimiter)
         {
             bool quote = field.Length > 0 && (field[0] == ' ' || field[field.Length - 1] == ' ');
             if (!quote)
@@ -427,7 +453,7 @@ namespace Clip.Core
                 for (int i = 0; i < field.Length; i++)
                 {
                     char c = field[i];
-                    if (c == ',' || c == '"' || c == '\r' || c == '\n' || c == '\t') { quote = true; break; }
+                    if (c == delimiter || c == '"' || c == '\r' || c == '\n' || c == '\t') { quote = true; break; }
                 }
             }
             if (!quote) { sb.Append(field); return; }

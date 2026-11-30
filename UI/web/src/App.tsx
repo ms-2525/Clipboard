@@ -14,6 +14,7 @@ import { createHost, messageOf, toSettings, type ClipItem, type HostConfig, type
 import { useClipboardKeys } from './useClipboardKeys'
 import { stopDialogEscape } from './useDialogBehaviour'
 import { forgetBody } from './rich'
+import { isTableText } from './tsvTable'
 import type { TimeFormat } from './format'
 import {
   IconCheck,
@@ -56,10 +57,19 @@ function exportOptions(clip: ClipItem | null): { format: string; label: string }
   if (!clip || clip.kind === 'files') return []
   if (clip.hasImage) return [{ format: 'png', label: 'PNG (.png)' }]
   if (clip.tags.includes('spreadsheet')) return [{ format: 'csv', label: 'CSV (.csv)' }]
-  return [
+  const options = [
     { format: 'txt', label: 'Text (.txt)' },
     { format: 'md', label: 'Markdown (.md)' },
   ]
+  // A Google Sheets copy (or an Excel range too large for its formats) is kind "text"; its
+  // tabular body can still save as CSV, so offer it explicitly. The preview is enough to tell.
+  if (isTableText(clip.text)) options.push({ format: 'csv', label: 'CSV (.csv)' })
+  return options
+}
+
+/** The one Export action's format: a tabular clip's grid saves as CSV, else the host's auto. */
+function exportFormat(clip: ClipItem): string {
+  return exportOptions(clip).some((option) => option.format === 'csv') ? 'csv' : 'auto'
 }
 
 /** The last search answer, kept while the next one is pending so the rows never flash blank. */
@@ -1666,7 +1676,7 @@ export default function App() {
           onSaveAs={() => {
             const clip = rowMenu.clip
             setRowMenu(null)
-            void saveClip(clip, 'auto')
+            void saveClip(clip, exportFormat(clip))
           }}
           onDelete={() => {
             const clip = rowMenu.clip

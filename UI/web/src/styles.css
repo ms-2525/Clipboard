@@ -875,6 +875,13 @@ mark.hit {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+/* Line / grid totals after the character count: the same orange the banner used. */
+.prov-count-strong,
+.editor-count-strong {
+  color: var(--accent-text);
+  font-weight: 600;
+  white-space: nowrap;
+}
 .chip.tag {
   /* A filter toggle like any other button: hairline edge, control edge on hover. */
   border: 1px solid var(--hairline);
@@ -1797,10 +1804,6 @@ mark.hit {
   background: transparent;
   color: var(--fg55);
 }
-.tool.text {
-  padding: 0 8px;
-  font-weight: 500;
-}
 .tool-sep {
   width: 1px;
   height: 18px;
@@ -1898,11 +1901,6 @@ mark.hit {
   font-weight: 400;
   user-select: none;
   pointer-events: none;
-}
-.tool .brk-glyph {
-  font-weight: 800;
-  font-size: 13px;
-  letter-spacing: 1px;
 }
 .editor-page .tiptap h2 {
   font-size: 19px;

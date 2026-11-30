@@ -318,10 +318,13 @@ namespace Clip.Host
             item.Html = HtmlFragment.Wrap(html);
             item.Rtf = null; // the old RTF no longer describes the edited body
             // An edited grid keeps its cells: CSV export, the tag and the list all follow the kind,
-            // not the Biff blobs (dropped below as stale). A grid needs both halves — TSV text and
-            // a real table — so typed tabs or a lone table alone never mint a spreadsheet.
-            bool isGrid = text.IndexOf('\t') >= 0
-                && html.IndexOf("<table", StringComparison.OrdinalIgnoreCase) >= 0;
+            // not the Biff blobs (dropped below as stale). A grid needs a real table plus a body
+            // that is a grid; the body proves it with a tab, or the untouched row was already a
+            // sheet (a captured one-column range is kind "text" with Biff formats and no tab).
+            bool wasSheet = string.Equals(item.Kind, "sheet", StringComparison.OrdinalIgnoreCase)
+                || Array.IndexOf(ClipTags.Classify(item, null), "spreadsheet") >= 0;
+            bool isGrid = html.IndexOf("<table", StringComparison.OrdinalIgnoreCase) >= 0
+                && (text.IndexOf('\t') >= 0 || wasSheet);
             if (isGrid)
                 item.Kind = "sheet";
             else if (string.Equals(item.Kind, "files", StringComparison.OrdinalIgnoreCase))

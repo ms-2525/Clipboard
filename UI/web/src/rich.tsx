@@ -37,7 +37,7 @@ const SURFACES: [number, number, number][] = [
 ]
 
 const PLACEHOLDER =
-  '<span class="rich-img-ph" role="img" aria-label="image"><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2"/><path d="M2.5 11.2 6 7.7l2.4 2.3 2.7-3.4 2.4 4.1"/><circle cx="10.6" cy="5.6" r="1"/></svg>image</span>'
+  '<span class="rich-img-ph" role="img" aria-label="image"><svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>image</span>'
 
 let probe: CanvasRenderingContext2D | null = null
 
@@ -271,10 +271,48 @@ type GetItem = (id: number) => Promise<ClipBody | null>
 /** Mounted rows of a clip that was just edited, so the row refetches instead of keeping the old body. */
 const forgotten = new Set<(id: number) => void>()
 
+// ---- lazy preview cache (exact totals for truncated rows) ---------------------------------
+// One bridge head per clip, shared by the list footer and large-row bodies: without this the
+// footer and the body would each fetch the same head. Same FIFO cap as the body cache.
+const previewCache = new Map<number, ItemPreview | null>()
+const previewInflight = new Map<number, Promise<ItemPreview | null>>()
+const PREVIEW_MAX = 200
+type GetPreview = (id: number, maxRows?: number) => Promise<ItemPreview | null>
+
+/** Exact totals for a truncated row without the full multi-MB body. Cached per page session. */
+export function loadPreview(id: number, getPreview: GetPreview, maxRows = 50): Promise<ItemPreview | null> {
+  if (previewCache.has(id)) return Promise.resolve(previewCache.get(id) ?? null)
+  const running = previewInflight.get(id)
+  if (running) return running
+  const request = getPreview(id, maxRows)
+    .then((head) => {
+      if (previewCache.size >= PREVIEW_MAX) {
+        const oldest = previewCache.keys().next().value
+        if (oldest != null) previewCache.delete(oldest)
+      }
+      previewCache.set(id, head ?? null)
+      return head ?? null
+    })
+    .catch(() => {
+      previewCache.delete(id)
+      return null
+    })
+    .finally(() => previewInflight.delete(id))
+  previewInflight.set(id, request)
+  return request
+}
+
+/** A saved edit changes the totals; drop the cached head so the footer refetches. */
+export function forgetPreview(id: number): void {
+  previewCache.delete(id)
+  previewInflight.delete(id)
+}
+
 /** A saved edit replaces the stored body; drop the cached copy and tell the row to fetch it again. */
 export function forgetBody(id: number): void {
   bodyCache.delete(id)
   inflight.delete(id)
+  forgetPreview(id)
   for (const listener of forgotten) listener(id)
 }
 
@@ -363,41 +401,26 @@ export function RowBody({ clip, getItem, getItemPreview, highlight, maxLines }: 
   const [body, setBody] = useState<ClipBody | null | undefined>(() => (rich ? bodyCache.get(clip.id) : undefined))
   const [recall, setRecall] = useState(0)
 
-  // The 1200-char list preview cannot name the rows, and the "+N lines" footer chip counts
-  // preview lines, not stored rows (your 43-row grid showing "5+ lines"). Fetch the exact head
-  // stats once per truncated row so the main window names truthful totals for anything pasted:
-  // tables, notes, code — if rows hide below the clamp, the banner names the true count.
-  // Rich bodies still load for small clips (cheap); only large skips them.
+  // The 1200-char list preview cannot name the rows for a large row: fetch the exact head
+  // (top 50 data rows) once so a multi-MB body never loads while scrolling. Small clips load
+  // the full body below; their totals live in the footer (ClipList), never in a banner.
   const totalEstimate = (clip.text?.length ?? 0) + (clip.truncated ? clip.remainingChars : 0)
   const isLargeRow = clip.truncated && !clip.hasImage && clip.kind !== 'files' && totalEstimate > 50_000 && !!getItemPreview
-  const needHead = !isLargeRow && !!getItemPreview && clip.truncated && !clip.hasImage && clip.kind !== 'files'
-  const [stats, setStats] = useState<ItemPreview | null>(null)
+  const [head, setHead] = useState<ItemPreview | null>(null)
   useEffect(() => {
-    if (!isLargeRow && !needHead) return
+    if (!isLargeRow) return
     let alive = true
-    getItemPreview!(clip.id, 50)
-      .then((head) => {
-        if (alive && head) setStats(head)
+    loadPreview(clip.id, getItemPreview!, 50)
+      .then((preview) => {
+        if (alive && preview) setHead(preview)
       })
       .catch(() => {})
     return () => {
       alive = false
     }
-  }, [clip.id, isLargeRow, needHead, getItemPreview])
-  // The row shows the top 50 data rows; the CSS clamp keeps the visible ~10, the banner names the rest.
-  const headText = isLargeRow ? (stats?.text ?? clip.text ?? '') : null
-  // "Rows × columns" only for a real grid: Shape counts first-line tabs, so tab-indented prose
-  // would fake a table — the grid detector (two rows, a cell that is actually full) says no.
-  // The banner names rows only; the footer now carries the exact character count on every row.
-  const looksTable = (stats?.totalCols ?? 1) > 1 && isTableText(stats?.text ?? '')
-  const statsLine =
-    stats && stats.totalRows > lines
-      ? looksTable
-        ? `${stats.totalRows.toLocaleString()} rows × ${stats.totalCols} columns · top ${lines} shown`
-        : `${stats.totalRows.toLocaleString()} lines · top ${lines} shown`
-      : isLargeRow
-        ? `Large table · loading row count…`
-        : null
+  }, [clip.id, isLargeRow, getItemPreview])
+  // The row shows the top 50 data rows; the CSS clamp keeps the visible ~10.
+  const headText = isLargeRow ? (head?.text ?? clip.text ?? '') : null
 
   useEffect(() => {
     const listener = (id: number) => {
@@ -473,37 +496,13 @@ export function RowBody({ clip, getItem, getItemPreview, highlight, maxLines }: 
   }
 
   if (rich && safe) {
-    // Same stacked wrapper as the grid path: the banner sits above the table, never beside it.
-    if (statsLine) {
-      return (
-        <div className="large-row">
-          <div className="large-stats">{statsLine}</div>
-          <div className="row-text clip-rich" style={{ maxHeight: lines * 20 }} data-full={title} onMouseEnter={overflowTitle} onMouseLeave={clearTitle} dangerouslySetInnerHTML={{ __html: safe }} />
-        </div>
-      )
-    }
     return <div className="row-text clip-rich" style={{ maxHeight: lines * 20 }} data-full={title} onMouseEnter={overflowTitle} onMouseLeave={clearTitle} dangerouslySetInnerHTML={{ __html: safe }} />
   }
   // A tab-separated grid with no HTML table beside it: the row renders it as a real table so the
   // cells stay in their columns, exactly as the editor does for the same payload.
-  // The wrapper is load-bearing: .row-body is a flex ROW, so a bare fragment would lay the banner
-  // beside the body (the screenshot bug). One column flex child keeps them stacked.
   if (gridHtml) {
     return (
-      <div className="large-row">
-        {statsLine && <div className="large-stats">{statsLine}</div>}
-        <div className="row-text clip-rich" style={{ maxHeight: lines * 20 }} data-full={title} onMouseEnter={overflowTitle} onMouseLeave={clearTitle} dangerouslySetInnerHTML={{ __html: gridHtml }} />
-      </div>
-    )
-  }
-  // Large single-column pastes (one voucher number per line) are plain text, not a grid: same
-  // stacked wrapper so the banner never squeezes beside the values.
-  if (statsLine) {
-    return (
-      <div className="large-row">
-        <div className="large-stats">{statsLine}</div>
-        <div className="row-text" style={{ WebkitLineClamp: lines }} data-full={title} onMouseEnter={overflowTitle} onMouseLeave={clearTitle}>{highlightParts(plain, highlight)}</div>
-      </div>
+      <div className="row-text clip-rich" style={{ maxHeight: lines * 20 }} data-full={title} onMouseEnter={overflowTitle} onMouseLeave={clearTitle} dangerouslySetInnerHTML={{ __html: gridHtml }} />
     )
   }
   return (

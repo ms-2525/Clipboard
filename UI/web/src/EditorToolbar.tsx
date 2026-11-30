@@ -5,8 +5,14 @@ import {
   IconAddRow,
   IconBold,
   IconBulletList,
+  IconCase,
   IconChevron,
+  IconClearFormat,
   IconCodeBlock,
+  IconFont,
+  IconHeading1,
+  IconHeading2,
+  IconHeading3,
   IconHighlight,
   IconInlineCode,
   IconItalic,
@@ -14,9 +20,11 @@ import {
   IconMinus,
   IconOrderedList,
   IconPalette,
+  IconPilcrow,
   IconPlus,
   IconQuote,
   IconRedo,
+  IconSingleLine,
   IconStrike,
   IconTable,
   IconTaskList,
@@ -203,18 +211,21 @@ export function EditorToolbar({ editor, pop, setPop, size, onSize, onSingleLine,
 
       <span className="tool-sep" />
 
-      {[1, 2, 3].map((level) => (
-        <button
-          key={level}
-          className="tool text"
-          data-on={editor.isActive('heading', { level })}
-          onClick={() => editor.chain().focus().toggleHeading({ level: level as 1 | 2 | 3 }).run()}
-          title={`Heading ${level}`}
-          aria-label={`Heading ${level}`}
-        >
-          H{level}
-        </button>
-      ))}
+      {[1, 2, 3].map((level) => {
+        const HeadingIcon = level === 1 ? IconHeading1 : level === 2 ? IconHeading2 : IconHeading3
+        return (
+          <button
+            key={level}
+            className="tool"
+            data-on={editor.isActive('heading', { level })}
+            onClick={() => editor.chain().focus().toggleHeading({ level: level as 1 | 2 | 3 }).run()}
+            title={`Heading ${level}`}
+            aria-label={`Heading ${level}`}
+          >
+            <HeadingIcon />
+          </button>
+        )
+      })}
       <button className="tool" data-on={editor.isActive('bulletList')} onClick={() => editor.chain().focus().toggleBulletList().run()} title="Bullet list" aria-label="Bullet list">
         <IconBulletList />
       </button>
@@ -324,8 +335,8 @@ export function EditorToolbar({ editor, pop, setPop, size, onSize, onSingleLine,
       </button>
 
       <div className="tool-wrap">
-        <button className="tool text" onClick={() => setPop((current) => (current === 'font' ? null : 'font'))} title="Font family" aria-label="Font family">
-          Aa
+        <button className="tool" onClick={() => setPop((current) => (current === 'font' ? null : 'font'))} title="Font family" aria-label="Font family">
+          <IconFont />
           <IconChevron />
         </button>
         {pop === 'font' && (
@@ -373,7 +384,7 @@ export function EditorToolbar({ editor, pop, setPop, size, onSize, onSingleLine,
         <IconRedo />
       </button>
       <button
-        className="tool text"
+        className="tool"
         onClick={() => {
           // Excel-style: marks only (colour, size, bold...), never the paragraphs or line breaks.
           // No selection means the whole clip, so one click cleans a pasted mess.
@@ -384,32 +395,30 @@ export function EditorToolbar({ editor, pop, setPop, size, onSize, onSingleLine,
         title="Clear formatting"
         aria-label="Clear formatting"
       >
-        Clear
+        <IconClearFormat />
       </button>
-      <button className="tool text" onClick={onSingleLine} title="Collapse to one paragraph">
-        Single line
+      <button className="tool" onClick={onSingleLine} title="Collapse to one paragraph" aria-label="Single line">
+        <IconSingleLine />
       </button>
       <button
-        className="tool text"
+        className="tool"
         data-on={showBreaks}
         onClick={onToggleBreaks}
         title="Show line and paragraph breaks (¶ for Enter, ↵ for Shift+Enter)"
         aria-label="Show line and paragraph breaks"
         aria-pressed={showBreaks}
       >
-        <span aria-hidden="true" className="brk-glyph">
-          ¶↵
-        </span>
+        <IconPilcrow />
       </button>
       <div className="tool-wrap">
         <button
-          className="tool text"
+          className="tool"
           data-on={pop === 'case'}
           onClick={() => setPop((current) => (current === 'case' ? null : 'case'))}
           title="Change case: UPPERCASE / lowercase / Title Case / Sentence case"
           aria-label="Change case"
         >
-          Case
+          <IconCase />
           <IconChevron />
         </button>
         {pop === 'case' && (

@@ -376,7 +376,13 @@ class WebViewHost implements Host {
   }
 
   copy = async (params: { id: number; plain?: boolean }) => {
-    await this.send('copy', { id: params.id, plain: params.plain ?? false })
+    const result = await this.send<{ copied?: boolean; error?: string } | null>('copy', {
+      id: params.id,
+      plain: params.plain ?? false,
+    })
+    // A host that answers without the flag wrote nothing; never claim a copy the clipboard did not take.
+    // Fallback text matches PasteInjector.ClipboardWriteError on the host.
+    if (result?.copied !== true) throw new Error(result?.error || 'Could not put this clip on the clipboard.')
   }
 
   paste = async (params: { id: number; plain?: boolean }): Promise<PasteResult> => {

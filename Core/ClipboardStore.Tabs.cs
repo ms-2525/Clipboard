@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 
 namespace Clip.Core
@@ -32,7 +33,7 @@ INSERT INTO tabs (name, kind, sort_order, created_at)
 VALUES ($name, 'custom', (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM tabs), $at);
 SELECT last_insert_rowid()";
             cmd.Parameters.AddWithValue("$name", name);
-            cmd.Parameters.AddWithValue("$at", DateTime.Now.ToString("yyyy-MM-ddTHH:mm:ss"));
+            cmd.Parameters.AddWithValue("$at", DateTime.Now.ToString("yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture));
             return (long)cmd.ExecuteScalar();
         }
 

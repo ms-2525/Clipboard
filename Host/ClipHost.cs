@@ -4,6 +4,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Windows.Threading;
 using Clip.Core;
+using Clip.Interop;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.Wpf;
 
@@ -188,9 +189,15 @@ namespace Clip.Host
                 }
 
                 case "copy":
-                    CopyToClipboard(_store, Long(p, "id"), Bool(p, "plain"));
-                    TouchAndNotify(Long(p, "id"));
+                {
+                    long id = Long(p, "id");
+                    // No reorder, no toast, no "copied": the page shows the failure instead of the user's
+                    // next Ctrl+V pasting whatever the clipboard held before.
+                    if (!CopyToClipboard(_store, id, Bool(p, "plain")))
+                        return new { copied = false, error = PasteInjector.ClipboardWriteError };
+                    TouchAndNotify(id);
                     return new { copied = true };
+                }
 
                 case "export":
                     return Export(p);

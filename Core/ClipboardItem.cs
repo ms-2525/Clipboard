@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 
 namespace Clip.Core
 {
@@ -53,6 +54,10 @@ namespace Clip.Core
         /// </summary>
         internal const string StampFormat = "yyyy-MM-ddTHH:mm:ss.fff";
 
-        internal static string Stamp() => DateTime.Now.ToString(StampFormat);
+        /// <summary>
+        /// Local wall-clock time, always Gregorian: the current culture's calendar (th-TH 2569, ar-SA 1448,
+        /// fa-IR 1405) must never leak into a stored stamp the page and the export parse as Gregorian.
+        /// </summary>
+        internal static string Stamp() => DateTime.Now.ToString(StampFormat, CultureInfo.InvariantCulture);
     }
 }

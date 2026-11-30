@@ -3,9 +3,67 @@ import clsx from 'clsx'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import type { ClipBody, ClipItem, ItemPreview } from './host'
 import { formatStamp, dateBucket, type TimeFormat } from './format'
-import { IconEmptyStack, IconPin } from './icons'
-import { isRich, loadBody, overflowTitle, clearTitle, RowBody, pathsOf } from './rich'
+import { IconEmptyStack, IconImage, IconPin } from './icons'
+import { isRich, loadBody, loadPreview, overflowTitle, clearTitle, RowBody, pathsOf } from './rich'
 import { isTableText, tableShape } from './tsvTable'
+
+/**
+ * Exact line / grid totals after the character count, in orange. Non-truncated rows read
+ * their own text (exact); truncated rows read the cached preview head (exact totals, no
+ * full body). One-liners stay chars-only. Returns null while a truncated head is loading.
+ */
+function FooterCounts({ clip, getItemPreview }: { clip: ClipItem; getItemPreview?: (id: number, maxRows?: number) => Promise<ItemPreview | null> }) {
+  const [head, setHead] = useState<ItemPreview | null>(null)
+  const truncated = clip.truncated && !clip.hasImage && clip.kind !== 'files' && !!clip.text
+  useEffect(() => {
+    if (!truncated || !getItemPreview) return
+    let alive = true
+    loadPreview(clip.id, getItemPreview, 50)
+      .then((preview) => {
+        if (alive && preview) setHead(preview)
+      })
+      .catch(() => {})
+    return () => {
+      alive = false
+    }
+  }, [clip.id, truncated, getItemPreview])
+  if (clip.hasImage || clip.kind === 'files' || !clip.text) return null
+  if (!clip.truncated) {
+    const text = clip.text ?? ''
+    if (!text) return null
+    if (isTableText(text)) {
+      const { rows, cols } = tableShape(text)
+      if (rows <= 1) return null
+      return (
+        <span className="prov-count-strong">
+          {' '}· {rows.toLocaleString()} rows × {cols.toLocaleString()} columns
+        </span>
+      )
+    }
+    const { rows } = tableShape(text)
+    if (rows <= 1) return null
+    return (
+      <span className="prov-count-strong">
+        {' '}· {rows.toLocaleString()} {rows === 1 ? 'line' : 'lines'}
+      </span>
+    )
+  }
+  if (!getItemPreview || !head) return null
+  if (head.totalCols > 1 && isTableText(head.text ?? '')) {
+    if (head.totalRows <= 1) return null
+    return (
+      <span className="prov-count-strong">
+        {' '}· {head.totalRows.toLocaleString()} rows × {head.totalCols.toLocaleString()} columns
+      </span>
+    )
+  }
+  if (head.totalRows <= 1) return null
+  return (
+    <span className="prov-count-strong">
+      {' '}· {head.totalRows.toLocaleString()} {head.totalRows === 1 ? 'line' : 'lines'}
+    </span>
+  )
+}
 
 const imageCache = new Map<number, string | null>()
 const IMAGE_MAX = 50
@@ -107,11 +165,7 @@ function FullImage({
   if (!src) {
     return (
       <div className="img-empty" aria-hidden="true">
-        <svg width="22" height="22" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round">
-          <rect x="2" y="3" width="12" height="10" rx="2" />
-          <path d="M2.6 11 6 7.6l2.3 2.2L11 6.6l2.3 4" />
-          <circle cx="10.4" cy="5.4" r="0.9" />
-        </svg>
+        <IconImage size={22} />
       </div>
     )
   }
@@ -347,21 +401,11 @@ export const ClipList = forwardRef<ClipListHandle, Props>(function ClipList(
               const hiddenTags = tags.length - shownTags.length
               const extra = clip.truncated ? Math.max(0, clip.remainingChars) : 0
               // Exact stored characters, sync and free: the list preview plus what it cut.
-              // Shown on every text row, fitting or not; the banner (body) owns row counts.
+              // Line / grid totals ride beside it in orange (FooterCounts); no top banner.
               const totalChars = (clip.text?.length ?? 0) + extra
               const showChars = clip.kind !== 'files' && !clip.hasImage && clip.text != null
-              // The body banner names exact totals from the preview head, so the footer drops the
-              // lying "+N lines" chip for truncated rows. Non-truncated clamped rows keep theirs.
-              // shortcut: source lines (split on \n), not wrapped visual lines; upgrade when the row measures overflow.
-              const linesCap = Math.min(20, Math.max(1, Math.round(maxLines ?? 10)))
-              const previewLines = clip.kind === 'files' || clip.hasImage || !clip.text ? 0 : clip.text.split(/\r\n|\r|\n/).length
-              // A quoted in-cell break is data, not a hidden row: grids count logical rows so the
-              // chip agrees with the rendered table (plain text keeps the cheap split).
-              const logicalLines = previewLines > 0 && (clip.text ?? '').includes('"') && isTableText(clip.text ?? '')
-                ? tableShape(clip.text ?? '').rows
-                : previewLines
-              const hiddenLines = Math.max(0, logicalLines - linesCap)
               // File rows show a full `linesCap` paths; the overflow count lives in the footer.
+              const linesCap = Math.min(20, Math.max(1, Math.round(maxLines ?? 10)))
               const filePaths = clip.kind === 'files' && clip.text ? pathsOf(clip.text) : []
               const hiddenFiles = Math.max(0, filePaths.length - linesCap)
               const bucket = buckets[v.index]
@@ -443,6 +487,7 @@ export const ClipList = forwardRef<ClipListHandle, Props>(function ClipList(
                           title={`${totalChars.toLocaleString()} characters stored — paste pastes everything`}
                         >
                           {totalChars.toLocaleString()} chars
+                          <FooterCounts clip={clip} getItemPreview={getItemPreview} />
                         </span>
                       )}
                       {richOnly && (
@@ -478,31 +523,18 @@ export const ClipList = forwardRef<ClipListHandle, Props>(function ClipList(
                           <span className="chip-unit"> {hiddenFiles === 1 ? 'file' : 'files'}</span>
                         </span>
                       )}
-                      {extra > 0 ? (
-                        // Truncated: the always-on footer count plus the body banner (when rows hide)
-                        // already name everything exactly, so no chip here.
-                        // No bridge (old host): fall back to the old estimate chip, lies and all.
+                      {extra > 0 &&
+                        // Truncated with exact footer totals above: no chip. No bridge (old host):
+                        // fall back to the old estimate chip, lies and all.
                         !getItemPreview && (
                           <span
                             className="chip facts-chip"
-                            title={
-                              hiddenLines > 0
-                                ? `${clip.remainingChars.toLocaleString()} more characters, at least ${hiddenLines.toLocaleString()} more ${hiddenLines === 1 ? 'line' : 'lines'}`
-                                : `${clip.remainingChars.toLocaleString()} more characters`
-                            }
+                            title={`${clip.remainingChars.toLocaleString()} more characters`}
                           >
                             +{compact(extra)}
-                            <span className="chip-unit"> chars{hiddenLines > 0 ? ` (${hiddenLines}+ ${hiddenLines === 1 ? 'line' : 'lines'})` : ''}</span>
+                            <span className="chip-unit"> chars</span>
                           </span>
-                        )
-                      ) : (
-                        hiddenLines > 0 && (
-                          <span className="chip facts-chip" title={`${hiddenLines.toLocaleString()} more ${hiddenLines === 1 ? 'line' : 'lines'} (row shows ${linesCap})`}>
-                            +{hiddenLines.toLocaleString()}
-                            <span className="chip-unit"> {hiddenLines === 1 ? 'line' : 'lines'}</span>
-                          </span>
-                        )
-                      )}
+                        )}
                       <span className="prov-time">{formatStamp(clip.time, timeFormat)}</span>
                     </div>
                   </div>

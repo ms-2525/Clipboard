@@ -1,35 +1,47 @@
 import type { ReactNode } from 'react'
 import type { LucideIcon } from 'lucide-react'
 import {
+  ALargeSmall,
   Bell,
+  Bold,
+  CaseSensitive,
   Check,
   ChevronDown,
   ChevronRight,
   Clipboard,
   Code,
-  CodeXml,
   Copy,
   Database,
   Download,
   ExternalLink,
+  FoldHorizontal,
   Folder,
+  Heading1,
+  Heading2,
+  Heading3,
   Highlighter,
+  Image as ImageGlyph,
   Info,
   Italic,
   Keyboard,
-  LetterB,
   Link,
   List,
+  ListOrdered,
+  ListTodo,
   MapPin,
   Minus,
   Monitor,
   Moon,
   Palette,
   Pencil,
+  Pilcrow,
   Plus,
   Redo2,
+  RemoveFormatting,
+  Rows2PlusBottom,
   Search,
   Settings,
+  SquareCode,
   Strikethrough,
   Sun,
   Table,
@@ -49,6 +61,7 @@ const draw = (Icon: LucideIcon, size: number): ReactNode => (
 export const IconSearch = () => draw(Search, 16)
 export const IconInfo = () => draw(Info, 16)
 export const IconClipboard = ({ size = 16 }: { size?: number }) => draw(Clipboard, size)
+export const IconImage = ({ size = 16 }: { size?: number }) => draw(ImageGlyph, size)
 /** Empty-state art: three loose clip cards, drawn in Clip's 1.5 px stroke, never a font glyph. */
 export const IconEmptyStack = ({ size = 28 }: { size?: number }) => (
   <svg width={size} height={size} viewBox="0 0 28 28" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -66,7 +79,7 @@ export const IconPin = () => draw(MapPin, 12)
 export const IconCheck = () => draw(Check, 13)
 export const IconClose = () => draw(X, 16)
 export const IconChevron = () => draw(ChevronDown, 12)
-export const IconBold = () => draw(LetterB, 16)
+export const IconBold = () => draw(Bold, 16)
 export const IconItalic = () => draw(Italic, 16)
 export const IconUnderline = () => draw(Underline, 16)
 export const IconStrike = () => draw(Strikethrough, 16)
@@ -81,42 +94,21 @@ export const IconUndo = () => draw(Undo2, 16)
 export const IconRedo = () => draw(Redo2, 16)
 export const IconBulletList = () => draw(List, 16)
 
-const Svg = ({ children, size = 16 }: { children: ReactNode; size?: number }) => (
-  <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    {children}
-  </svg>
-)
-
-export const IconOrderedList = () => (
-  <Svg>
-    <path d="M7.2 3.2h6.3M7.2 8h6.3M7.2 12.5h6.3" />
-    <g strokeWidth="1.15">
-      <path d="M4.4 2.4v2.2M4.4 2.4l-.7.7" />
-      <path d="M3.5 7.9c.1-.6.6-.9 1.1-.9" />
-      <path d="M4.6 7c.4.1.6.3.6.7 0 .4-.6.5-1.2.8l-.6.6h1.9" />
-      <path d="M3.6 11.5c.2-.3.5-.4.9-.4.5 0 .9.3.9.7" />
-      <path d="M5.4 11.7c-.1.3-.3.5-.7.6.4.1.6.4.6.7 0 .5-.5.9-1.1.9-.4 0-.8-.1-1-.4" />
-    </g>
-  </Svg>
-)
+export const IconOrderedList = () => draw(ListOrdered, 16)
 export const IconInlineCode = () => draw(Code, 16)
-export const IconCodeBlock = () => draw(CodeXml, 16)
-export const IconTaskList = () => (
-  <Svg>
-    <rect x="2.3" y="2.9" width="3.7" height="3.7" rx="1" />
-    <path d="M3.5 4.9l.7.7 1.2-1.4" />
-    <path d="M7.7 4.8h6M7.7 9.2h6M2.7 12.4h11" />
-  </Svg>
-)
+export const IconCodeBlock = () => draw(SquareCode, 16)
+export const IconTaskList = () => draw(ListTodo, 16)
+export const IconHeading1 = () => draw(Heading1, 16)
+export const IconHeading2 = () => draw(Heading2, 16)
+export const IconHeading3 = () => draw(Heading3, 16)
+export const IconFont = () => draw(ALargeSmall, 16)
+export const IconCase = () => draw(CaseSensitive, 16)
+export const IconClearFormat = () => draw(RemoveFormatting, 16)
+export const IconPilcrow = () => draw(Pilcrow, 16)
+export const IconSingleLine = () => draw(FoldHorizontal, 16)
 export const IconQuote = () => draw(TextQuote, 16)
 export const IconTable = () => draw(Table, 16)
-export const IconAddRow = () => (
-  <Svg>
-    <rect x="2.2" y="2.2" width="6" height="2.6" rx="1" />
-    <rect x="2.2" y="6.4" width="6" height="2.6" rx="1" />
-    <path d="M12.5 7.8v4.8M10.1 10.2h4.8" />
-  </Svg>
-)
+export const IconAddRow = () => draw(Rows2PlusBottom, 16)
 export const IconTrash = () => draw(Trash, 16)
 export const IconDownload = () => draw(Download, 16)
 export const IconOpen = () => draw(ExternalLink, 16)

@@ -127,4 +127,86 @@ export const EXCEL_CLIPS: ExcelClipFixture[] = [
     html: "Version:1.0\r\nStartHTML:0000000105\r\nEndHTML:0000004129\r\nStartFragment:0000002819\r\nEndFragment:0000004077\r\n\r\n<html xmlns:v=\"urn:schemas-microsoft-com:vml\"\r\nxmlns:o=\"urn:schemas-microsoft-com:office:office\"\r\nxmlns:x=\"urn:schemas-microsoft-com:office:excel\"\r\nxmlns=\"http://www.w3.org/TR/REC-html40\">\r\n\r\n<head>\r\n<meta http-equiv=Content-Type content=\"text/html; charset=utf-8\">\r\n<meta name=ProgId content=Excel.Sheet>\r\n<meta name=Generator content=\"Microsoft Excel 15\">\r\n<link id=Main-File rel=Main-File\r\nhref=\"file:///C:/Users/You/AppData/Local/Temp/msohtmlclip1/01/clip.htm\">\r\n<link rel=File-List\r\nhref=\"file:///C:/Users/You/AppData/Local/Temp/msohtmlclip1/01/clip_filelist.xml\">\r\n<style>\r\n<!--table\r\n\t{mso-displayed-decimal-separator:\"\\.\";\r\n\tmso-displayed-thousand-separator:\"\\,\";}\r\n@page\r\n\t{margin:.75in .7in .75in .7in;\r\n\tmso-header-margin:.3in;\r\n\tmso-footer-margin:.3in;}\r\ntr\r\n\t{mso-height-source:auto;}\r\ncol\r\n\t{mso-width-source:auto;}\r\nbr\r\n\t{mso-data-placement:same-cell;}\r\ntd\r\n\t{padding-top:1px;\r\n\tpadding-right:1px;\r\n\tpadding-left:1px;\r\n\tmso-ignore:padding;\r\n\tcolor:black;\r\n\tfont-size:11.0pt;\r\n\tfont-weight:400;\r\n\tfont-style:normal;\r\n\ttext-decoration:none;\r\n\tfont-family:\"Aptos Narrow\", sans-serif;\r\n\tmso-font-charset:0;\r\n\tmso-number-format:General;\r\n\ttext-align:general;\r\n\tvertical-align:bottom;\r\n\tborder:none;\r\n\tmso-background-source:auto;\r\n\tmso-pattern:auto;\r\n\tmso-protection:locked visible;\r\n\twhite-space:nowrap;\r\n\tmso-rotate:0;}\r\n.xl67\r\n\t{font-size:10.0pt;\r\n\tfont-weight:700;\r\n\tfont-family:Aptos, sans-serif;\r\n\tmso-font-charset:0;\r\n\ttext-align:center;\r\n\tvertical-align:middle;\r\n\tborder:.5pt solid windowtext;\r\n\tbackground:#D9D9D9;\r\n\tmso-pattern:black none;}\r\n.xl68\r\n\t{font-size:10.0pt;\r\n\tfont-family:Aptos, sans-serif;\r\n\tmso-font-charset:0;\r\n\tvertical-align:middle;\r\n\tborder:.5pt solid windowtext;}\r\n.xl69\r\n\t{font-size:10.0pt;\r\n\tfont-family:Aptos, sans-serif;\r\n\tmso-font-charset:0;\r\n\tvertical-align:middle;\r\n\tborder:.5pt solid windowtext;\r\n\tbackground:#DAF2D0;\r\n\tmso-pattern:black none;}\r\n.xl70\r\n\t{font-size:10.0pt;\r\n\tfont-family:Aptos, sans-serif;\r\n\tmso-font-charset:0;\r\n\tvertical-align:middle;\r\n\tborder:.5pt solid windowtext;\r\n\tbackground:#CAEDFB;\r\n\tmso-pattern:black none;}\r\n.xl71\r\n\t{font-size:10.0pt;\r\n\tfont-family:Aptos, sans-serif;\r\n\tmso-font-charset:0;\r\n\tvertical-align:middle;\r\n\tborder:.5pt solid windowtext;\r\n\tbackground:#FBE2D5;\r\n\tmso-pattern:black none;}\r\n-->\r\n</style>\r\n</head>\r\n\r\n<!--comp--><!--for--><!--it--><!--comp--><!--for--><!--it--><!--comp--><!--for--><!--it--><!--if--><!--/it--><!--/for--><!--/comp--><!--/if--><!--/it--><!--/for--><!--/comp--><!--/it--><!--it--><!--if--><!--/if--><!--/it--><!--/for--><!--/comp-->\r\n\r\n<body link=\"#467886\" vlink=\"#96607D\">\r\n\r\n<table border=0 cellpadding=0 cellspacing=0 width=64 style='border-collapse:\r\n collapse;width:48pt'>\r\n<!--StartFragment-->\r\n <col width=64 style='width:48pt'>\r\n <tr height=19 style='height:14.5pt'>\r\n  <td height=19 class=xl67 width=64 style='height:14.5pt;width:48pt'>Remarks</td>\r\n </tr>\r\n <tr height=19 style='height:14.5pt'>\r\n  <td height=19 class=xl71 style='height:14.5pt;border-top:none'>Money Given</td>\r\n </tr>\r\n <tr height=19 style='height:14.5pt'>\r\n  <td height=19 class=xl71 style='height:14.5pt;border-top:none'>Money Given</td>\r\n </tr>\r\n <tr height=19 style='height:14.5pt'>\r\n  <td height=19 class=xl70 style='height:14.5pt;border-top:none'>Interest\r\n  @1.4%<span style='mso-spacerun:yes'>  </span>till 13 June 20</td>\r\n </tr>\r\n <tr height=19 style='height:14.5pt'>\r\n  <td height=19 class=xl70 style='height:14.5pt;border-top:none'>Interest\r\n  @1.4%<span style='mso-spacerun:yes'>  </span>till 13 June 20</td>\r\n </tr>\r\n <tr height=19 style='height:14.5pt'>\r\n  <td height=19 class=xl69 style='height:14.5pt;border-top:none'>Balance as on\r\n  13 June 20</td>\r\n </tr>\r\n <tr height=19 style='height:14.5pt'>\r\n  <td height=19 class=xl68 style='height:14.5pt;border-top:none'>Money received\r\n  on 13 June 20</td>\r\n </tr>\r\n <tr height=19 style='height:14.5pt'>\r\n  <td height=19 class=xl68 style='height:14.5pt;border-top:none'>Money received\r\n  on 13 June 20</td>\r\n </tr>\r\n<!--EndFragment-->\r\n</table>\r\n\r\n</body>\r\n\r\n</html>\r",
     text: "Remarks\r\nMoney Given\r\nMoney Given\r\nInterest @1.4%  till 13 June 20\r\nInterest @1.4%  till 13 June 20\r\nBalance as on 13 June 20\r\nMoney received on 13 June 20\r\nMoney received on 13 June 20\r\n"
   },
+  // An Alt+Enter header: Excel writes the in-cell line break as <br>, and the text plane quotes the
+  // cell because it holds a line break. A save must keep both halves in ONE cell.
+  {
+    item: {
+      id: 62,
+      kind: 'text',
+      app: 'EXCEL',
+      title: 'Excel capture 62 — Alt+Enter in a cell',
+      time: '2026-11-28T17:05:00.000',
+      pinned: false,
+      tabId: null,
+      text: '\"Additions 1st Half\n(upto 03/10)\"\tAmount\r\nJanuary\t1,200\r\nFebruary\t900\r\n',
+      hasImage: false,
+      hasHtml: true,
+      hasRtf: true,
+      formats: ['Biff12', 'Biff8', 'HTML Format', 'UnicodeText', 'Rich Text Format'],
+      tags: ['spreadsheet'],
+      truncated: false,
+      remainingChars: 0,
+      sizeBytes: 132
+    },
+    html:
+      "<table border=0 cellpadding=0 cellspacing=0>\r\n" +
+      " <tr height=19 style='height:14.5pt'>\r\n" +
+      "  <td height=19 style='height:14.5pt'>Additions 1st Half<br>(upto 03/10)</td>\r\n" +
+      "  <td>Amount</td>\r\n" +
+      " </tr>\r\n" +
+      " <tr height=19 style='height:14.5pt'>\r\n" +
+      "  <td height=19 style='height:14.5pt'>January</td>\r\n" +
+      "  <td align=right>1,200</td>\r\n" +
+      " </tr>\r\n" +
+      " <tr height=19 style='height:14.5pt'>\r\n" +
+      "  <td height=19 style='height:14.5pt'>February</td>\r\n" +
+      "  <td align=right>900</td>\r\n" +
+      " </tr>\r\n" +
+      "</table>\r\n",
+    text: '\"Additions 1st Half\n(upto 03/10)\"\tAmount\r\nJanuary\t1,200\r\nFebruary\t900\r\n'
+  },
+  // Merged cells: colspan=2 on the header and rowspan=2 on the body. The occupancy grid must keep
+  // every later value in its own column, with only empty fields under the covered slots.
+  {
+    item: {
+      id: 63,
+      kind: 'text',
+      app: 'EXCEL',
+      title: 'Excel capture 63 — merged cells',
+      time: '2026-11-28T17:06:00.000',
+      pinned: false,
+      tabId: null,
+      text: 'Merged Header\t\tC3\r\nSpan2\tB2\tC2\r\n\tB3\tC3b\r\nA4\tB4\tC4\r\n',
+      hasImage: false,
+      hasHtml: true,
+      hasRtf: true,
+      formats: ['Biff12', 'Biff8', 'HTML Format', 'UnicodeText', 'Rich Text Format'],
+      tags: ['spreadsheet'],
+      truncated: false,
+      remainingChars: 0,
+      sizeBytes: 96
+    },
+    html:
+      "<table border=0 cellpadding=0 cellspacing=0>\r\n" +
+      " <tr height=19 style='height:14.5pt'>\r\n" +
+      "  <td height=19 colspan=2 style='height:14.5pt'>Merged Header</td>\r\n" +
+      "  <td>C3</td>\r\n" +
+      " </tr>\r\n" +
+      " <tr height=19 style='height:14.5pt'>\r\n" +
+      "  <td height=19 rowspan=2 style='height:14.5pt'>Span2</td>\r\n" +
+      "  <td>B2</td>\r\n" +
+      "  <td>C2</td>\r\n" +
+      " </tr>\r\n" +
+      " <tr height=19 style='height:14.5pt'>\r\n" +
+      "  <td>B3</td>\r\n" +
+      "  <td>C3b</td>\r\n" +
+      " </tr>\r\n" +
+      " <tr height=19 style='height:14.5pt'>\r\n" +
+      "  <td>A4</td>\r\n" +
+      "  <td>B4</td>\r\n" +
+      "  <td>C4</td>\r\n" +
+      " </tr>\r\n" +
+      "</table>\r\n",
+    text: 'Merged Header\t\tC3\r\nSpan2\tB2\tC2\r\n\tB3\tC3b\r\nA4\tB4\tC4\r\n'
+  },
 ]

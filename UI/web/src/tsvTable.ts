@@ -199,3 +199,89 @@ export function tsvTableHtml(text: string): string | null {
   table.append(body)
   return table.outerHTML
 }
+
+// ---- document JSON -> the stored text plane ------------------------------------------------
+// The editor's save writes two planes: HTML for the look, text for paste/search/.txt/CSV/.md.
+// TipTap's getText drops a hard break (it only appends text nodes), and a <br> is exactly how Excel
+// stores Alt+Enter inside a cell. These helpers walk the SAME document and keep every break.
+
+/** The slice of a TipTap/ProseMirror JSON document these serializers read. */
+export interface DocNodeJson {
+  type?: string
+  text?: string
+  attrs?: Record<string, unknown>
+  content?: DocNodeJson[]
+}
+
+/** The slice of a ProseMirror schema they need: which node types are blocks. */
+export interface TextSchema {
+  nodes: Record<string, { isBlock: boolean }>
+}
+
+/**
+ * One node's words. A hard break is a line break; sibling blocks meet with exactly one '\n' (a
+ * paragraph boundary, a list item boundary), never the stacked separators getText emits for
+ * nested blocks.
+ */
+export function nodeTextOf(node: DocNodeJson | null | undefined, schema: TextSchema): string {
+  if (!node) return ''
+  if (typeof node.text === 'string') return node.text
+  if (node.type === 'hardBreak') return '\n'
+  const kids = Array.isArray(node.content) ? node.content : []
+  return kids
+    .map((child, index) => {
+      const block = index > 0 && schema.nodes[child?.type ?? '']?.isBlock === true
+      return (block ? '\n' : '') + nodeTextOf(child, schema)
+    })
+    .join('')
+}
+
+/**
+ * The parser's quoting rule, reversed: quote exactly the cells holding a tab or a line break, and
+ * double any inner quote. A cell that merely starts with a quote and holds neither is literal data,
+ * so it stays unquoted — `parseTableRows` above reads both forms back to the same cell.
+ */
+export function tsvFieldOf(cell: string): string {
+  return /[\t\r\n]/.test(cell) ? `"${cell.replace(/"/g, '""')}"` : cell
+}
+
+/**
+ * One table as TSV lines. Merged cells are expanded into a full occupancy grid: the value sits in
+ * the top-left slot, every slot it covers is an empty field, and a rowspan occupies the same column
+ * in the following rows. Without this a colspan=2 cell made every later column shift left.
+ */
+export function tableTsvOf(table: DocNodeJson, schema: TextSchema): string {
+  const grid: string[][] = []
+  ;(table.content ?? []).forEach((row, at) => {
+    const line = (grid[at] ??= [])
+    let col = 0
+    for (const cell of row.content ?? []) {
+      if (cell?.type !== 'tableCell' && cell?.type !== 'tableHeader') continue
+      while (line[col] !== undefined) col += 1
+      const colspan = Math.max(1, Number(cell.attrs?.colspan) || 1)
+      const rowspan = Math.max(1, Number(cell.attrs?.rowspan) || 1)
+      for (let down = 0; down < rowspan; down += 1) {
+        const covered = (grid[at + down] ??= [])
+        for (let across = 0; across < colspan; across += 1) {
+          covered[col + across] = down === 0 && across === 0 ? nodeTextOf(cell, schema) : ''
+        }
+      }
+      col += colspan
+    }
+  })
+  return grid.map((row) => row.map((cell) => tsvFieldOf(cell ?? '')).join('\t')).join('\n')
+}
+
+/**
+ * The whole document as the stored text. Tables become quote-aware TSV; every other block keeps its
+ * own line.
+ *
+ * This is a JSON walk, not `editor.getText()`: TipTap's getText inserts one blockSeparator per
+ * nesting level (a heading followed by a list arrives as `heading\n\n\nitem`), which would put blank
+ * lines inside a list and split an exported .md list into paragraphs. The walk emits exactly one
+ * '\n' per block boundary and keeps a hard break as '\n'.
+ */
+export function documentTextOf(doc: DocNodeJson, schema: TextSchema): string {
+  const top = Array.isArray(doc?.content) ? doc.content : []
+  return top.map((node) => (node?.type === 'table' ? tableTsvOf(node, schema) : nodeTextOf(node, schema))).join('\n')
+}

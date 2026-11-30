@@ -335,24 +335,31 @@ FROM items i WHERE i.id IN ({string.Join(",", names)})";
         // ---- copy (the existing list's Copy path) ----------------------------------------------
 
         /// <summary>
-        /// Same restore ladder as App.OnCopyRequested, without paste/hide. Internal static so a scratch
+        /// Same restore ladder as App.OnCopyRequested, without paste/hide. False when the id does not
+        /// exist, nothing is stored to copy, or the write did not land, so a caller never claims a copy
+        /// that would leave the previous clipboard content in place. Internal static so a scratch
         /// harness can exercise the exact path against a DB copy without a live WebView2.
         /// </summary>
-        internal static void CopyToClipboard(ClipboardStore store, long id, bool plain)
+        internal static bool CopyToClipboard(ClipboardStore store, long id, bool plain)
         {
+            // GetImage returns a row for any kind: the existence check runs before any write, so a
+            // missing id never blanks the user's clipboard with an empty string.
+            var image = store.GetImage(id);
+            if (image == null) return false;
+
             string text = store.GetText(id) ?? "";
             bool wrote;
             if (plain)
             {
+                if (string.IsNullOrEmpty(text)) return false; // a plain copy carries only the text
                 wrote = ClipboardFormats.WriteText(text);
             }
             else
             {
-                var image = store.GetImage(id);
                 var formats = store.GetFormats(id);
                 var rich = store.GetRich(id);
 
-                if (image?.Kind == "image" && image.Image != null)
+                if (image.Kind == "image" && image.Image != null)
                 {
                     wrote = PasteInjector.SetImageClipboard(image.Image);
                 }
@@ -370,6 +377,10 @@ FROM items i WHERE i.id IN ({string.Join(",", names)})";
                     wrote = ClipboardFormats.Write(() => System.Windows.Clipboard.SetDataObject(data, true),
                         System.Windows.DataFormats.UnicodeText);
                 }
+                else if (string.IsNullOrEmpty(text))
+                {
+                    return false; // text, image, formats, html and rtf are all empty: nothing to copy
+                }
                 else
                 {
                     wrote = ClipboardFormats.WriteText(text);
@@ -380,6 +391,7 @@ FROM items i WHERE i.id IN ({string.Join(",", names)})";
             // provenance, and a duplicate row when the clip lives in a tab, which skips dedupe). Not on a
             // failed write: the sequence number then still belongs to whatever the user copied last.
             if (wrote) SuppressCapture?.Invoke(ClipboardFormats.SequenceNumber());
+            return wrote;
         }
 
         // ---- DTO ------------------------------------------------------------------------------

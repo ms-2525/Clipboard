@@ -358,7 +358,19 @@ export function createMockHost(): Host {
       counter.__mockGetThumbIds?.push(id)
       return wait<string | null>(real ? realThumbs.get(id) ?? null : mockThumb(id))
     },
-    copy: async () => wait(undefined),
+    // The host writes the stored clip (and its text plane) to the OS clipboard; the preview does the
+    // same with the text so copy is real and e2e can read back exactly what a plain paste would get.
+    copy: async ({ id }: { id: number }) => {
+      const body = realBodies.get(id)
+      const clip = clips.find((entry) => entry.id === id)
+      const text = body?.text ?? clip?.text ?? ''
+      try {
+        await navigator.clipboard.writeText(text)
+      } catch {
+        // No clipboard permission in this browser: the copy still succeeds, as the host's does.
+      }
+      return wait(undefined)
+    },
     paste: async () => wait({ pasted: false, error: 'Paste is not wired yet' }),
     delete: async ({ id, ids }: { id?: number; ids?: number[] }) => {
       const wanted = Array.isArray(ids) && ids.length > 0 ? ids : typeof id === 'number' ? [id] : []

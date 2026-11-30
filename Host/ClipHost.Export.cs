@@ -97,14 +97,16 @@ namespace Clip.Host
                 OverwritePrompt = true,
                 ValidateNames = true,
                 CheckPathExists = true,
-                Filter = Filter(planned.Kind)
+                Filter = Filter(planned)
             };
             return dlg.ShowDialog(Window.GetWindow(_web)) == true ? dlg.FileName : null;
         }
 
-        static string Filter(ClipExportKind kind)
+        static string Filter(ClipExportResult planned)
         {
-            switch (kind)
+            // The planned extension wins over the kind: a tabular text clip now saves as .csv.
+            if (string.Equals(planned.Extension, ".csv", StringComparison.Ordinal)) return "CSV (*.csv)|*.csv";
+            switch (planned.Kind)
             {
                 case ClipExportKind.Spreadsheet: return "CSV (*.csv)|*.csv";
                 case ClipExportKind.Image: return "PNG image (*.png)|*.png";

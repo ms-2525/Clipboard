@@ -14,7 +14,7 @@ import TaskItem from '@tiptap/extension-task-item'
 import { EditorToolbar, type EditorPop } from './EditorToolbar'
 import { BreakMarks, handleBreakBackspace } from './breakMarks'
 import { cfHtmlFragment } from './rich'
-import { isTableText, tableShape, tsvTableHtml } from './tsvTable'
+import { documentTextOf, isTableText, tableShape, tsvTableHtml } from './tsvTable'
 import type { ClipBody, ClipItem, ItemPreview } from './host'
 import { formatTime, type TimeFormat } from './format'
 import { IconCheck, IconClose, IconWarning } from './icons'
@@ -69,41 +69,12 @@ const kindLabel = (kind: ClipItem['kind']) =>
           ? 'Spreadsheet'
           : 'Text'
 
-/** A table cell's words as one line: nested blocks join with spaces, never newlines. */
-const inlineTextOf = (node: any): string => {
-  if (node == null) return ''
-  if (typeof node.text === 'string') return node.text
-  if (!Array.isArray(node.content)) return ''
-  return node.content.map(inlineTextOf).join('')
-}
-
 /**
- * Tables serialize as TSV so an edited spreadsheet stays a grid (columns survive the save);
- * anything else uses TipTap's own block text. Only documents containing a table take the
- * custom path — plain clips keep the old shape byte-for-byte.
+ * The stored text plane. HTML carries the look; this is what plain paste, search, .txt, CSV and .md
+ * export read, so a hard break (Excel's Alt+Enter) and a merged cell's columns must survive here
+ * too, not only in the markup.
  */
-const bodyTextOf = (editor: Editor): string => {
-  const doc: any = editor.getJSON()
-  const top: any[] = Array.isArray(doc?.content) ? doc.content : []
-  if (!top.some((node) => node?.type === 'table')) return editor.getText({ blockSeparator: '\n' })
-  const lines: string[] = []
-  for (const node of top) {
-    if (node?.type === 'table') {
-      for (const row of node.content ?? []) {
-        if (row?.type !== 'tableRow') continue
-        const cells = (row.content ?? []).filter(
-          (cell: any) => cell?.type === 'tableCell' || cell?.type === 'tableHeader',
-        )
-        lines.push(cells.map((cell: any) => inlineTextOf(cell).replace(/\s*\n+\s*/g, ' ')).join('\t'))
-      }
-    } else if (node?.type === 'bulletList' || node?.type === 'orderedList') {
-      for (const item of node.content ?? []) lines.push(inlineTextOf(item))
-    } else {
-      lines.push(inlineTextOf(node))
-    }
-  }
-  return lines.join('\n')
-}
+const bodyTextOf = (editor: Editor): string => documentTextOf(editor.getJSON(), editor.schema)
 
 /** The host refuses these too; the page refuses first so a bad body never leaves the browser. */
 const MAX_HTML = 2_000_000
@@ -148,18 +119,14 @@ export function EditorOverlay({ clip, timeFormat, getItem, getItemPreview, getIm
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [imgSrc, setImgSrc] = useState<string | null>(null)
-  /** Bumped on every successful save: the green bar shows until the next edit or its timeout. */
-  const [savedTick, setSavedTick] = useState(0)
-  const showSaved = savedTick > 0 && !dirty && !confirmDiscard && !confirmConvert
-
-  useEffect(() => {
-    if (!showSaved) return
-    const timer = window.setTimeout(() => setSavedTick(0), 2600)
-    return () => window.clearTimeout(timer)
-  }, [showSaved, savedTick])
+  /** A successful save stays confirmed until the next edit or close; it is a state, never a timer. */
+  const [saved, setSaved] = useState(false)
+  const showSaved = saved && !dirty && !confirmDiscard && !confirmConvert
   /** Bumped on every editor update: the count must move on each keystroke, not only when `dirty` flips. */
   const [revision, setRevision] = useState(0)
   const baseline = useRef('')
+  /** Bumped on every successful save: a body read that started before it is stale and must not land. */
+  const saveSeq = useRef(0)
   /** Clip id whose body is on screen: a same-id refresh must not clobber fresh typing. */
   const loadedId = useRef<number | null>(null)
   /** Power Query head for large clips: exact totals while only 500 rows render. Never saved back. */
@@ -211,6 +178,8 @@ export function EditorOverlay({ clip, timeFormat, getItem, getItemPreview, getIm
     },
     onUpdate: ({ editor: instance }) => {
       setDirty(instance.getHTML() !== baseline.current)
+      // The confirmation belongs to the last save; any edit makes it stale.
+      setSaved(false)
       setRevision((value) => value + 1)
     },
   })
@@ -227,11 +196,17 @@ export function EditorOverlay({ clip, timeFormat, getItem, getItemPreview, getIm
 
   useEffect(() => {
     if (!editor) return
+    // A save owns the document while it runs: cancelling the read here (the cleanup below) means a
+    // body fetched before the save can never land on top of the saved one. The effect runs again
+    // once `saving` is false, and then the saved body is what it reads.
+    if (saving) return
     // A same-clip refresh (the post-save reload) racing fresh keystrokes must not
     // wipe them: typing wins, and the next save persists it. Checked up front so
     // the skip never strands the loading state.
     if (clip.id === loadedId.current && editor.getHTML() !== baseline.current) return
     let cancelled = false
+    // A read that started before a save landed is stale even if no keystroke arrived.
+    const seq = saveSeq.current
     // The document as it stood when the read started. A save landing a moment ago opens a window
     // where the body is still identical, so the guard above cannot see the keystroke that arrives
     // while getItem is in flight; comparing again after the await does.
@@ -251,7 +226,7 @@ export function EditorOverlay({ clip, timeFormat, getItem, getItemPreview, getIm
       if (isLarge && getItemPreview) {
         try {
           const head = await getItemPreview(clip.id, 500)
-          if (cancelled) return
+          if (cancelled || saveSeq.current !== seq) return
           if (editor.getHTML() !== before) {
             if (firstLoad) setLoading(false)
             return
@@ -285,14 +260,17 @@ export function EditorOverlay({ clip, timeFormat, getItem, getItemPreview, getIm
       } catch {
         // A body the host cannot read still opens: the list preview is the best text there is.
       }
-      setLoadedClip({ id: clip.id, text: body?.text ?? clip.text ?? '' })
-      if (cancelled) return
+      if (cancelled || saveSeq.current !== seq) {
+        if (firstLoad) setLoading(false)
+        return
+      }
       // Typing that landed while the read was in flight wins over the stored body: it is
       // unsaved work, and the next save persists it.
       if (editor.getHTML() !== before) {
         if (firstLoad) setLoading(false)
         return
       }
+      setLoadedClip({ id: clip.id, text: body?.text ?? clip.text ?? '' })
       // getItem carries the whole stored body (never the list preview), so a truncated clip edits in full.
       // An image clip's body is the words under the picture. Stored HTML is a previous editor snapshot
       // and was hiding a later correction, so the image editor always opens from the text.
@@ -328,7 +306,7 @@ export function EditorOverlay({ clip, timeFormat, getItem, getItemPreview, getIm
     return () => {
       cancelled = true
     }
-  }, [clip.id, clip.kind, clip.text, editor, getItem, getItemPreview, isLarge])
+  }, [clip.id, clip.kind, clip.text, editor, getItem, getItemPreview, isLarge, saving])
 
   // Image clips: the picture on top, the OCR text below it in the editor.
   useEffect(() => {
@@ -429,12 +407,13 @@ export function EditorOverlay({ clip, timeFormat, getItem, getItemPreview, getIm
       // that landed while the host was saving is unsaved work, and the post-save reload must skip
       // it instead of wiping it.
       baseline.current = html
+      saveSeq.current += 1
       setLoadedClip({ id: clip.id, text })
       setDirty(editor.getHTML() !== html)
       setConfirmConvert(false)
+      setSaved(true)
       onSaved()
       setSaving(false)
-      setSavedTick((tick) => tick + 1)
       return true
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure))
@@ -481,6 +460,7 @@ export function EditorOverlay({ clip, timeFormat, getItem, getItemPreview, getIm
       // Leave the last saved body as the baseline: this read is unsaved until Save clip.
       editor.commands.setContent(textToHtml(text), plainContent)
       setDirty(editor.getHTML() !== baseline.current)
+      setSaved(false)
       setRevision((value) => value + 1)
       setConfirmConvert(false)
     } catch (failure) {
@@ -507,6 +487,7 @@ export function EditorOverlay({ clip, timeFormat, getItem, getItemPreview, getIm
     const text = editor.getText().replace(/\s*\n+\s*/g, ' ').trim()
     editor.commands.setContent(`<p>${escapeHtml(text)}</p>`)
     setDirty(editor.getHTML() !== baseline.current)
+    setSaved(false)
   }
 
   // The stored body's own text, so a clean open names exactly what the list row names: the
@@ -514,17 +495,18 @@ export function EditorOverlay({ clip, timeFormat, getItem, getItemPreview, getIm
   // text (a 254-line note opening as 274 blocks), while paste and the list read the stored text.
   const [loadedClip, setLoadedClip] = useState<{ id: number; text: string } | null>(null)
   const storedText = loadedClip && loadedClip.id === clip.id ? loadedClip.text : null
-  // Label for any source text: a grid names its shape, a multi-line note its lines, a one-liner
-  // stays just a character count — the same rule as the list banner.
-  const countFor = (text: string, chars: number) => {
-    const tail = `${chars.toLocaleString()} ${chars === 1 ? 'character' : 'characters'}`
-    if (!text) return tail
+  // Split label: grey character count, orange shape. A grid names its shape, a multi-line
+  // note its lines, a one-liner stays just a character count — the same rule as the list footer.
+  const countParts = (text: string, chars: number): { charsLabel: string; detail: string | null } => {
+    const charsLabel = `${chars.toLocaleString()} ${chars === 1 ? 'character' : 'characters'}`
+    if (!text) return { charsLabel, detail: null }
     if (isTableText(text)) {
       const { rows, cols } = tableShape(text)
-      return `${rows.toLocaleString()} rows × ${cols.toLocaleString()} columns · ${tail}`
+      if (rows <= 1) return { charsLabel, detail: null }
+      return { charsLabel, detail: `${rows.toLocaleString()} rows × ${cols.toLocaleString()} columns` }
     }
     const { rows } = tableShape(text)
-    return rows > 1 ? `${rows.toLocaleString()} lines · ${tail}` : tail
+    return rows > 1 ? { charsLabel, detail: `${rows.toLocaleString()} lines` } : { charsLabel, detail: null }
   }
   // Live document text for the edited state, via the save path's own serialization.
   const liveText = useMemo(() => {
@@ -538,7 +520,7 @@ export function EditorOverlay({ clip, timeFormat, getItem, getItemPreview, getIm
   // Clean means stored: the footer matches the main window until the first keystroke, then it
   // follows the live document (which is also what a save would write). One serialization for both
   // halves of the dirty label, so rows and characters can never disagree with each other.
-  const countLabel = !dirty && storedText != null ? countFor(storedText, storedText.length) : countFor(liveText, liveText.length)
+  const count = !dirty && storedText != null ? countParts(storedText, storedText.length) : countParts(liveText, liveText.length)
   if (!editor) return null
   const highlight = 'var(--highlight)'
   // The stylesheet floats this bar at the bottom of the window, over the footer. Keep it in the
@@ -728,9 +710,25 @@ export function EditorOverlay({ clip, timeFormat, getItem, getItemPreview, getIm
           {/* Outside the scrolling sheet: the count, save state and keycaps stay visible on a long clip. */}
           <div className="editor-foot">
             <span className="t-meta">
-              {readOnlyPreview && preview
-                ? `Showing ${preview.previewRows.toLocaleString()} of ${preview.totalRows.toLocaleString()} rows · ${preview.totalChars.toLocaleString()} characters total`
-                : countLabel}
+              {readOnlyPreview && preview ? (
+                <>
+                  Showing {preview.previewRows.toLocaleString()} of{' '}
+                  <span className="editor-count-strong">
+                    {preview.totalRows.toLocaleString()} rows
+                    {preview.totalCols > 1 && isTableText(preview.text ?? '') ? ` × ${preview.totalCols.toLocaleString()} columns` : ''}
+                  </span>{' '}
+                  · {preview.totalChars.toLocaleString()} characters total
+                </>
+              ) : (
+                <>
+                  {count.detail && (
+                    <>
+                      <span className="editor-count-strong">{count.detail}</span> ·{' '}
+                    </>
+                  )}
+                  {count.charsLabel}
+                </>
+              )}
             </span>
             {clip.tags.map((id) => (
               <span key={id} className="chip tag">
