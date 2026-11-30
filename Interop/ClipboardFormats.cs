@@ -71,6 +71,17 @@ namespace Clip.Interop
         };
 
         /// <summary>
+        /// When the copy carries Biff12 (an Excel range), these are older or picture renderings of the same
+        /// cells. Each one is rendered on Excel's UI thread when asked for, so they are never asked for: Excel
+        /// pastes back from Biff12, other apps from HTML/RTF/CSV/text, which are all still kept.
+        /// </summary>
+        static readonly HashSet<string> SheetDuplicates = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "Biff8", "Biff5", "SymbolicLink", "Dif", "XML Spreadsheet",
+            "DeviceIndependentBitmap", "DeviceIndependentBitmapV5", // synthesized from a bitmap Excel must draw
+        };
+
+        /// <summary>
         /// UTF-16 byte size of the current CF_UNICODETEXT without copying it, or -1 when there is
         /// none / the clipboard stayed locked. Lets the capture refuse a 10L-row range BEFORE
         /// Clipboard.GetText allocates a 600 MB string that would hitch the UI and risk an OOM.
@@ -105,6 +116,7 @@ namespace Clip.Interop
                 var skip = ignored != null
                     ? new HashSet<string>(ignored, StringComparer.OrdinalIgnoreCase)
                     : Ignored;
+                bool sheet = IsClipboardFormatAvailable(NativeMethods.RegisterClipboardFormat("Biff12"));
                 for (uint f = EnumClipboardFormats(0); f != 0; f = EnumClipboardFormats(f))
                 {
                     if (IsSkippedType(f)) continue;
@@ -112,6 +124,7 @@ namespace Clip.Interop
                     if (name == null || skip.Contains(name)) continue;
                     // Before GetClipboardData: that call is what makes the owner render the format.
                     if (OlePlumbing.Contains(name)) continue;
+                    if (sheet && SheetDuplicates.Contains(name)) continue;
 
                     // Size first: a 100 MB audio blob must be refused by the budget, never copied into memory
                     // only to be thrown away.
@@ -302,7 +315,10 @@ namespace Clip.Interop
         /// </summary>
         internal static bool Write(Action set, string expectedFormat)
         {
-            if (!WithClipboardRetry(set)) return false;
+            // One attempt: every caller passes WPF's SetDataObject, which already retries for ~2 s; wrapping it
+            // in our own 5x loop could freeze the UI thread for ~10 s while another app holds the clipboard.
+            try { set(); }
+            catch (COMException) { return false; } // still owned by another process after WPF's own retries
             try
             {
                 return System.Windows.Clipboard.ContainsData(expectedFormat);
@@ -400,6 +416,10 @@ namespace Clip.Interop
 
         [DllImport("user32.dll")]
         static extern uint EnumClipboardFormats(uint format);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        static extern bool IsClipboardFormatAvailable(uint format);
 
         [DllImport("user32.dll", SetLastError = true)]
         static extern IntPtr GetClipboardData(uint uFormat);

@@ -471,20 +471,23 @@ namespace Clip.Core
 
         /// <summary>
         /// True when the quote at <paramref name="open"/> opens a quoted field. Excel only quotes a field that
-        /// contains a tab or a line break, so a leading quote without one is literal data (a cell that merely
-        /// starts with a quotation mark) and must not swallow the next cell.
+        /// contains a tab or a line break (an in-cell break is a bare LF), so the FIRST unescaped quote must close
+        /// it and be followed by a tab, line break or the end. A span holding both a tab and a CR crosses a row
+        /// end, so the opener was literal data (two ditto-mark cells); stopping there keeps the scan O(row).
         /// </summary>
         internal static bool HasClosingQuote(string s, int open)
         {
-            bool quotedContent = false;
+            bool quotedContent = false, tab = false, cr = false;
             for (int i = open + 1; i < s.Length; i++)
             {
                 char c = s[i];
+                if (c == '\t') tab = true;
+                if (c == '\r') cr = true;
+                if (tab && cr) return false;
                 if (c == '\t' || c == '\r' || c == '\n') quotedContent = true;
                 if (c != '"') continue;
                 if (i + 1 < s.Length && s[i + 1] == '"') { i++; continue; }
-                if (!quotedContent) return false;
-                if (i + 1 == s.Length || s[i + 1] == '\t' || s[i + 1] == '\r' || s[i + 1] == '\n') return true;
+                return quotedContent && (i + 1 == s.Length || s[i + 1] == '\t' || s[i + 1] == '\r' || s[i + 1] == '\n');
             }
             return false;
         }

@@ -381,12 +381,13 @@ export function overflowTitle(e: ReactMouseEvent<HTMLElement>): void {
     el.removeAttribute('title')
     return
   }
-  // A wrapped-but-complete body is taller than one line yet not clipped:
-  // only a real overflow on either axis earns the tooltip.
-  const clipped = el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1
-  if (clipped) el.title = full
+  if (isClipped(el)) el.title = full
   else el.removeAttribute('title')
 }
+
+/** A wrapped-but-complete body is taller than one line yet not clipped: only a real overflow on either axis counts. */
+export const isClipped = (el: HTMLElement): boolean =>
+  el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1
 
 /** A stale hover title must never survive the pointer leaving the row. */
 export function clearTitle(e: ReactMouseEvent<HTMLElement>): void {

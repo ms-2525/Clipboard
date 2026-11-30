@@ -190,6 +190,9 @@ the v2 page. They are one-liners in `docs\CHECKLIST-archive.md` (§ "Retired 25 
       `Chrome · board-minutes.docx and 2 more`. **Headless page**, fresh agent — not the shell.
 - [ ] **NOT RUN** — [L] `Ctrl+1`–`Ctrl+9` copies the item whose **visible** index is that number (a bare digit is search text), renumbering
       correctly after search, tab switch and filter. Code path present; no post-fix live pass.
+- [ ] **NOT RUN** — [U] The orange `N lines` / `R rows × C columns` beside `chars` shows ONLY when the row
+      cannot show the whole clip (more to read in the editor); a 2-line clip that fits shows `chars` alone.
+      Automated half: `e2e\rowcounts.spec.ts` (no count on any row that fits). Owner screen check pending.
 - [ ] **NOT RUN** — [U] A 1-line clip is shorter than a 10-line row, a 30-line clip clamps at 10, and the
       outside tooltip still carries the full text (auto-fit, not a fixed row size). No fresh visual.
 - [ ] **NOT RUN** — [L] Mixed-height virtualizer: 1,000 items, scroll with no jump, selection stays on

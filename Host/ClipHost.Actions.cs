@@ -57,6 +57,8 @@ namespace Clip.Host
 
             var delIds = found.Select(e => e.id).ToList();
             _store.DeleteMany(delIds);
+            // The page can undo only the latest batch; older snapshots would sit in RAM all day.
+            _deleted.Clear();
             foreach (var (id, item) in found)
             {
                 _deleted[id] = item;
@@ -190,22 +192,26 @@ namespace Clip.Host
         }
 
         /// <summary>
-        /// Global Ctrl+Shift+V: paste the newest history row as plain text into the app that already
+        /// Global Ctrl+Shift+V: paste what is on the clipboard NOW as plain text into the app that already
         /// has focus, without ever showing the shell. Images and empty bodies do nothing by design.
+        /// Not the newest history row: a copy that was not saved (too large, within the capture debounce)
+        /// would paste an older clip and overwrite the user's live copy.
         /// </summary>
         public void PasteLatestPlain()
         {
             ClipboardItem item;
             try
             {
+                // Over the history text limit: refuse before GetText copies hundreds of MB from Excel.
+                if (LargeClipPolicy.IsTooLargePeek(ClipboardFormats.PeekUnicodeTextBytes(), _cfg.MaxTextBytes)) return;
+                string text = System.Windows.Clipboard.GetText();
+                if (string.IsNullOrEmpty(text)) return;
                 var recent = _store.GetRecent(1);
-                if (recent.Count == 0) return;
-                item = ReadFullItem(_dbPath, recent[0].Id);
-                if (item == null) return;
-                if (string.Equals(item.Kind, "image", StringComparison.OrdinalIgnoreCase)) return;
-                if (string.IsNullOrEmpty(item.Text)) return;
+                item = recent.Count > 0 ? ReadFullItem(_dbPath, recent[0].Id) : null;
+                // The newest row is this same copy: reuse it so it is touched to the top; otherwise paste the text alone.
+                if (item == null || item.Text != text) item = new ClipboardItem { Kind = "text", Text = text };
             }
-            catch { return; } // store busy: a hotkey must never throw
+            catch { return; } // clipboard locked or store busy: a hotkey must never throw
 
             IntPtr fg;
             try { fg = NativeMethods.GetForegroundWindow(); }
@@ -240,7 +246,7 @@ namespace Clip.Host
             {
                 uint seq = PasteInjector.CopyAndPastePlain(item);
                 SuppressCapture?.Invoke(seq);
-                TouchAndNotify(item.Id);
+                if (item.Id > 0) TouchAndNotify(item.Id);
             }
             catch { } // intentional: a global hotkey never opens the shell to report
         }

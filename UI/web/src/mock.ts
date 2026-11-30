@@ -160,12 +160,14 @@ export function createMockHost(): Host {
     __mockGetThumbCalls?: number
     __mockGetThumbIds?: number[]
     __mockHideCalls?: number
+    __mockPasteIds?: number[]
   }
   counter.__mockGetItemCalls = 0
   counter.__mockGetItemIds = []
   counter.__mockGetThumbCalls = 0
   counter.__mockGetThumbIds = []
   counter.__mockHideCalls = 0
+  counter.__mockPasteIds = []
   const deleted: { clip: ClipItem; index: number }[] = []
   const listeners = new Set<(event: HostEvent) => void>()
   let tabs: HostTab[] = MOCK_TABS.map((tab) => ({ ...tab }))
@@ -376,7 +378,10 @@ export function createMockHost(): Host {
       }
       return wait(undefined)
     },
-    paste: async () => wait({ pasted: false, error: 'Paste is not wired yet' }),
+    paste: async ({ id }: { id: number }) => {
+      counter.__mockPasteIds?.push(id) // e2e reads which clip a paste asked for
+      return wait({ pasted: false, error: 'Paste is not wired yet' })
+    },
     delete: async ({ id, ids }: { id?: number; ids?: number[] }) => {
       const wanted = Array.isArray(ids) && ids.length > 0 ? ids : typeof id === 'number' ? [id] : []
       if (wanted.length === 0) throw new Error('Clip not found')

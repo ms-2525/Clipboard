@@ -8,7 +8,7 @@ namespace Clip.Interop
     internal sealed class HotKeyWindow : IDisposable
     {
         const int WM_HOTKEY = 0x0312;
-        const uint MOD_ALT = 1, MOD_CONTROL = 2, MOD_SHIFT = 4, MOD_WIN = 8;
+        const uint MOD_ALT = 1, MOD_CONTROL = 2, MOD_SHIFT = 4, MOD_WIN = 8, MOD_NOREPEAT = 0x4000;
 
         readonly HwndSource _src;
         readonly Action _pressed;
@@ -28,7 +28,7 @@ namespace Clip.Interop
             _maskModifier = (mods & (MOD_ALT | MOD_WIN)) != 0;
             // A modifier-less or key-less binding is a settings error, not something to silently register.
             if (mods != 0 && vk != 0)
-                Registered = RegisterHotKey(_src.Handle, 1, mods, vk);
+                Registered = RegisterHotKey(_src.Handle, 1, mods | MOD_NOREPEAT, vk); // a held combo fires once, never types stray keys
 
             _src.AddHook(Hook);
         }

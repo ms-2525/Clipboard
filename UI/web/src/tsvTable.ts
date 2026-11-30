@@ -17,17 +17,21 @@
  * Cells and rows are built through the DOM, so text can never be read as markup.
  */
 
-/** Excel only quotes a field that holds a tab or a line break; a leading quote without one is literal data. */
+/** Excel only quotes a field that holds a tab or a line break; the first unescaped quote must close it. A span with both a tab and a CR crosses a row end, so the opener was literal data (ditto marks). */
 function hasClosingQuote(s: string, open: number): boolean {
   let quotedContent = false
+  let tab = false
+  let cr = false
   for (let i = open + 1; i < s.length; i++) {
     const c = s[i]
+    if (c === '\t') tab = true
+    if (c === '\r') cr = true
+    if (tab && cr) return false
     if (c === '\t' || c === '\r' || c === '\n') quotedContent = true
     if (c !== '"') continue
     if (i + 1 < s.length && s[i + 1] === '"') { i++; continue }
-    if (!quotedContent) return false
     const next = i + 1 === s.length ? '' : s[i + 1]
-    if (next === '' || next === '\t' || next === '\r' || next === '\n') return true
+    return quotedContent && (next === '' || next === '\t' || next === '\r' || next === '\n')
   }
   return false
 }

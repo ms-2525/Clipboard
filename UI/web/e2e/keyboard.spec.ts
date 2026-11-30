@@ -417,6 +417,17 @@ test('Enter and F2 work while the search box has focus', async ({ page }) => {
   await expect(page.locator('.editor-overlay')).toHaveCount(0)
 })
 
+test('Enter typed before the search answers pastes a hit, never a stale row', async ({ page }) => {
+  // No typing delay: Enter lands inside the 120 ms debounce, while the unfiltered Inbox is still on screen.
+  await page.keyboard.type('reconciliation') // row 03: the stale 1st row would not match
+  await page.keyboard.press('Enter')
+  await expect(toast(page)).toContainText('Copied instead')
+  const pasted = await page.evaluate(() => (window as unknown as { __mockPasteIds: number[] }).__mockPasteIds)
+  expect(pasted).toHaveLength(1)
+  const row = page.locator(`.row[data-id="${pasted[0]}"]`)
+  await expect(row).toContainText(/reconciliation/i)
+})
+
 test('Left/Right from the tab strip itself change one tab, not two', async ({ page }) => {
   await page.locator('[role="tab"][aria-selected="true"]').focus()
   await page.keyboard.press('ArrowRight')

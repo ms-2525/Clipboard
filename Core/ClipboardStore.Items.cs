@@ -506,12 +506,20 @@ ORDER BY sort_seq DESC, id DESC LIMIT $m";
         {
             try
             {
-                long freelist = 0, pageSize = 4096;
+                long freelist = 0, pageSize = 4096, pages = 0;
                 using (var cmd = _conn.CreateCommand())
                 {
                     cmd.CommandText = "PRAGMA freelist_count";
                     freelist = Convert.ToInt64(cmd.ExecuteScalar());
                 }
+                using (var cmd = _conn.CreateCommand())
+                {
+                    cmd.CommandText = "PRAGMA page_count";
+                    pages = Convert.ToInt64(cmd.ExecuteScalar());
+                }
+                // VACUUM rewrites the whole file: worth it only once a quarter of it is free, not per deleted clip
+                // (deleting one Excel range from a 500 MB history took seconds of disk work). SQLite reuses the rest.
+                if (freelist * 4 < pages) return;
                 using (var cmd = _conn.CreateCommand())
                 {
                     cmd.CommandText = "PRAGMA page_size";
@@ -538,7 +546,8 @@ ORDER BY sort_seq DESC, id DESC LIMIT $m";
                     // DELETEs only free pages; without this the file (and the Settings meter) stays at its
                     // peak size until new clips reuse the space.
                     using var vacuum = _conn.CreateCommand();
-                    vacuum.CommandText = "VACUUM";
+                    // VACUUM builds its copy in the temp store: on disk, not a second copy of the DB in RAM.
+                    vacuum.CommandText = "PRAGMA temp_store=FILE; VACUUM; PRAGMA temp_store=MEMORY;";
                     vacuum.ExecuteNonQuery();
 
                     // VACUUM rewrites the database through the WAL, so on its own it never shrinks the pair the

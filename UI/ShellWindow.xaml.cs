@@ -98,6 +98,12 @@ namespace Clip.UI
                 // compromised page cannot turn the shell into a permission prompt.
                 Web.CoreWebView2.PermissionRequested += (s, args) => args.State = CoreWebView2PermissionState.Deny;
                 Web.CoreWebView2.DownloadStarting += (s, args) => args.Cancel = true;
+                // A crashed or hung page renderer would leave a blank window until restart: reload it.
+                Web.CoreWebView2.ProcessFailed += (s, args) =>
+                {
+                    if (args.ProcessFailedKind is CoreWebView2ProcessFailedKind.RenderProcessExited or CoreWebView2ProcessFailedKind.RenderProcessUnresponsive)
+                        try { Web.CoreWebView2?.Reload(); } catch (Exception ex) { App.LogCrash("webview", ex); } // best effort; logged
+                };
 
                 _host = new ClipHost(Web, _store, _cfg, _dbPath, () => _returnTarget, HideForPaste, ShowAfterPaste, _modals, _previewToast);
 

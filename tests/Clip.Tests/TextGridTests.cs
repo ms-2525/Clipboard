@@ -40,6 +40,18 @@ namespace Clip.Tests
         public void SingleCell_IsNotTabular() => Assert.False(TextGrid.IsTabular("A1"));
 
         [Fact]
+        public void DittoMarkCells_StayLiteral_AndKeepEveryRow()
+        {
+            // Excel writes a lone " cell unquoted; two of them must not pair up across rows.
+            var rows = TextGrid.ParseRows("Rent\t\"\t5000\r\nSalary\t\"\t9000\r\nTotal\t\t14000\r\n");
+            Assert.Equal(3, rows.Count);
+            Assert.Equal(new[] { "Salary", "\"", "9000" }, rows[1]);
+            // A real Excel quoted cell (in-cell LF, doubled quote) is still one cell.
+            var quoted = TextGrid.ParseRows("\"a\"\"b\nc\"\tx\r\n");
+            Assert.Equal(new[] { "a\"b\nc", "x" }, quoted[0]);
+        }
+
+        [Fact]
         public void TwoByTwo_KeepsBothRowsAndCells()
         {
             var grid = TextGrid.Format("101\t102\r\n201\t202\r\n", 5);

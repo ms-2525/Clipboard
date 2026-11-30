@@ -4,15 +4,34 @@ import { useVirtualizer } from '@tanstack/react-virtual'
 import type { ClipBody, ClipItem, ItemPreview } from './host'
 import { formatStamp, dateBucket, type TimeFormat } from './format'
 import { IconEmptyStack, IconImage, IconPin } from './icons'
-import { isRich, loadBody, loadPreview, overflowTitle, clearTitle, RowBody, pathsOf } from './rich'
+import { isRich, isClipped, loadBody, loadPreview, overflowTitle, clearTitle, RowBody, pathsOf } from './rich'
 import { isTableText, tableShape } from './tsvTable'
 
 /**
- * Exact line / grid totals after the character count, in orange. Non-truncated rows read
- * their own text (exact); truncated rows read the cached preview head (exact totals, no
- * full body). One-liners stay chars-only. Returns null while a truncated head is loading.
+ * Exact line / grid totals after the character count, in orange — shown ONLY while the row
+ * body is cut off, i.e. there is more to see in the editor. Non-truncated rows read their own
+ * text (exact); truncated rows read the cached preview head (exact totals, no full body).
  */
 function FooterCounts({ clip, getItemPreview }: { clip: ClipItem; getItemPreview?: (id: number, maxRows?: number) => Promise<ItemPreview | null> }) {
+  const selfRef = useRef<HTMLSpanElement>(null)
+  const [clipped, setClipped] = useState(false)
+  useLayoutEffect(() => {
+    const body = selfRef.current?.closest('.row-content')?.querySelector<HTMLElement>('.row-body')
+    if (!body) return
+    // The body swaps plain → rich and re-wraps on window resize: re-measure whenever it changes size.
+    const check = () => {
+      const text = body.querySelector<HTMLElement>('.row-text')
+      setClipped(!!text && isClipped(text))
+    }
+    check()
+    const observer = new ResizeObserver(check)
+    observer.observe(body)
+    return () => observer.disconnect()
+  }, [clip.id])
+  return <span ref={selfRef}>{clipped && <FooterTotals clip={clip} getItemPreview={getItemPreview} />}</span>
+}
+
+function FooterTotals({ clip, getItemPreview }: { clip: ClipItem; getItemPreview?: (id: number, maxRows?: number) => Promise<ItemPreview | null> }) {
   const [head, setHead] = useState<ItemPreview | null>(null)
   const truncated = clip.truncated && !clip.hasImage && clip.kind !== 'files' && !!clip.text
   useEffect(() => {

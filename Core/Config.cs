@@ -195,7 +195,13 @@ namespace Clip.Core
             // Write beside the target, then rename: a crash mid-write leaves the previous config intact
             // instead of a truncated file that resets every setting on the next start.
             string tmp = FilePath + ".tmp";
-            File.WriteAllText(tmp, JsonSerializer.Serialize(this, Context.Config));
+            // Flushed to disk before the rename: after a power cut a zero-filled config would fall back to the
+            // default MaxItems and the next capture's cap would delete the history above it.
+            using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                JsonSerializer.Serialize(fs, this, Context.Config);
+                fs.Flush(true);
+            }
             File.Move(tmp, FilePath, overwrite: true);
         }
     }

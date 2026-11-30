@@ -61,7 +61,8 @@ namespace Clip
         /// </summary>
         void LogFatalErrors()
         {
-            DispatcherUnhandledException += (s, e) => LogCrash("dispatcher", e.Exception);
+            // Handled: one failed UI action must not end the tray app and silently stop capture for the day.
+            DispatcherUnhandledException += (s, e) => { LogCrash("dispatcher", e.Exception); e.Handled = true; };
             AppDomain.CurrentDomain.UnhandledException += (s, e) => LogCrash("appdomain", e.ExceptionObject as Exception);
             System.Threading.Tasks.TaskScheduler.UnobservedTaskException += (s, e) => LogCrash("task", e.Exception);
         }

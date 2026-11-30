@@ -57,6 +57,10 @@ namespace Clip.Interop
         [return: MarshalAs(UnmanagedType.Bool)]
         static extern bool ShowWindow(IntPtr hwnd, int command);
 
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        static extern bool IsIconic(IntPtr hwnd);
+
         const int SW_RESTORE = 9;
 
         /// <summary>
@@ -77,7 +81,8 @@ namespace Clip.Interop
                 && AttachThreadInput(self, foregroundThread, true);
             try
             {
-                ShowWindow(hwnd, SW_RESTORE);
+                // Only a minimized window: SW_RESTORE would also un-maximize Excel/Tally.
+                if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
                 BringWindowToTop(hwnd);
                 SetForegroundWindow(hwnd);
             }

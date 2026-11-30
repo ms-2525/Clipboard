@@ -572,6 +572,13 @@ export default function App() {
   }, [visible, selectedIds, anchorId])
 
   const selected = visible.find((clip) => clip.id === selectedId) ?? null
+  // The editor stays on the clip it was opened on: a capture while hidden or a search reload after a save
+  // moves the selection, and the editor (and its Save) must not follow it to another clip.
+  const [editorPin, setEditorPin] = useState<ClipItem | null>(null)
+  useEffect(() => {
+    setEditorPin((pinned) => (editorOpen ? pinned ?? selected ?? null : null))
+  }, [editorOpen, selected]) // `pinned ??` keeps the first clip: later selection changes never retarget it
+  const editorClip = editorPin && (searched.find((clip) => clip.id === editorPin.id) ?? items.find((clip) => clip.id === editorPin.id) ?? editorPin)
   const activeTab = tabs.find((entry) => entry.id === tab)
   const tabLabel = images ? 'Images' : (activeTab?.label ?? 'Inbox')
   const tabCount = images ? (found?.query === 'tag:image' ? found.total : imageCount) : (activeTab?.count ?? visible.length)
@@ -1099,7 +1106,7 @@ export default function App() {
    * Per-tab cursor memory is cleared so every tab starts at its 1st row again.
    */
   const resetToMain = useCallback(() => {
-    setEditorOpen(false)
+    // The editor stays open: closing it here threw away unsaved edits after a >5 s trip to Excel.
     setSettingsOpen(false)
     setConfirm(null)
     setRowMenu(null)
@@ -1178,6 +1185,19 @@ export default function App() {
     return () => window.clearTimeout(timer)
   }, [status])
 
+  // Typed text whose results have not arrived yet: the list on screen still belongs to the old query, so a quick
+  // Enter / Ctrl+digit is held and runs on the new results instead of pasting an unrelated row into Excel or Tally.
+  const searchPending = search.trim() !== '' && found?.query !== search.trim()
+  const pendingPaste = useRef<{ index: number | null; plain: boolean } | null>(null)
+  useEffect(() => { pendingPaste.current = null }, [search]) // edited text after Enter: the held paste is void
+  useEffect(() => {
+    const want = pendingPaste.current
+    if (!want || searchPending) return
+    pendingPaste.current = null
+    const clip = want.index == null ? selected : visible[want.index]
+    if (clip) void pasteItem(clip, want.plain)
+  }, [searchPending, selected, visible, pasteItem])
+
   useClipboardKeys({
     enabled: !editorOpen && !settingsOpen && confirm == null && !tabOverlay && rowMenu == null && countMenu == null && moveClip == null && tagClip == null && infoClip == null && storageNotice == null,
     rows: visible,
@@ -1192,7 +1212,10 @@ export default function App() {
     onSection: jumpSection,
     onMoveTab: moveToAdjacentTab,
     onTab: cycleTab,
-    onPaste: (clip, plain) => void pasteItem(clip, plain),
+    onPaste: (clip, plain) => {
+      if (searchPending) pendingPaste.current = { index: clip === selected ? null : visible.indexOf(clip), plain }
+      else void pasteItem(clip, plain)
+    },
     onEdit: () => selected && setEditorOpen(true),
     onOpenDefault: () => {
       if (selected && selected.kind !== 'files') void openInApp(selected)
@@ -1788,22 +1811,23 @@ export default function App() {
         onClose={() => setStorageNotice(null)}
       />
 
-      {editorOpen && selected && (
+      {editorOpen && editorClip && (
         <EditorOverlay
-          clip={selected}
+          key={editorClip.id}
+          clip={editorClip}
           timeFormat={timeFormat}
           getItem={host.getItem}
           getItemPreview={host.getItemPreview}
           getImage={host.getImage ?? host.getThumb}
-          onSave={(html, text) => host.saveEditor({ id: selected.id, html, text })}
-          onSaveAs={(format) => saveClip(selected, format)}
-          onOpenInApp={() => openInApp(selected)}
-          onReOcr={selected.kind === 'image' ? () => host.reOcr({ id: selected.id }) : undefined}
+          onSave={(html, text) => host.saveEditor({ id: editorClip.id, html, text })}
+          onSaveAs={(format) => saveClip(editorClip, format)}
+          onOpenInApp={() => openInApp(editorClip)}
+          onReOcr={editorClip.kind === 'image' ? () => host.reOcr({ id: editorClip.id }) : undefined}
           onSaved={() => {
             // The row is still mounted with the pre-edit body; drop it before the reload.
-            forgetBody(selected.id)
+            forgetBody(editorClip.id)
             void reload()
-            showToast('Clip saved', `${selected.app} · ${selected.title}`)
+            showToast('Clip saved', `${editorClip.app} · ${editorClip.title}`)
           }}
           onClose={() => setEditorOpen(false)}
         />
