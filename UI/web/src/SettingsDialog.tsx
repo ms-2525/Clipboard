@@ -643,9 +643,6 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
                             <Slider.Thumb className="slider-thumb" />
                           </Slider.Root>
                           <span className="set-value">{notifHeight} px</span>
-                          <button className="btn ghost sm" onClick={onPreviewToast} type="button">
-                            Preview
-                          </button>
                         </div>
                         <div className="set-row">
                           <div className="grow">
@@ -655,6 +652,15 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
                           <Switch.Root className="switch" checked={mainMonitorOnly} onCheckedChange={setMainMonitorOnly} aria-label="Show on main monitor only">
                             <span className="thumbdot" />
                           </Switch.Root>
+                        </div>
+                        <div className="set-row">
+                          <div className="grow">
+                            <div className="label">Preview toast</div>
+                            <div className="t-sec">Shows the real native toast — each click shows the next case.</div>
+                          </div>
+                          <button className="btn ghost sm" onClick={onPreviewToast} type="button">
+                            Preview
+                          </button>
                         </div>
                       </div>
                     </>

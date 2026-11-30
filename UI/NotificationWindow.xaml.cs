@@ -253,8 +253,11 @@ namespace Clip.UI
             double capH = Math.Min(n.Height, target.DipHeight - EdgeGap * 2);
             if (ThumbImg.Visibility == Visibility.Visible)
             {
-                ThumbImg.MaxWidth = capW;
-                ThumbImg.MaxHeight = Math.Max(60, capH - 90);
+                // Box math lives in Core.ToastLayout and is unit-tested: keep this call,
+                // don't re-inline the numbers here.
+                var (imgMaxW, imgMaxH) = ToastLayout.ImageBounds(capW, capH);
+                ThumbImg.MaxWidth = imgMaxW;
+                ThumbImg.MaxHeight = imgMaxH;
             }
             MeasureRoot(capW);
             double width = Math.Min(capW, Math.Max(ToastMinWidth, Math.Ceiling(Root.DesiredSize.Width)));

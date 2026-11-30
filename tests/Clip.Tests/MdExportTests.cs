@@ -305,12 +305,41 @@ namespace Clip.Tests
         }
 
         [Fact]
+        public void Extract_RawExcelEnvelopeWithHardcodedOffsets_YieldsFragment()
+        {
+            // No Wrap() anywhere: the offsets below were computed by hand. If Wrap ever
+            // emits different header names and Extract follows it, this literal still guards
+            // the real Excel shape.
+            string envelope = "Version:1.0\r\nStartHTML:0000000107\r\nEndHTML:0000000236\r\n"
+                + "StartFragment:0000000139\r\nEndFragment:0000000204\r\n\r\n"
+                + "<html><body><!--StartFragment-->"
+                + "<table><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr>"
+                + "<!--EndFragment--></body></html>";
+            string md = HtmlToMarkdown.Convert(Clip.Interop.HtmlFragment.Extract(envelope));
+            Assert.Equal("| a | b |\n| --- | --- |\n| c | d |\n", md);
+        }
+
+        [Fact]
+        public void Extract_BareFragmentWithoutHeader_ConvertsAnyway()
+        {
+            // No CF_HTML header at all: the whole body is the fragment (sloppy-producer path).
+            var item = TextItem("IGNORED\tTSV\r\n1\t2\r\n",
+                "<table><tr><td>bare</td><td>frag</td></tr><tr><td>1</td><td>2</td></tr></table>");
+            var r = ClipExport.Prepare(item, new List<string>(), "md");
+            Assert.True(r.Ok);
+            Assert.Contains("| bare | frag |", Utf8(r.Bytes));
+            Assert.DoesNotContain("IGNORED", Utf8(r.Bytes));
+        }
+
+        [Fact]
         public void Convert_KnownLimit_NestedTable_SplitsOuterCell()
         {
+            // Bug tripwire: the first inner </td> pops the OUTER cell early, gluing
+            // "outer"+"inner", and the stranded tail collapses to one root run. Words kept,
+            // shape wrong. A real nesting fix must flip this exact string.
             string md = HtmlToMarkdown.Convert(
                 "<table><tr><td>outer<table><tr><td>inner</td></tr></table>after</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table>");
-            Assert.Contains("inner", md);
-            Assert.Contains("outer", md); // shape wrong, words kept
+            Assert.Equal("| outerinner |\n| --- |\n\nafterbcd\n", md);
         }
 
         // ---- F. TryOpenMarkdown: Open-in-app .md decision -------------------------------
@@ -331,8 +360,7 @@ namespace Clip.Tests
             string md = ClipExport.TryOpenMarkdown(
                 WrapTable("<tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr>"),
                 "a\tb\r\nc\td\r\n", new List<string> { "Biff12" }, "sheet");
-            Assert.NotNull(md);
-            Assert.Contains("| a | b |", md);
+            Assert.Equal("| a | b |\n| --- | --- |\n| c | d |\n", md);
         }
 
         [Fact]
@@ -371,6 +399,250 @@ namespace Clip.Tests
         {
             Assert.Null(ClipExport.TryOpenMarkdown(null, "just words", new List<string>(), "text"));
             Assert.Null(ClipExport.TryOpenMarkdown(null, null, new List<string>(), "text"));
+        }
+
+        // ---- H. ResolveOpen: Open-in-app decision for EVERY kind ------------------------------
+
+        [Fact]
+        public void ResolveOpen_HtmlTable_ReturnsStyledHtml()
+        {
+            var item = TextItem("a\tb\r\nc\td\r\n",
+                HtmlFragment.Wrap("<table><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table>"));
+            var r = ClipExport.ResolveOpen(item, new List<string>());
+            Assert.True(r.Ok);
+            Assert.Equal(".html", r.Extension);
+            string body = Utf8(r.Bytes);
+            Assert.Contains("border-collapse", body);
+            Assert.Contains("<table>", body);
+            Assert.Contains(ClipExport.ProductStem, body);
+        }
+
+        [Fact]
+        public void ResolveOpen_ProseHtml_ReturnsMarkdown()
+        {
+            var item = TextItem("Title\nbody\n", HtmlFragment.Wrap("<h1>Title</h1><p>body</p>"));
+            var r = ClipExport.ResolveOpen(item, new List<string>());
+            Assert.True(r.Ok);
+            Assert.Equal(".md", r.Extension);
+            Assert.Contains("# Title", Utf8(r.Bytes));
+        }
+
+        [Fact]
+        public void ResolveOpen_TsvGridNoHtml_ReturnsMarkdownTable()
+        {
+            var r = ClipExport.ResolveOpen(TextItem("a\tb\r\nc\td\r\n"), new List<string>());
+            Assert.True(r.Ok);
+            Assert.Equal(".md", r.Extension);
+            Assert.Contains("| a | b |", Utf8(r.Bytes));
+        }
+
+        [Fact]
+        public void ResolveOpen_SpreadsheetTsvNoHtml_ReturnsCsvForExcel()
+        {
+            var r = ClipExport.ResolveOpen(TextItem("a\tb\r\nc\td\r\n"), new List<string> { "Biff12" });
+            Assert.True(r.Ok);
+            Assert.Equal(".csv", r.Extension);
+            Assert.Equal(0xEF, r.Bytes[0]);
+        }
+
+        [Fact]
+        public void ResolveOpen_SheetKindWithHtmlTable_ReturnsHtml()
+        {
+            var item = TextItem("a\tb\r\nc\td\r\n",
+                HtmlFragment.Wrap("<table><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table>"),
+                kind: "sheet");
+            var r = ClipExport.ResolveOpen(item, new List<string>());
+            Assert.True(r.Ok);
+            Assert.Equal(".html", r.Extension);
+        }
+
+        [Fact]
+        public void ResolveOpen_RtfOnly_ReturnsRtf()
+        {
+            var item = new ClipboardItem { Kind = "text", Text = "bold plain", Rtf = @"{\rtf1\ansi\b bold\b0 plain}" };
+            var r = ClipExport.ResolveOpen(item, new List<string>());
+            Assert.True(r.Ok);
+            Assert.Equal(".rtf", r.Extension);
+            Assert.StartsWith(@"{\rtf", Utf8(r.Bytes));
+            Assert.Contains("plain", Utf8(r.Bytes));
+        }
+
+        [Fact]
+        public void ResolveOpen_WhitespaceHtmlWithRtf_PrefersRtfOverBlankPage()
+        {
+            var item = new ClipboardItem
+            {
+                Kind = "text",
+                Text = "plain words",
+                Html = HtmlFragment.Wrap("<p>   </p>"),
+                Rtf = @"{\rtf1\ansi\b bold\b0 plain}"
+            };
+            var r = ClipExport.ResolveOpen(item, new List<string>());
+            Assert.True(r.Ok);
+            Assert.Equal(".rtf", r.Extension);
+        }
+
+        [Fact]
+        public void ResolveOpen_WhitespaceHtmlNoRtfNoGrid_KeepsFragmentAsHtml()
+        {
+            var item = TextItem("plain words", HtmlFragment.Wrap("<p>   </p>"));
+            var r = ClipExport.ResolveOpen(item, new List<string>());
+            Assert.True(r.Ok);
+            Assert.Equal(".html", r.Extension);
+            Assert.Contains("<p>   </p>", Utf8(r.Bytes));
+        }
+
+        [Fact]
+        public void ResolveOpen_PlainText_ReturnsTxt()
+        {
+            var r = ClipExport.ResolveOpen(TextItem("just words"), new List<string>());
+            Assert.True(r.Ok);
+            Assert.Equal(".txt", r.Extension);
+            Assert.Equal("just words", Utf8(r.Bytes));
+        }
+
+        [Fact]
+        public void ResolveOpen_FilesKind_IsRefused()
+        {
+            var item = TextItem(@"C:\a.txt", kind: "files");
+            var r = ClipExport.ResolveOpen(item, new List<string> { "FileDrop" });
+            Assert.False(r.Ok);
+            Assert.Contains("file", r.Error);
+        }
+
+        [Fact]
+        public void ResolveOpen_EmptyText_IsRefused()
+        {
+            var r = ClipExport.ResolveOpen(TextItem(""), new List<string>());
+            Assert.False(r.Ok);
+            Assert.Contains("no text", r.Error);
+        }
+
+        [Fact]
+        public void ResolveOpen_ImageKind_ReturnsStoredPngUntouched()
+        {
+            byte[] png = new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00 };
+            var item = new ClipboardItem { Kind = "image", Image = png };
+            var r = ClipExport.ResolveOpen(item, new List<string>());
+            Assert.True(r.Ok);
+            Assert.Equal(".png", r.Extension);
+            Assert.Same(png, r.Bytes);
+        }
+
+        // ---- I. Save-as for image/files kinds ----------------------------------------------
+
+        [Fact]
+        public void Prepare_ImagePng_ReturnsStoredBytesUntouched()
+        {
+            byte[] png = new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00 };
+            var r = ClipExport.Prepare(new ClipboardItem { Kind = "image", Image = png }, new List<string>(), "png");
+            Assert.True(r.Ok);
+            Assert.Equal(".png", r.Extension);
+            Assert.Same(png, r.Bytes);
+        }
+
+        [Fact]
+        public void Prepare_ImageAsTxt_IsRefused()
+        {
+            byte[] png = new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00 };
+            var r = ClipExport.Prepare(new ClipboardItem { Kind = "image", Image = png }, new List<string>(), "txt");
+            Assert.False(r.Ok);
+            Assert.Contains(".png", r.Error);
+        }
+
+        [Fact]
+        public void Prepare_ImageGone_IsRefused()
+        {
+            var r = ClipExport.Prepare(new ClipboardItem { Kind = "image" }, new List<string>(), "auto");
+            Assert.False(r.Ok);
+            Assert.Contains("no longer stored", r.Error);
+        }
+
+        [Fact]
+        public void Prepare_FilesAuto_IsRefused()
+        {
+            var r = ClipExport.Prepare(TextItem(@"C:\a.txt", kind: "files"), new List<string> { "FileDrop" }, "auto");
+            Assert.False(r.Ok);
+        }
+
+        [Fact]
+        public void Prepare_TextAsCsvOrPng_IsRefused()
+        {
+            Assert.False(ClipExport.Prepare(TextItem("x"), new List<string>(), "csv").Ok);
+            Assert.False(ClipExport.Prepare(TextItem("x"), new List<string>(), "png").Ok);
+        }
+
+        [Fact]
+        public void Prepare_Md_PipeDelimitedNoTabs_KnownLimit_StaysRaw()
+        {
+            // Tally's native copy is pipe-delimited with no tabs: today it falls through as
+            // raw paragraphs (no table). A future PSV slice should flip this to a pipe table.
+            var item = TextItem("$pk|$rowkey|$date\r\nPayment-6|bb1e517a-00000001|4-1-2025\r\n");
+            var r = ClipExport.Prepare(item, new List<string>(), "md");
+            Assert.True(r.Ok);
+            Assert.Contains("$pk|$rowkey|$date", Utf8(r.Bytes));
+        }
+
+        // ---- G. Tally regression: $-prefixed sheets and bold Excel headers -------------------
+
+        [Fact]
+        public void Prepare_Md_TallyDollarHeaders_BecomesPipeTable()
+        {
+            var item = TextItem(
+                "$pk\t$rowkey\t$date\r\n" +
+                "Payment-6\tbb1e517a-00000001|6|\t4-1-2025\r\n" +
+                "Sale Gst Non-188\tbb1e517a-000000bc|188|\t4-1-2025\r\n");
+            var r = ClipExport.Prepare(item, new List<string>(), "md");
+            Assert.True(r.Ok);
+            Assert.Equal(
+                "| $pk | $rowkey | $date |\n| --- | --- | --- |\n" +
+                "| Payment-6 | bb1e517a-00000001\\|6\\| | 4-1-2025 |\n" +
+                "| Sale Gst Non-188 | bb1e517a-000000bc\\|188\\| | 4-1-2025 |\n",
+                Utf8(r.Bytes));
+        }
+
+        [Fact]
+        public void Prepare_Md_BoldExcelHeaders_BalancedPerCell()
+        {
+            string html = HtmlFragment.Wrap("<table>"
+                + "<tr><td><b>$pk</b></td><td><b>$rowkey</b></td><td><b>$date</b></td></tr>"
+                + "<tr><td>Payment-6</td><td>bb1e517a-00000001|6|</td><td>4-1-2025</td></tr>"
+                + "</table>");
+            var item = TextItem("$pk\t$rowkey\t$date\r\nPayment-6\tx\t4-1-2025\r\n", html);
+            var r = ClipExport.Prepare(item, new List<string>(), "md");
+            Assert.True(r.Ok);
+            Assert.Equal(
+                "| **$pk** | **$rowkey** | **$date** |\n| --- | --- | --- |\n" +
+                "| Payment-6 | bb1e517a-00000001\\|6\\| | 4-1-2025 |\n",
+                Utf8(r.Bytes));
+        }
+
+        [Fact]
+        public void TryOpenHtml_TableFragment_ReturnsFragment()
+        {
+            string html = HtmlFragment.Wrap("<table><tr><td>a</td></tr></table>");
+            string fragment = ClipExport.TryOpenHtmlFragment(html);
+            Assert.NotNull(fragment);
+            Assert.Contains("<table>", fragment);
+        }
+
+        [Fact]
+        public void TryOpenHtml_UppercaseTableTag_ReturnsFragment()
+        {
+            string html = HtmlFragment.Wrap("<TABLE><TR><TD>a</TD></TR></TABLE>");
+            Assert.NotNull(ClipExport.TryOpenHtmlFragment(html));
+        }
+
+        [Fact]
+        public void TryOpenHtml_NoTable_ReturnsNull()
+        {
+            Assert.Null(ClipExport.TryOpenHtmlFragment(HtmlFragment.Wrap("<p><b>$pk</b> <b>$rowkey</b></p>")));
+            Assert.Null(ClipExport.TryOpenHtmlFragment(HtmlFragment.Wrap("<p>   </p>")));
+            Assert.Null(ClipExport.TryOpenHtmlFragment(null));
+            Assert.Null(ClipExport.TryOpenHtmlFragment(""));
+            // A bare table without the CF_HTML envelope still counts: Extract tolerates the
+            // missing header (sloppy-producer path), and a table is a table.
+            Assert.NotNull(ClipExport.TryOpenHtmlFragment("<table><tr><td>a</td></tr></table>"));
         }
     }
 }

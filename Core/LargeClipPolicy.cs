@@ -33,6 +33,17 @@ namespace Clip.Core
         public static bool IsTooLargePeek(long peekUtf16Bytes, long maxTextBytes) =>
             peekUtf16Bytes >= 0 && peekUtf16Bytes > maxTextBytes;
 
+        /// <summary>
+        /// Excel pre-render estimate: ~20 UTF-16 bytes per cell (10 chars average). A selection far
+        /// past the text budget is refused WITHOUT reading the clipboard, because even asking for the
+        /// byte size forces Excel to render the delayed formats on its UI thread (10-15 s freeze on a
+        /// multi-million-cell range). Division form: never overflows, even on a whole-sheet selection.
+        /// </summary>
+        public const long ExcelBytesPerCellEstimate = 20;
+
+        public static bool IsExcelSelectionTooLarge(long cells, long maxTextBytes) =>
+            cells > 0 && cells > maxTextBytes / ExcelBytesPerCellEstimate;
+
         public static bool IsTextOnly(string text) =>
             text != null && text.Length > TextOnlyChars;
 

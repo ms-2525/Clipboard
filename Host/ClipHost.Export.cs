@@ -114,9 +114,10 @@ namespace Clip.Host
 
         /// <summary>
         /// The editor's "Open in app" (bridge "export" with launch:true). No dialog: the clip is written to a
-        /// temp file and handed to the OS default app. Rich text opens as Markdown (formatting is
-        /// the point), as does a TSV grid without HTML; every other kind reuses the exact Save-as
-        /// bytes, so a file list is refused the same way.
+        /// temp file and handed to the OS default app. A table opens as styled HTML (exactly what
+        /// the editor renders); other rich text opens as Markdown; RTF-only opens as .rtf; a TSV
+        /// grid without HTML opens as a Markdown pipe table; every other kind reuses the exact
+        /// Save-as bytes, so a file list is refused the same way.
         /// </summary>
         internal static object ExportLaunch(ClipboardStore store, string dbPath, long id)
         {
@@ -144,42 +145,18 @@ namespace Clip.Host
                 Id = id,
                 Kind = stored.Kind,
                 Text = store.GetText(id),
+                Html = rich?.Html,
+                Rtf = rich?.Rtf,
                 Image = stored.Image,
                 CapturedAt = CapturedAtOf(dbPath, id)
             };
 
-            string ext = null;
-            byte[] bytes = null;
-            string fragment = null;
-            if (!string.IsNullOrEmpty(rich?.Html))
-            {
-                try { fragment = HtmlFragment.Extract(rich.Html); }
-                catch { fragment = null; } // not a CF_HTML envelope: plain text below still opens
-            }
-            // One resolver for both Save and Open: HTML table first, TSV pipe table for text
-            // grids without HTML (spreadsheets stay on CSV). Null means the .html/auto path owns it.
-            string openMarkdown = ClipExport.TryOpenMarkdown(rich?.Html, item.Text, formats, item.Kind);
-            if (openMarkdown != null)
-            {
-                ext = ".md";
-                bytes = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(openMarkdown);
-            }
-            else if (!string.IsNullOrEmpty(fragment))
-            {
-                // A fragment that converts to nothing (and no TSV grid beside it) keeps the
-                // source HTML so nothing is lost; colours and sizes ride along in the browser.
-                ext = ".html";
-                bytes = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(
-                    "<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<title>" + ClipExport.ProductStem + "</title>\n</head>\n<body>\n"
-                    + fragment + "\n</body>\n</html>");
-            }
-            else
-            {
-                var planned = ClipExport.Prepare(item, formats, "auto");
-                if (!planned.Ok) throw new InvalidOperationException(planned.Error);
-                ext = planned.Extension;
-                bytes = planned.Bytes;
-            }
+            // Every kind decision lives in ClipExport.ResolveOpen (pure, unit-tested): tables open
+            // as styled HTML, prose as Markdown, RTF-only as .rtf, else the Save-as auto bytes.
+            var opened = ClipExport.ResolveOpen(item, formats);
+            if (!opened.Ok) throw new InvalidOperationException(opened.Error);
+            string ext = opened.Extension;
+            byte[] bytes = opened.Bytes;
 
             string dir = Path.Combine(Path.GetTempPath(), ClipExport.ProductStem);
             Directory.CreateDirectory(dir);

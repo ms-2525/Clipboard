@@ -75,6 +75,15 @@ namespace Clip.Core
             // refusing history here still leaves the user's direct paste intact.
             try
             {
+                // Excel fast-path first: even asking for the byte size forces Excel to render the
+                // delayed formats (10-15 s freeze on a 3M+ cell range), so an over-budget selection
+                // skips before the clipboard is touched at all. Any COM hiccup falls through to peek.
+                if (ExcelGuard.ShouldSkip(_cfg.MaxTextBytes))
+                {
+                    _retries = 0;
+                    Skipped?.Invoke($"This copy was not saved: too large (over the {Megabytes(_cfg.MaxTextBytes)} MB text limit). Paste directly from the clipboard.");
+                    return;
+                }
                 long peek = ClipboardFormats.PeekUnicodeTextBytes();
                 if (LargeClipPolicy.IsTooLargePeek(peek, _cfg.MaxTextBytes))
                 {

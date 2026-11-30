@@ -182,6 +182,46 @@ namespace Clip.Core
             return TsvToMarkdown(text);
         }
 
+        /// <summary>Open-in-app decision for EVERY kind, in one testable place (Host only writes the bytes).
+        /// Table → styled .html (browser fidelity); prose rich → .md; RTF-only → .rtf; a leftover
+        /// non-table fragment → plain .html so nothing is lost; otherwise the exact Save-as auto
+        /// bytes (.txt / .csv / .png), so refusals (files, empty, wrong kind) match Save exactly.</summary>
+        internal static ClipExportResult ResolveOpen(ClipboardItem item, IReadOnlyList<string> formats)
+        {
+            string table = TryOpenHtmlFragment(item?.Html);
+            if (table != null) return Ok(KindOf(item, formats), ".html", Utf8.GetBytes(WrapHtml(table)));
+            string md = TryOpenMarkdown(item?.Html, item?.Text, formats, item?.Kind);
+            if (md != null) return Ok(KindOf(item, formats), ".md", Utf8.GetBytes(md));
+            if (!string.IsNullOrEmpty(item?.Rtf)) return Ok(KindOf(item, formats), ".rtf", Utf8.GetBytes(item.Rtf));
+            // Re-extracted (not reused) on purpose: the helpers above swallow hostile offsets as
+            // null, but here even a hostile fragment must survive visibly rather than vanish.
+            string fragment = null;
+            try { fragment = HtmlFragment.Extract(item?.Html ?? ""); }
+            catch { fragment = null; }
+            if (!string.IsNullOrEmpty(fragment)) return Ok(KindOf(item, formats), ".html", Utf8.GetBytes(WrapHtml(fragment)));
+            return Prepare(item, formats, "auto");
+        }
+
+        /// <summary>Temp-file HTML shell: the fragment plus the minimum CSS for a readable grid.</summary>
+        internal static string WrapHtml(string fragment) =>
+            "<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<title>" + ProductStem + "</title>\n"
+            + "<style>body{font-family:sans-serif}table{border-collapse:collapse}td,th{border:1px solid #999;padding:4px 8px;vertical-align:top}</style>\n"
+            + "</head>\n<body>\n" + fragment + "\n</body>\n</html>";
+
+        /// <summary>Open-in-app HTML: the extracted fragment when it carries a real table, else null.
+        /// Grid data opens in the browser exactly as the editor renders it; Markdown pipe tables
+        /// are fragile for wide $-prefixed sheets (viewer math/mark modes, no wrapping), so tables
+        /// never go through .md. Prose rich text still uses <see cref="TryOpenMarkdown"/>.</summary>
+        internal static string TryOpenHtmlFragment(string html)
+        {
+            if (string.IsNullOrEmpty(html)) return null;
+            string fragment;
+            try { fragment = HtmlFragment.Extract(html); }
+            catch { return null; } // sloppy producer offsets: the .md/auto path below still opens
+            if (string.IsNullOrWhiteSpace(fragment)) return null;
+            return fragment.IndexOf("<table", System.StringComparison.OrdinalIgnoreCase) >= 0 ? fragment : null;
+        }
+
         static string ConvertHtmlMarkdown(string html)
         {
             if (string.IsNullOrEmpty(html)) return null;

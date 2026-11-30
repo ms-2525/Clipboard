@@ -31,5 +31,24 @@ namespace Clip.Tests
             Assert.True(LargeClipPolicy.IsTooLarge(new string('a', 6_000_000), 10_000_000));
             Assert.False(LargeClipPolicy.IsTooLarge(new string('a', 1000), 10_000_000));
         }
+
+        [Fact]
+        public void ExcelSelection_OverBudgetSkipsBeforeClipboardRead()
+        {
+            const long tenMb = 10_485_760;
+            Assert.True(LargeClipPolicy.IsExcelSelectionTooLarge(3_748_128, tenMb)); // owner's report
+            Assert.True(LargeClipPolicy.IsExcelSelectionTooLarge(600_000, tenMb));
+            Assert.False(LargeClipPolicy.IsExcelSelectionTooLarge(100_000, tenMb));
+            Assert.False(LargeClipPolicy.IsExcelSelectionTooLarge(0, tenMb));
+            Assert.False(LargeClipPolicy.IsExcelSelectionTooLarge(-5, tenMb));
+        }
+
+        [Fact]
+        public void ExcelSelection_ScalesWithBudgetAndNeverOverflows()
+        {
+            Assert.True(LargeClipPolicy.IsExcelSelectionTooLarge(long.MaxValue / 10, 10_485_760));
+            Assert.False(LargeClipPolicy.IsExcelSelectionTooLarge(524_288, 10_485_760)); // exactly at budget
+            Assert.True(LargeClipPolicy.IsExcelSelectionTooLarge(524_289, 10_485_760));
+        }
     }
 }

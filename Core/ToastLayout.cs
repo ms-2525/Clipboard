@@ -1,0 +1,26 @@
+namespace Clip.Core
+{
+    /// <summary>
+    /// One home for the image-toast box: the toast is capped by the notification
+    /// width/height settings, and the image fills everything except the header chrome.
+    /// Pure functions so the unit tests pin the size — the image toast has been shrunk
+    /// by drive-by edits before, and a red test is the only thing that stops that.
+    /// </summary>
+    public static class ToastLayout
+    {
+        /// <summary>
+        /// Vertical DIP the toast chrome occupies around the image, measured from the XAML:
+        /// root padding 16 (Padding 10,8) + header row ~20 (24px close button, -4 top margin)
+        /// + image top margin 6 = ~42, plus a few DIP slack so the toast stays inside its
+        /// height cap at every DPI. Raising this shrinks every image toast: don't.
+        /// </summary>
+        public const double ImageChromeReserve = 50;
+
+        /// <summary>Below this the toast is a sliver: keep a recognizable thumbnail instead.</summary>
+        public const double ImageMinHeight = 60;
+
+        /// <summary>Image box from the width/height caps after monitor clamping.</summary>
+        public static (double MaxWidth, double MaxHeight) ImageBounds(double capW, double capH) =>
+            (capW, System.Math.Max(ImageMinHeight, capH - ImageChromeReserve));
+    }
+}
