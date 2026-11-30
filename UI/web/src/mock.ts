@@ -1,4 +1,5 @@
 import { makeClips, MOCK_TABS, mockThumb } from './data'
+import { tableShape, takeTopTableRows } from './tsvTable'
 import { REAL_CLIPS } from './realClips'
 import { EXCEL_CLIPS } from './excelClips'
 import { toSettings, type ClipBody, type ClipItem, type Host, type HostEvent, type HostTab, type ItemsQuery, type SearchResult, type SettingsPatch } from './host'
@@ -340,17 +341,16 @@ export function createMockHost(): Host {
       const body = realBodies.get(id)
       const clip = clips.find((entry) => entry.id === id)
       const full = body?.text ?? clip?.text ?? ''
-      const lines = full.split(/\r\n|\r|\n/)
-      if (lines.length > 0 && lines[lines.length - 1] === '') lines.pop()
-      const preview = lines.slice(0, maxRows).join('\n')
-      const firstTabs = (lines[0] ?? '').split('\t').length - 1
+      const { rows, cols } = tableShape(full)
+      const preview = takeTopTableRows(full, maxRows)
+      const { rows: previewRows } = tableShape(preview)
       return wait({
-        text: lines.length > maxRows ? preview + '\n' : preview,
+        text: preview,
         totalChars: full.length,
-        totalRows: lines.length,
-        totalCols: firstTabs > 0 ? firstTabs + 1 : 1,
-        previewRows: Math.min(lines.length, maxRows),
-        truncated: lines.length > maxRows || full.length > preview.length,
+        totalRows: rows,
+        totalCols: cols,
+        previewRows,
+        truncated: previewRows < rows || preview.length < full.length,
       })
     },
     getThumb: async (id: number) => {

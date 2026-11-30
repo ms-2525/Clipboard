@@ -26,6 +26,52 @@ namespace Clip.Tests
         }
 
         [Fact]
+        public void Shape_WidestLine_WhenFirstRowIsShort()
+        {
+            // Excel trims trailing empty cells per row: a short top line must not shrink 10 columns to 5.
+            string text = "a\tb\tc\td\te\n1\t2\t3\t4\t5\t6\t7\t8\t9\t10\n";
+            var (rows, cols) = LargeClipPolicy.Shape(text);
+            Assert.Equal(2, rows);
+            Assert.Equal(10, cols);
+        }
+
+        [Fact]
+        public void Shape_CountsLoneCarriageReturnsAsBreaks()
+        {
+            var (rows, cols) = LargeClipPolicy.Shape("a\tb\rc\td\r");
+            Assert.Equal(2, rows);
+            Assert.Equal(2, cols);
+        }
+        [Fact]
+        public void Shape_QuotedHeaderNewlinesAreData_NotRows()
+        {
+            // The owner's Tally export: two "Additions" headers carry Alt+Enter line breaks.
+            // Naively that is 5 physical lines x 5 first-fragment columns; logically 3 rows x 8.
+            string text =
+                "Sl. No.\tParticulars\tRate\tOpening WDV\t\"Additions 1st Half\n(upto 03/10)\"\t\"Additions 2nd Half\n(after 03/10)\"\tSale\tTotal\n" +
+                "1\tA\t0.00%\t-\t-\t44,20,000\t-\t44,20,000\n" +
+                "2\tB\t0.00%\t1,29,670\t-\t-\t39,355\t90,315\n";
+            var (rows, cols) = LargeClipPolicy.Shape(text);
+            Assert.Equal(3, rows);
+            Assert.Equal(8, cols);
+        }
+
+        [Fact]
+        public void TakeTopRows_NeverCutsInsideAQuotedCell()
+        {
+            string text =
+                "Sl. No.\tParticulars\tRate\tOpening WDV\t\"Additions 1st Half\n(upto 03/10)\"\t\"Additions 2nd Half\n(after 03/10)\"\tSale\tTotal\n" +
+                "1\tA\t0.00%\t-\t-\t44,20,000\t-\t44,20,000\n" +
+                "2\tB\t0.00%\t1,29,670\t-\t-\t39,355\t90,315\n";
+            string head = LargeClipPolicy.TakeTopRows(text, 2);
+            Assert.Contains("(upto 03/10)", head);
+            Assert.Contains("(after 03/10)", head);
+            Assert.Contains("44,20,000", head);
+            Assert.DoesNotContain("90,315", head);
+            Assert.Equal(2, LargeClipPolicy.Shape(head).rows);
+        }
+
+        [Fact]
         public void TooLarge_UsesUtf16Budget()
         {
             Assert.True(LargeClipPolicy.IsTooLarge(new string('a', 6_000_000), 10_000_000));

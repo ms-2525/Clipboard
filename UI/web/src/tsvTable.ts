@@ -10,20 +10,154 @@
  * default 8-character tab stops, so values never sit under their own headers. Handing the cells to a
  * real table lets the browser do the measuring — no padded-width arithmetic of our own.
  *
- * Quoting: a producer that quotes a cell (Excel does, when the cell holds a tab or a line break) also
- * supplies `HTML Format`, so it takes the HTML table path above and never reaches this function. A
- * payload that reaches here has no tabs or line breaks inside a cell, so splitting on the separators
- * is exact. Cells and rows are built through the DOM, so text can never be read as markup.
+ * Quoting: Excel quotes a cell that holds a tab or a line break (Alt+Enter headers such as
+ * "Additions 1st Half\n(upto 03/10)"), so a naive split on newlines counts one header as two rows
+ * and reads the column count from the first fragment only. The parser below follows the same
+ * quoting rule as Core\ClipExport.ParseRows, so the list row, the editor and the toast agree.
+ * Cells and rows are built through the DOM, so text can never be read as markup.
  */
+
+/** Excel only quotes a field that holds a tab or a line break; a leading quote without one is literal data. */
+function hasClosingQuote(s: string, open: number): boolean {
+  let quotedContent = false
+  for (let i = open + 1; i < s.length; i++) {
+    const c = s[i]
+    if (c === '\t' || c === '\r' || c === '\n') quotedContent = true
+    if (c !== '"') continue
+    if (i + 1 < s.length && s[i + 1] === '"') { i++; continue }
+    if (!quotedContent) return false
+    const next = i + 1 === s.length ? '' : s[i + 1]
+    if (next === '' || next === '\t' || next === '\r' || next === '\n') return true
+  }
+  return false
+}
+
+/** Clipboard TSV -> rows of cells, quote-aware. Mirrors Core\ClipExport.ParseRows. */
+export function parseTableRows(s: string): string[][] {
+  const rows: string[][] = []
+  let row: string[] = []
+  let field = ''
+  let i = 0
+  let rowHasContent = false
+  while (i < s.length) {
+    const c = s[i]
+    if (c === '"' && field.length === 0 && hasClosingQuote(s, i)) {
+      i++
+      while (i < s.length) {
+        if (s[i] === '"') {
+          if (i + 1 < s.length && s[i + 1] === '"') { field += '"'; i += 2; continue }
+          i++
+          break
+        }
+        field += s[i]
+        i++
+      }
+      rowHasContent = true
+      continue
+    }
+    if (c === '\t') {
+      row.push(field)
+      field = ''
+      rowHasContent = true
+      i++
+      continue
+    }
+    if (c === '\r' || c === '\n') {
+      row.push(field)
+      field = ''
+      rows.push(row)
+      row = []
+      rowHasContent = false
+      i += (c === '\r' && i + 1 < s.length && s[i + 1] === '\n') ? 2 : 1
+      continue
+    }
+    field += c
+    rowHasContent = true
+    i++
+  }
+  // A single trailing line break ends the last row; it does not add an empty one.
+  if (rowHasContent || field.length > 0 || row.length > 0) {
+    row.push(field)
+    rows.push(row)
+  }
+  return rows
+}
+
+/** Logical shape: rows are Excel rows (a quoted line break stays one cell), cols is the widest row. */
+export function tableShape(text: string): { rows: number; cols: number } {
+  if (!text) return { rows: 0, cols: 0 }
+  if (!text.includes('"')) {
+    const lines = text.split(/\r\n|\r|\n/)
+    if (lines.length > 0 && lines[lines.length - 1] === '') lines.pop()
+    if (lines.length === 0) return { rows: 0, cols: 0 }
+    // The widest line, not the first: Excel trims trailing empty cells per row, so the first
+    // line is often shorter than the sheet and reading only it undercounted the columns.
+    let maxTabs = 0
+    for (const line of lines) {
+      const tabs = line.split('\t').length - 1
+      if (tabs > maxTabs) maxTabs = tabs
+    }
+    return { rows: lines.length, cols: maxTabs > 0 ? maxTabs + 1 : 1 }
+  }
+  if (!text.includes('\t')) {
+    const lines = text.split(/\r\n|\r|\n/)
+    if (lines.length > 0 && lines[lines.length - 1] === '') lines.pop()
+    return { rows: lines.length, cols: 1 }
+  }
+  const rows = parseTableRows(text)
+  if (rows.length === 0) return { rows: 0, cols: 0 }
+  let widest = 0
+  for (const row of rows) if (row.length > widest) widest = row.length
+  return { rows: rows.length, cols: widest === 0 ? 1 : widest }
+}
+
+/** First maxRows LOGICAL rows, ending on a row boundary — never mid-cell. Preserves original bytes. */
+export function takeTopTableRows(text: string, maxRows: number): string {
+  if (!text || maxRows <= 0) return ''
+  if (!text.includes('"')) {
+    const lines = text.split(/\r\n|\r|\n/)
+    const hadTrailing = lines.length > 0 && lines[lines.length - 1] === ''
+    if (hadTrailing) lines.pop()
+    if (lines.length <= maxRows) return text
+    return lines.slice(0, maxRows).join('\n') + '\n'
+  }
+  let found = 0
+  let i = 0
+  let atFieldStart = true
+  while (i < text.length) {
+    const c = text[i]
+    if (c === '"' && atFieldStart && hasClosingQuote(text, i)) {
+      i++
+      while (i < text.length) {
+        if (text[i] === '"') {
+          if (i + 1 < text.length && text[i + 1] === '"') { i += 2; continue }
+          i++
+          break
+        }
+        i++
+      }
+      atFieldStart = false
+      continue
+    }
+    if (c === '\t') { atFieldStart = true; i++; continue }
+    if (c === '\r' || c === '\n') {
+      i += (c === '\r' && i + 1 < text.length && text[i + 1] === '\n') ? 2 : 1
+      if (++found >= maxRows) return text.slice(0, i)
+      atFieldStart = true
+      continue
+    }
+    atFieldStart = false
+    i++
+  }
+  return text
+}
 
 /** The payload's rows of cells, or null when it carries no cell separator (so it is prose). */
 function rowsOf(text: string): string[][] | null {
   if (!text || !text.includes('\t')) return null
-  const lines = text.split(/\r\n|\r|\n/)
-  // A payload ends with one line break; that terminator does not add an empty row.
-  if (lines.length > 0 && lines[lines.length - 1] === '') lines.pop()
-  if (lines.length === 0) return null
-  return lines.map((line) => line.split('\t'))
+  const rows = parseTableRows(text)
+  if (rows.length === 0) return null
+  return rows
 }
 
 /**

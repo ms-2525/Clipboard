@@ -72,37 +72,103 @@ namespace Clip.Core
             return text.Substring(0, cut);
         }
 
-        /// <summary>Cheap shape for the "N rows x M columns" summary: one O(n) char scan, no splits.</summary>
+        /// <summary>
+        /// Cheap shape for the "N rows x M columns" summary. A plain O(n) char scan is exact
+        /// only when no cell is quoted; an Excel header cell with its own line break (Alt+Enter,
+        /// e.g. "Additions 1st Half\n(upto 03/10)") is quoted, and its embedded newline is data,
+        /// not a new row. Counting it naively inflated rows (18 logical rows showing as 20) and
+        /// read columns from the first fragment only (5 instead of 8). Quoted payloads go through
+        /// the same parser the toast/export path uses, so all three agree on what a row is.
+        /// </summary>
         public static (int rows, int cols) Shape(string text)
         {
             if (string.IsNullOrEmpty(text)) return (0, 0);
-            int rows = 1, cols = 1, firstTabs = 0;
-            bool firstLine = true;
-            for (int i = 0; i < text.Length; i++)
+            if (text.IndexOf('"') < 0)
             {
-                char c = text[i];
-                if (c == '\n') { rows++; firstLine = false; }
-                else if (c == '\t' && firstLine) firstTabs++;
+                // No quoted cells: still O(n) with no allocation, but the width is the WIDEST
+                // line, not the first. Excel trims trailing empty cells per row, so the first
+                // line is often shorter than the sheet (a title row, or empties Excel dropped);
+                // reading only it undercounted 10 columns as 5.
+                int rows = 1, tabsThisLine = 0, maxTabs = 0;
+                for (int i = 0; i < text.Length; i++)
+                {
+                    char c = text[i];
+                    if (c == '\r' || c == '\n')
+                    {
+                        if (tabsThisLine > maxTabs) maxTabs = tabsThisLine;
+                        tabsThisLine = 0;
+                        rows++;
+                        if (c == '\r' && i + 1 < text.Length && text[i + 1] == '\n') i++;
+                    }
+                    else if (c == '\t') tabsThisLine++;
+                }
+                // A single trailing line break ends the last row; it does not start a new one.
+                char last = text[text.Length - 1];
+                if (last == '\n' || last == '\r') rows--;
+                else if (tabsThisLine > maxTabs) maxTabs = tabsThisLine;
+                return (rows, maxTabs > 0 ? maxTabs + 1 : 1);
             }
-            // A trailing newline does not start a new row.
-            if (text[text.Length - 1] == '\n') rows--;
-            cols = firstTabs > 0 ? firstTabs + 1 : 1;
-            return (rows, cols);
+            var parsed = ClipExport.ParseRows(text);
+            if (parsed.Count == 0) return (0, 0);
+            int widest = 0;
+            foreach (var row in parsed) if (row.Count > widest) widest = row.Count;
+            return (parsed.Count, widest == 0 ? 1 : widest);
         }
 
         /// <summary>
-        /// Power Query head: the first maxRows physical lines, ending on a row boundary.
-        /// Stops at the maxRows-th newline instead of scanning the whole 50k-row body, so opening
-        /// the editor costs the head only. The full body stays in the DB for paste/export/Open.
+        /// Power Query head: the first maxRows LOGICAL rows, ending on a row boundary.
+        /// The naive cut stopped at the maxRows-th physical newline, so a quoted header cell
+        /// with its own line break split the preview mid-cell. Quoted payloads are scanned
+        /// quote-aware instead, so the head never ends inside a cell. The full body stays in
+        /// the DB for paste/export/Open — only the display is capped.
+        /// Stops at the maxRows-th row instead of scanning the whole 50k-row body, so opening
+        /// the editor costs the head only.
         /// </summary>
         public static string TakeTopRows(string text, int maxRows)
         {
             if (string.IsNullOrEmpty(text) || maxRows <= 0) return string.Empty;
-            int lines = 0;
-            for (int i = 0; i < text.Length; i++)
+            if (text.IndexOf('"') < 0)
             {
-                if (text[i] == '\n' && ++lines >= maxRows)
-                    return text.Substring(0, i + 1);
+                int lines = 0;
+                for (int i = 0; i < text.Length; i++)
+                {
+                    if (text[i] == '\n' && ++lines >= maxRows)
+                        return text.Substring(0, i + 1);
+                }
+                return text;
+            }
+            int found = 0, i2 = 0;
+            bool atFieldStart = true;
+            while (i2 < text.Length)
+            {
+                char c = text[i2];
+                if (c == '"' && atFieldStart && ClipExport.HasClosingQuote(text, i2))
+                {
+                    i2++; // past the opening quote; the closer below ends the skip
+                    while (i2 < text.Length)
+                    {
+                        if (text[i2] == '"')
+                        {
+                            if (i2 + 1 < text.Length && text[i2 + 1] == '"') { i2 += 2; continue; }
+                            i2++; // closing quote
+                            break;
+                        }
+                        i2++;
+                    }
+                    atFieldStart = false;
+                    continue;
+                }
+                if (c == '\t') { atFieldStart = true; i2++; continue; }
+                if (c == '\r' || c == '\n')
+                {
+                    int step = (c == '\r' && i2 + 1 < text.Length && text[i2 + 1] == '\n') ? 2 : 1;
+                    i2 += step;
+                    if (++found >= maxRows) return text.Substring(0, i2);
+                    atFieldStart = true;
+                    continue;
+                }
+                atFieldStart = false;
+                i2++;
             }
             return text;
         }

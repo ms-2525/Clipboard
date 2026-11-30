@@ -14,7 +14,7 @@ import TaskItem from '@tiptap/extension-task-item'
 import { EditorToolbar, type EditorPop } from './EditorToolbar'
 import { BreakMarks, handleBreakBackspace } from './breakMarks'
 import { cfHtmlFragment } from './rich'
-import { isTableText, tsvTableHtml } from './tsvTable'
+import { isTableText, tableShape, tsvTableHtml } from './tsvTable'
 import type { ClipBody, ClipItem, ItemPreview } from './host'
 import { formatTime, type TimeFormat } from './format'
 import { IconCheck, IconClose, IconWarning } from './icons'
@@ -507,6 +507,29 @@ export function EditorOverlay({ clip, timeFormat, getItem, getItemPreview, getIm
   }
 
   const characterCount = useMemo(() => editor?.getText().length ?? 0, [editor, revision, dirty, loading])
+  // The same totals the list row names, live for the document on screen: a grid names its shape,
+  // a multi-line note names its lines, a one-liner stays just a character count. The save path's
+  // own TSV serialization is the source, so an edited table renames itself as it changes.
+  const shapeLabel = useMemo(() => {
+    if (!editor || loading) return ''
+    let text = ''
+    try {
+      text = bodyTextOf(editor)
+    } catch {
+      return ''
+    }
+    if (!text) return ''
+    if (isTableText(text)) {
+      const { rows, cols } = tableShape(text)
+      return `${rows.toLocaleString()} rows × ${cols.toLocaleString()} columns`
+    }
+    const { rows } = tableShape(text)
+    return rows > 1 ? `${rows.toLocaleString()} lines` : ''
+  }, [editor, revision, dirty, loading])
+  const countLabel =
+    shapeLabel
+      ? `${shapeLabel} · ${characterCount.toLocaleString()} ${characterCount === 1 ? 'character' : 'characters'}`
+      : `${characterCount.toLocaleString()} ${characterCount === 1 ? 'character' : 'characters'}`
   if (!editor) return null
   const highlight = 'var(--highlight)'
   // The stylesheet floats this bar at the bottom of the window, over the footer. Keep it in the
@@ -698,7 +721,7 @@ export function EditorOverlay({ clip, timeFormat, getItem, getItemPreview, getIm
             <span className="t-meta">
               {readOnlyPreview && preview
                 ? `Showing ${preview.previewRows.toLocaleString()} of ${preview.totalRows.toLocaleString()} rows · ${preview.totalChars.toLocaleString()} characters total`
-                : `${characterCount.toLocaleString()} ${characterCount === 1 ? 'character' : 'characters'}`}
+                : countLabel}
             </span>
             {clip.tags.map((id) => (
               <span key={id} className="chip tag">

@@ -74,6 +74,25 @@ test('the editor keeps the spaces a plain clip was copied with', async ({ page }
   expect(indent).toBeGreaterThan(20)
 })
 
+test('the editor footer names the same totals as the list row', async ({ page }) => {
+  const overlay = page.locator('.editor-overlay')
+  const foot = overlay.locator('.editor-foot .t-meta').first()
+  // Row 0 is the 3x3 grid: the footer names its shape, exactly like the list banner.
+  await page.keyboard.press('F2')
+  await expect(overlay).toBeVisible()
+  await expect(foot).toContainText('3 rows × 3 columns')
+  await page.keyboard.press('Escape')
+  await expect(overlay).toHaveCount(0)
+  // Row 1 is tab-indented code, not a table: the footer names lines instead.
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('F2')
+  await expect(overlay).toBeVisible()
+  await expect(foot).toContainText('lines')
+  await expect(foot).not.toContainText('columns')
+  await page.keyboard.press('Escape')
+  await expect(overlay).toHaveCount(0)
+})
+
 test('a TSV clip opens in the editor as a grid and saves its columns back as tabs', async ({ page }) => {
   const overlay = page.locator('.editor-overlay')
   // Row 0 (the rectangular fixture) is already selected on load; no arrow press needed.

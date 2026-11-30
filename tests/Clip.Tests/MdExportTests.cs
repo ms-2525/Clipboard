@@ -354,13 +354,57 @@ namespace Clip.Tests
         }
 
         [Fact]
-        public void TryOpen_HtmlWinsEvenForSheetKind()
+        public void TryOpen_HtmlTableForSheetKind_ReturnsNull_StaysHtmlOrCsv()
         {
-            // Preserves the shipped bypass: a rich spreadsheet opens as .md, not .csv.
-            string md = ClipExport.TryOpenMarkdown(
+            // Spreadsheets never open as .md: a table goes .html via TryOpenHtmlFragment,
+            // everything else goes .csv via Prepare auto. The old .md bypass is gone.
+            Assert.Null(ClipExport.TryOpenMarkdown(
                 WrapTable("<tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr>"),
-                "a\tb\r\nc\td\r\n", new List<string> { "Biff12" }, "sheet");
-            Assert.Equal("| a | b |\n| --- | --- |\n| c | d |\n", md);
+                "a\tb\r\nc\td\r\n", new List<string> { "Biff12" }, "sheet"));
+            var item = TextItem("a\tb\r\nc\td\r\n",
+                WrapTable("<tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr>"),
+                kind: "sheet");
+            var opened = ClipExport.ResolveOpen(item, new List<string> { "Biff12" });
+            Assert.True(opened.Ok);
+            Assert.Equal(".html", opened.Extension);
+        }
+
+        [Fact]
+        public void TryOpen_SheetProseHtmlWithGrid_ReturnsNull_StaysCsv()
+        {
+            // A spreadsheet whose HTML lost its table (vertical divs) must not open as a
+            // broken .md list: it stays .csv so Excel shows the grid.
+            Assert.Null(ClipExport.TryOpenMarkdown(
+                HtmlFragment.Wrap("<div>Sl.No.</div><div>Particulars</div>"),
+                "Sl.No.\tParticulars\r\n1\tX\r\n", new List<string> { "Biff12" }, "text"));
+            var item = TextItem("Sl.No.\tParticulars\r\n1\tX\r\n",
+                HtmlFragment.Wrap("<div>Sl.No.</div><div>Particulars</div>"));
+            var opened = ClipExport.ResolveOpen(item, new List<string> { "Biff12" });
+            Assert.True(opened.Ok);
+            Assert.Equal(".csv", opened.Extension);
+        }
+
+        [Fact]
+        public void Prepare_Md_GridWithProseHtml_PrefersPipeTable()
+        {
+            // Your spreadsheet case: TSV grid plus non-table HTML (vertical divs) saves as a
+            // pipe table, not the vertical paragraph list the old HTML-first rule produced.
+            var item = TextItem("Sl.No.\tParticulars\tRate\r\n1\tAjay\t0.00%\r\n",
+                HtmlFragment.Wrap("<div>Sl.No.</div><div>Particulars</div><div>Rate</div><div>1</div><div>Ajay</div><div>0.00%</div>"));
+            var r = ClipExport.Prepare(item, new List<string>(), "md");
+            Assert.True(r.Ok);
+            Assert.Equal("| Sl.No. | Particulars | Rate |\n| --- | --- | --- |\n| 1 | Ajay | 0.00% |\n", Utf8(r.Bytes));
+        }
+
+        [Fact]
+        public void ResolveOpen_GridWithProseHtml_ReturnsPipeTableNotVerticalList()
+        {
+            var item = TextItem("Sl.No.\tParticulars\tRate\r\n1\tAjay\t0.00%\r\n",
+                HtmlFragment.Wrap("<div>Sl.No.</div><div>Particulars</div><div>Rate</div>"));
+            var r = ClipExport.ResolveOpen(item, new List<string>());
+            Assert.True(r.Ok);
+            Assert.Equal(".md", r.Extension);
+            Assert.Contains("| Sl.No. | Particulars | Rate |", Utf8(r.Bytes));
         }
 
         [Fact]

@@ -153,7 +153,7 @@ export const TEXT_PROPS = new Set([
 export const CELL_PROPS = new Set([
   'background', 'background-color', 'border', 'border-top', 'border-right', 'border-bottom',
   'border-left', 'vertical-align', 'padding', 'padding-top', 'padding-right', 'padding-bottom',
-  'padding-left', 'width', 'height', 'overflow', 'text-overflow', 'white-space',
+  'padding-left', 'width', 'height', 'min-width', 'overflow', 'text-overflow', 'white-space',
 ])
 
 /** Word font sizes arrive in pt; the list row has a functional 10-15 px floor/ceiling. */

@@ -162,34 +162,43 @@ namespace Clip.Core
         static ClipExportResult Fail(ClipExportKind kind, string error) =>
             new ClipExportResult { Kind = kind, Error = error };
 
-        /// <summary>Rich HTML as Markdown for ".md" exports; a TSV grid without HTML becomes a pipe table; null when neither exists.</summary>
+        /// <summary>Rich HTML as Markdown for ".md" exports; a table fragment keeps its HTML
+        /// formatting, otherwise a TSV grid beats prose paragraphs (a grid whose HTML lost its
+        /// &lt;table&gt; would otherwise save as a vertical list); null when neither exists.</summary>
         static string RichMarkdown(ClipboardItem item)
         {
-            string markdown = ConvertHtmlMarkdown(item?.Html);
-            if (!string.IsNullOrWhiteSpace(markdown)) return markdown;
-            // No HTML (a TSV-only copy, or a hostile fragment): the row and the editor already
-            // render this as a table, so the .md file must be a pipe table too, not raw tabs.
-            return TsvToMarkdown(item?.Text);
+            string htmlMd = ConvertHtmlMarkdown(item?.Html);
+            string tsvMd = TsvToMarkdown(item?.Text);
+            // Table HTML keeps bold/spans; a grid without a table tag is more faithful as a pipe table.
+            if (TryOpenHtmlFragment(item?.Html) != null)
+                return !string.IsNullOrWhiteSpace(htmlMd) ? htmlMd : tsvMd;
+            return tsvMd ?? htmlMd;
         }
 
-        /// <summary>Open-in-app Markdown: the HTML table when it converts, else the TSV pipe table
-        /// (but never for spreadsheets — they stay on CSV for Excel). Null when another path owns it.</summary>
+        /// <summary>Open-in-app Markdown: a table fragment converts, else the TSV pipe table wins over
+        /// prose paragraphs; spreadsheets never take this path (tables open as .html, the rest as
+        /// .csv for Excel). Null when another path owns it.</summary>
         internal static string TryOpenMarkdown(string html, string text, IReadOnlyList<string> formats, string kind)
         {
-            string markdown = ConvertHtmlMarkdown(html);
-            if (!string.IsNullOrWhiteSpace(markdown)) return markdown; // rich wins, even for sheets
             if (KindOf(new ClipboardItem { Kind = kind }, formats) == ClipExportKind.Spreadsheet) return null;
-            return TsvToMarkdown(text);
+            string htmlMd = ConvertHtmlMarkdown(html);
+            string tsvMd = TsvToMarkdown(text);
+            if (TryOpenHtmlFragment(html) != null)
+                return !string.IsNullOrWhiteSpace(htmlMd) ? htmlMd : tsvMd;
+            return tsvMd ?? htmlMd;
         }
 
         /// <summary>Open-in-app decision for EVERY kind, in one testable place (Host only writes the bytes).
-        /// Table → styled .html (browser fidelity); prose rich → .md; RTF-only → .rtf; a leftover
+        /// Table → styled .html (browser fidelity); spreadsheet without a table → .csv so the grid
+        /// survives (never a vertical .md/.html list); prose rich → .md; RTF-only → .rtf; a leftover
         /// non-table fragment → plain .html so nothing is lost; otherwise the exact Save-as auto
         /// bytes (.txt / .csv / .png), so refusals (files, empty, wrong kind) match Save exactly.</summary>
         internal static ClipExportResult ResolveOpen(ClipboardItem item, IReadOnlyList<string> formats)
         {
             string table = TryOpenHtmlFragment(item?.Html);
             if (table != null) return Ok(KindOf(item, formats), ".html", Utf8.GetBytes(WrapHtml(table)));
+            // A grid whose HTML lost its table must open as .csv, not as a vertical div list.
+            if (KindOf(item, formats) == ClipExportKind.Spreadsheet) return Prepare(item, formats, "auto");
             string md = TryOpenMarkdown(item?.Html, item?.Text, formats, item?.Kind);
             if (md != null) return Ok(KindOf(item, formats), ".md", Utf8.GetBytes(md));
             if (!string.IsNullOrEmpty(item?.Rtf)) return Ok(KindOf(item, formats), ".rtf", Utf8.GetBytes(item.Rtf));
@@ -437,7 +446,7 @@ namespace Clip.Core
         /// contains a tab or a line break, so a leading quote without one is literal data (a cell that merely
         /// starts with a quotation mark) and must not swallow the next cell.
         /// </summary>
-        static bool HasClosingQuote(string s, int open)
+        internal static bool HasClosingQuote(string s, int open)
         {
             bool quotedContent = false;
             for (int i = open + 1; i < s.Length; i++)

@@ -117,11 +117,13 @@ function cleanStyle(el: Element, sheet: ReturnType<typeof readStyleSheet>, excel
       const boxed =
         prop === 'border' || prop.startsWith('border-') ? normalizeBorder(value)
           : prop === 'background' || prop === 'background-color' ? normalizeFill(value)
-            : prop === 'width' || prop === 'height' ? toCssLength(value)
+            : prop === 'width' || prop === 'height' || prop === 'min-width' ? toCssLength(value)
               : prop === 'white-space' ? mapTextProp(prop, value)
                 : value
       // `background` is a shorthand; set the longhand so a later rule cannot reset the colour.
-      if (boxed) kept.set(prop === 'background' ? 'background-color' : prop, boxed)
+      // Excel's `width` is a floor, not a ceiling: the editor already carries it as `min-width`
+      // (a fixed width cut long values off), so the row does the same and the two views agree.
+      if (boxed) kept.set(prop === 'background' ? 'background-color' : prop === 'width' ? 'min-width' : prop, boxed)
       continue
     }
     if (!PROPS.has(prop)) continue
@@ -181,10 +183,12 @@ const BLOCKED = 'script,style,link,meta,iframe,object,embed,form,input,svg,math,
 let hooked = false
 
 /**
- * Excel's column widths are pixels, but a table left on `table-layout: auto` treats a width as a
- * hint and squeezes the column to its content: a declared 48pt column rendered 55px wide, so a
- * narrow `########` cell no longer matched the sheet. Fixing the layout makes the declared widths
- * authoritative, and clipping each cell reproduces Excel's behaviour instead of spilling text.
+ * Excel's column widths are floors, not ceilings: the editor carries them as `min-width` so a
+ * narrow column grows for its content instead of wrapping it, and the row does the same so both
+ * views agree. `table-layout: auto` lets the columns size to their content (capped at the row
+ * width, scrolling past it); `fixed` froze them at the declared width, so a narrow header column
+ * wrapped to three lines in the list while the editor showed it whole. `overflow: hidden` stays:
+ * it only clips unbreakable overflow, never wrapped text.
  *
  * Only tables that actually declare a width are touched, so a hand-written HTML table keeps its
  * normal auto layout.
@@ -194,7 +198,7 @@ function fixTableLayout(doc: Document, grid: boolean): void {
     if (table.querySelector('col')) {
       const existing = table.getAttribute('style') ?? ''
       const merged = existing ? `${existing}; ` : ''
-      table.setAttribute('style', `${merged}table-layout: fixed; width: max-content; max-width: 100%`)
+      table.setAttribute('style', `${merged}table-layout: auto; width: max-content; max-width: 100%`)
     }
     // An Excel sheet with no borders of its own (the owner's Book2 captures) still IS a grid: without
     // a rule between cells the values read as loose text, which is the reported "cells are not showing".
@@ -410,8 +414,8 @@ export function RowBody({ clip, getItem, getItemPreview, highlight, maxLines }: 
   const statsLine =
     stats && stats.totalRows > lines
       ? looksTable
-        ? `${stats.totalRows.toLocaleString()} rows × ${stats.totalCols} · top ${lines} shown — paste pastes all`
-        : `${stats.totalRows.toLocaleString()} lines · top ${lines} shown — paste pastes all`
+        ? `${stats.totalRows.toLocaleString()} rows × ${stats.totalCols} columns · top ${lines} shown`
+        : `${stats.totalRows.toLocaleString()} lines · top ${lines} shown`
       : isLargeRow
         ? `Large table · loading row count…`
         : null
