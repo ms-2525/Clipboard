@@ -3,10 +3,9 @@
 Running record of slices completed. Written so state survives a chat compaction: if you are a
 later agent, read this to learn what is already done and what the measured deltas are.
 
-**Picking this up on/after 2026-11-29?** Buckets 1 and 2 are closed. Jump to **"Bucket 3 —
-orchestration plan"** near the end of this file: it carries the verified baseline, the dirty-tree
-inventory, the single-writer conflict map, the wave-by-wave file ownership and the verbatim hard rails
-to put in each sub-agent prompt.
+**Picking this up on/after 2026-11-30?** Buckets 1, 2 and 3 are closed. Bucket 3's measured
+results are under **"Bucket 3 — CLOSED"** below the orchestration plan, which is kept as the
+record of how the wave was run. Bucket 4 stays deferred.
 
 **Do not commit anything without the owner's approval.** The tree also carries pre-existing
 uncommitted work that is not part of this spec.
@@ -18,7 +17,7 @@ uncommitted work that is not part of this spec.
 | Build | `dotnet build -c Release` | 0 warn / 0 err | **0 / 0** |
 | xUnit | `dotnet test tests\Clip.Tests\Clip.Tests.csproj -c Release` | 77 passed | **357 passed** |
 | Typecheck | `cd UI\web; npm.cmd run typecheck` | clean | **clean (exit 0, 2026-11-29)** |
-| e2e | `cd UI\web; npm.cmd run e2e` | 65 passed | **66 tests in 9 specs — NOT re-run on 2026-11-29** |
+| e2e | `cd UI\web; npm.cmd run e2e` | 65 passed | **67 passed (2026-11-30, after Bucket 3)** |
 
 ---
 
@@ -315,7 +314,34 @@ build on what is there.
 
 ---
 
-## Bucket 3 — orchestration plan (NOT STARTED)
+## Bucket 3 — CLOSED (2026-11-30)
+
+Ran the orchestration plan below. Nothing was committed.
+
+| Wave | Result |
+|---|---|
+| W0 baseline | Release 0/0, xUnit 357, typecheck exit 0, e2e 65, `dist/index.html` **3,188,115** bytes |
+| W0 after one `npm install` of the eight packages | typecheck, build, e2e 65. Page still **3,188,115** (nothing imported yet) |
+| W1 icons, row menu, tab strip | typecheck, build, e2e 65, Release 0/0. Page **3,252,602** (+64,487) |
+| W2 radios, progress, table selection, ink tokens | typecheck, build, e2e **67**, Release 0/0. Page **3,260,654** |
+| W3a dialog helper + four dialogs | e2e 67. Page **3,260,319** |
+| W3b remaining Escape / close-focus sites | e2e 67. Page **3,260,126** |
+| W4 `clsx` + dialog heading margins | typecheck, build, e2e 67, Release 0/0. Page **3,260,357** |
+
+Final page versus the W0 baseline: **+72,242 bytes**. Cold open was not measured; no headless run can time the real popup.
+
+New Playwright assertions: arrow keys change time format, theme and zoom; a shifted table-cell range paints `td.selectedCell::after` with a non-transparent background.
+
+Deliberately not done:
+- No new Playwright test for Space-to-reorder on a custom tab. The existing "Left/Right from the tab strip change one tab, not two" test still passes. Keyboard pickup is Space only.
+- Zoom is a slider (75–100), not a third radio group. Time format has two options and theme has three. The old "nine radios" count is not what the file contains.
+- `lucide-react` 1.84.0 has no `Bold`, `TriangleAlert` or `Trash2`. The adapter uses `LetterB`, `TriangleExclamationPoint` and `Trash`. `IconAddRow`, `IconTaskList` and `IconOrderedList` stay hand-drawn.
+- This Radix radio build moves focus on an arrow before it checks the item. `SettingsDialog` applies the next value on `onKeyDownCapture`.
+- Settings close-focus still focuses the Settings button only. It does not fall back to `.row[tabindex="0"]`.
+- Visual sign-off of the icon set was not done here. A builder does not mark a visual row.
+- Bucket 4 (`@tanstack/react-query`, `HtmlAgilityPack`, Tiptap `colwidth` / `resizable`, FTS5, Tailwind) was not started.
+
+## Bucket 3 — orchestration plan (executed 2026-11-30)
 
 ### Why "start 7 agents at once" is not possible
 

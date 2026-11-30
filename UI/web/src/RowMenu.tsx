@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import * as ContextMenu from '@radix-ui/react-context-menu'
 import type { ClipItem } from './host'
 import type { MoveTarget } from './MoveToTab'
 import {
@@ -32,6 +33,9 @@ interface Props {
   onClose: () => void
 }
 
+/** Tab ids travel as strings; "all" is the Inbox (null) destination. */
+const tabKey = (id: number | null) => (id == null ? 'all' : String(id))
+
 /**
  * One flat menu: Edit, Copy, Export, Delete, Open in default app, Clip info, then an
  * inline Move-to-tab section with a tick on the current tab. Everything lives
@@ -53,34 +57,62 @@ export function RowMenu({
   onMove,
   onClose,
 }: Props) {
-  const ref = useRef<HTMLDivElement>(null)
-  const moveRef = useRef<HTMLButtonElement>(null)
+  const triggerRef = useRef<HTMLSpanElement>(null)
+  const contentRef = useRef<HTMLDivElement>(null)
+  const moveRef = useRef<HTMLDivElement>(null)
+  const firstDestRef = useRef<HTMLDivElement>(null)
   const [openDests, setOpenDests] = useState(false)
   /** Keyboard opens carry focus into the destinations after commit; clicks keep it. */
   const focusDests = useRef(false)
+  const currentKey = tabKey(clip.tabId)
 
-  useEffect(() => {
-    const onDown = (event: MouseEvent) => {
-      if (!ref.current?.contains(event.target as Node)) onClose()
-    }
-    window.addEventListener('mousedown', onDown)
-    return () => window.removeEventListener('mousedown', onDown)
-  }, [onClose])
+  // The parent already ate the row's contextmenu, and this menu anchors to the
+  // event point rather than the trigger box. Replay the point so floating-ui
+  // collides against the cursor instead of the viewport origin.
+  useLayoutEffect(() => {
+    triggerRef.current?.dispatchEvent(
+      new MouseEvent('contextmenu', {
+        bubbles: true,
+        cancelable: true,
+        clientX: x,
+        clientY: y,
+        view: window,
+      }),
+    )
+  }, [x, y])
 
-  useEffect(() => {
-    ref.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus()
+  useLayoutEffect(() => {
+    if (!openDests || !focusDests.current) return
+    focusDests.current = false
+    firstDestRef.current?.focus()
+  }, [openDests])
+
+  // Radix positions the 0×0 trigger but does not shift a 236 px menu back inside a narrow
+  // window. Pin it to the cursor, clamped to the viewport, and re-clamp when it grows.
+  const [offset, setOffset] = useState({ dx: 0, dy: 0 })
+  // The portal's ref is attached after the first layout pass, so one frame later re-measures.
+  const [settled, setSettled] = useState(0)
+  useLayoutEffect(() => {
+    const frame = requestAnimationFrame(() => setSettled((value) => value + 1))
+    return () => cancelAnimationFrame(frame)
   }, [])
-
-  useEffect(() => {
-    if (openDests && focusDests.current) {
-      focusDests.current = false
-      ref.current?.querySelector<HTMLElement>('.ctx-dests [role="menuitemradio"]')?.focus()
-    }
-  }, [openDests ])
+  useLayoutEffect(() => {
+    const element = contentRef.current
+    const wrapper = element?.parentElement
+    if (!element || !wrapper) return
+    const origin = wrapper.getBoundingClientRect()
+    const width = element.offsetWidth
+    const height = element.offsetHeight
+    const left = Math.max(8, Math.min(x, window.innerWidth - width - 8))
+    const top = Math.max(8, Math.min(y, window.innerHeight - height - 8))
+    const dx = Math.round(left - origin.left - offset.dx)
+    const dy = Math.round(top - origin.top - offset.dy)
+    if (dx !== 0 || dy !== 0) setOffset({ dx: offset.dx + dx, dy: offset.dy + dy })
+  }, [x, y, openDests, offset.dx, offset.dy, settled])
 
   const openSection = (moveFocus: boolean) => {
     if (openDests) {
-      if (moveFocus) ref.current?.querySelector<HTMLElement>('.ctx-dests [role="menuitemradio"]')?.focus()
+      if (moveFocus) firstDestRef.current?.focus()
       return
     }
     if (moveFocus) focusDests.current = true
@@ -92,123 +124,120 @@ export function RowMenu({
     moveRef.current?.focus()
   }
 
-  const walk = (direction: 1 | -1) => {
-    const rows = Array.from(
-      ref.current?.querySelectorAll<HTMLElement>('[role="menuitem"], [role="menuitemradio"]') ?? [],
-    ).filter((row) => row.offsetParent !== null)
-    if (rows.length === 0) return
-    const at = rows.indexOf(document.activeElement as HTMLElement)
-    rows[(Math.max(at, 0) + direction + rows.length) % rows.length]?.focus()
-  }
-
-  const onKey = (event: React.KeyboardEvent<HTMLDivElement>) => {
+  const onMenuKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const target = event.target as HTMLElement
-    const inDests = target.closest('.ctx-dests') != null
-    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-      event.preventDefault()
-      walk(event.key === 'ArrowDown' ? 1 : -1)
-      return
-    }
-    if (event.key === 'Home' || event.key === 'End') {
-      event.preventDefault()
-      const rows = Array.from(
-        ref.current?.querySelectorAll<HTMLElement>('[role="menuitem"], [role="menuitemradio"]') ?? [],
-      ).filter((row) => row.offsetParent !== null)
-      ;(event.key === 'Home' ? rows[0] : rows[rows.length - 1])?.focus()
-      return
-    }
-    if ((event.key === 'ArrowRight' || event.key === 'Enter') && target.dataset.move === 'toggle') {
-      event.preventDefault()
-      openSection(true)
-      return
-    }
-    if (event.key === 'ArrowLeft' && (inDests || target.dataset.move === 'toggle')) {
-      event.preventDefault()
-      event.stopPropagation()
-      if (openDests) closeSection()
-      return
-    }
-    if (event.key === 'Escape') {
-      event.preventDefault()
-      // The window key matrix re-subscribes on close; without this the same keystroke hides the app.
-      event.stopPropagation()
-      onClose()
-    }
+    if (event.key !== 'ArrowLeft') return
+    if (target.closest('.ctx-dests') == null && target.dataset.move !== 'toggle') return
+    event.preventDefault()
+    event.stopPropagation()
+    if (openDests) closeSection()
   }
 
-  const item = (key: string, label: string, icon: React.ReactNode, action: () => void, hint?: string, danger?: boolean) => (
-    <button
+  const item = (key: string, label: string, icon: ReactNode, action: () => void, hint?: string, danger?: boolean) => (
+    <ContextMenu.Item
       key={key}
-      type="button"
-      role="menuitem"
-      className={'ctx-item' + (danger ? ' danger' : '')}
-      onClick={action}
+      className={danger ? 'ctx-item danger' : 'ctx-item'}
+      onSelect={action}
     >
       <span className="ctx-icon">{icon}</span>
       <span className="ctx-label">{label}</span>
-      {hint && <span className="keycap">{hint}</span>}
-    </button>
+      {hint ? <span className="keycap">{hint}</span> : null}
+    </ContextMenu.Item>
   )
 
   return (
-    <div
-      ref={ref}
-      className="popover ctx-menu"
-      role="menu"
-      aria-label="Clip actions"
-      style={{
-        left: Math.max(8, Math.min(x, window.innerWidth - 256)),
-        top: Math.max(8, Math.min(y, window.innerHeight - 360)),
-      }}
-      onKeyDown={onKey}
-    >
-      <div className="ctx-title" title={`${clip.app} · ${clip.title}`}>
-        {clip.app} · {clip.title || 'Untitled clip'}
-      </div>
-      {item('edit', 'Edit', <IconEdit />, onEdit, 'F2')}
-      {item('copy', 'Copy', <IconCopy />, onCopy)}
-      {canSave && item('save', 'Export', <IconDownload />, onSaveAs, 'Ctrl E')}
-      {item('delete', 'Delete', <IconTrash />, onDelete, 'Del', true)}
-      {canOpen && <div className="ctx-sep" role="separator" />}
-      {canOpen && item('open', 'Open in default app', <IconOpen />, onOpenDefault)}
-      {item('info', 'Clip info', <IconInfo />, onInfo)}
-      <div className="ctx-sep" role="separator" />
-      <button
-        ref={moveRef}
-        type="button"
-        role="menuitem"
-        aria-haspopup="true"
-        aria-expanded={openDests}
-        className="ctx-item"
-        data-move="toggle"
-        onClick={() => (openDests ? setOpenDests(false) : openSection(false))}
-      >
-        <span className="ctx-icon">
-          <IconFolder />
-        </span>
-        <span className="ctx-label">Move to tab</span>
-        <span className="ctx-chevron">{openDests ? <IconChevron /> : <IconChevronRight />}</span>
-      </button>
-      {openDests && (
-        <div className="ctx-dests" role="group" aria-label="Move clip to tab">
-          {targets.map((target) => {
-            const current = target.id === clip.tabId
-            return (
-              <button
-                key={target.id ?? 'all'}
-                type="button"
-                role="menuitemradio"
-                aria-checked={current}
-                className="ctx-item"
-                onClick={() => onMove(target.id)}
-              >
-                <span className="ctx-icon">{current ? <IconCheck /> : null}</span>
-                <span className="ctx-label">{target.label}</span>
-              </button>
-            )
-          })}
-        </div>
-      )}
-    </div>
+    <ContextMenu.Root onOpenChange={(next) => { if (!next) onClose() }}>
+      <ContextMenu.Trigger
+        ref={triggerRef}
+        aria-hidden
+        style={{ position: 'fixed', left: x, top: y, width: 0, height: 0, padding: 0, border: 0 }}
+      />
+      <ContextMenu.Portal>
+        <ContextMenu.Content
+          ref={contentRef}
+          className="popover ctx-menu"
+          style={{ transform: `translate(${offset.dx}px, ${offset.dy}px)` }}
+          aria-label="Clip actions"
+          side="right"
+          align="start"
+          sideOffset={0}
+          collisionPadding={8}
+          // The popper owns position/transform; forcing a position here would escape its
+          // collision shift and clip the menu at narrow widths.
+          onCloseAutoFocus={(event) => event.preventDefault()}
+          onEscapeKeyDown={(event) => {
+            // preventDefault cancels Radix's own dismiss, so close explicitly.
+            // The window key matrix re-subscribes on close; without stopPropagation
+            // the same keystroke hides the app.
+            event.preventDefault()
+            event.stopPropagation()
+            onClose()
+          }}
+          onKeyDown={onMenuKeyDown}
+        >
+          <div className="ctx-title" title={`${clip.app} · ${clip.title}`}>
+            {clip.app} · {clip.title || 'Untitled clip'}
+          </div>
+          {item('edit', 'Edit', <IconEdit />, onEdit, 'F2')}
+          {item('copy', 'Copy', <IconCopy />, onCopy)}
+          {canSave && item('save', 'Export', <IconDownload />, onSaveAs, 'Ctrl E')}
+          {item('delete', 'Delete', <IconTrash />, onDelete, 'Del', true)}
+          {canOpen && <ContextMenu.Separator className="ctx-sep" />}
+          {canOpen && item('open', 'Open in default app', <IconOpen />, onOpenDefault)}
+          {item('info', 'Clip info', <IconInfo />, onInfo)}
+          <ContextMenu.Separator className="ctx-sep" />
+          <ContextMenu.Item
+            ref={moveRef}
+            className="ctx-item"
+            data-move="toggle"
+            aria-haspopup="true"
+            aria-expanded={openDests}
+            onSelect={(event) => event.preventDefault()}
+            onClick={(event) => {
+              event.preventDefault()
+              setOpenDests((open) => !open)
+            }}
+            onKeyDown={(event) => {
+              if (event.key !== 'ArrowRight' && event.key !== 'Enter') return
+              event.preventDefault()
+              openSection(true)
+            }}
+          >
+            <span className="ctx-icon">
+              <IconFolder />
+            </span>
+            <span className="ctx-label">Move to tab</span>
+            <span className="ctx-chevron">{openDests ? <IconChevron /> : <IconChevronRight />}</span>
+          </ContextMenu.Item>
+          {openDests && (
+            <ContextMenu.RadioGroup
+              className="ctx-dests"
+              aria-label="Move clip to tab"
+              value={currentKey}
+              onValueChange={(key) => {
+                const target = targets.find((row) => tabKey(row.id) === key)
+                if (target) onMove(target.id)
+              }}
+            >
+              {targets.map((target, index) => {
+                const key = tabKey(target.id)
+                const current = key === currentKey
+                return (
+                  <ContextMenu.RadioItem
+                    key={key}
+                    ref={index === 0 ? firstDestRef : undefined}
+                    value={key}
+                    className="ctx-item"
+                  >
+                    <span className="ctx-icon">{current ? <IconCheck /> : null}</span>
+                    <span className="ctx-label">{target.label}</span>
+                  </ContextMenu.RadioItem>
+                )
+              })}
+            </ContextMenu.RadioGroup>
+          )}
+        </ContextMenu.Content>
+      </ContextMenu.Portal>
+    </ContextMenu.Root>
   )
 }

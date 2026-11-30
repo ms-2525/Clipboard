@@ -36,12 +36,6 @@ namespace Clip.Interop
             return SendPaste();
         }
 
-        /// <summary>Places text on the clipboard, sends Ctrl+V, returns the sequence number so the caller can suppress self-capture.</summary>
-        public static uint CopyAndPaste(string text)
-        {
-            return Paste(ClipboardFormats.WriteText(text));
-        }
-
         /// <summary>Restores a captured item: images as real CF_DIB + PNG, else all original formats, else text/rich text by kind.</summary>
         public static uint CopyAndPaste(ClipboardItem item)
         {

@@ -51,6 +51,29 @@ test('tab-indented code stays text, not a table', async ({ page }) => {
   await expect(code.locator('table')).toHaveCount(0)
 })
 
+test('the editor keeps the spaces a plain clip was copied with', async ({ page }) => {
+  const code = page.locator('.row').nth(1)
+  await code.click()
+  await page.keyboard.press('F2')
+  const overlay = page.locator('.editor-overlay')
+  await expect(overlay).toBeVisible()
+  const lines = overlay.locator('.ProseMirror p')
+  await expect(lines).toHaveCount(4)
+  const texts = await lines.evaluateAll((nodes) => nodes.map((node) => node.textContent))
+  expect(texts.slice(0, 3)).toEqual(['\tif (ready) {', '\t\trun()', '\t}'])
+  const indent = await lines.first().evaluate((paragraph) => {
+    const text = paragraph.firstChild
+    const word = paragraph.textContent ?? ''
+    const at = word.indexOf('i')
+    if (!text || at < 0) return 0
+    const range = document.createRange()
+    range.setStart(text, at)
+    range.setEnd(text, at + 1)
+    return range.getBoundingClientRect().left - paragraph.getBoundingClientRect().left
+  })
+  expect(indent).toBeGreaterThan(20)
+})
+
 test('a TSV clip opens in the editor as a grid and saves its columns back as tabs', async ({ page }) => {
   const overlay = page.locator('.editor-overlay')
   // Row 0 (the rectangular fixture) is already selected on load; no arrow press needed.

@@ -471,11 +471,20 @@ export function createMockHost(): Host {
       // dropped on edit), so reopen loads what was saved, not a rebuilt preview.
       realBodies.set(id, { text, html, rtf: null, formats: [] })
       // Same rule as the host's SaveEditor: a saved grid keeps spreadsheet-ness via the kind.
-      const isGrid = text.includes('\t') && /<table/i.test(html)
+      // An image save stores the words only and stays an image, even when the read looks like a table.
+      const isGrid = clip.kind !== 'image' && text.includes('\t') && /<table/i.test(html)
       const kind = isGrid ? 'sheet' : clip.kind === 'files' ? 'text' : clip.kind
       clips = clips.map((entry) =>
         entry.id === id
-          ? { ...entry, kind, text: text.slice(0, 1200), hasHtml: true, hasRtf: false, formats: [], tags: isGrid ? ['spreadsheet'] : [] }
+          ? {
+              ...entry,
+              kind,
+              text: text.slice(0, 1200),
+              hasHtml: kind !== 'image',
+              hasRtf: false,
+              formats: [],
+              tags: kind === 'image' ? ['image'] : isGrid ? ['spreadsheet'] : [],
+            }
           : entry,
       )
       const dto = clips.find((entry) => entry.id === id)!
@@ -485,12 +494,10 @@ export function createMockHost(): Host {
     reOcr: async ({ id }) => {
       const clip = clips.find((entry) => entry.id === id)
       if (!clip || (clip.kind !== 'image' && !clip.hasImage)) throw new Error('Only an image clip can be re-read.')
-      const text = realBodies.get(id)?.text || clip.text
-      if (!text.trim()) throw new Error('No text found in this image.')
-      clips = clips.map((entry) => (entry.id === id ? { ...entry, text: text.slice(0, 1200) } : entry))
-      const dto = clips.find((entry) => entry.id === id)!
-      emit({ event: 'edited', data: dto })
-      return wait({ text, words: text.split(/\s+/).filter(Boolean).length })
+      // The mock has no Windows OCR. A fixed read stands in, and it is NOT written:
+      // Save clip is what stores the words. An empty stored body still re-reads.
+      const text = 'OCR-RESCAN'
+      return wait({ text, words: 1 })
     },
     clearHistory: async () => {
       clips = clips.filter((clip) => clip.tabId !== null)

@@ -20,12 +20,12 @@ import type { Node as PMNode } from '@tiptap/pm/model'
  * - Marks are decorations only: the document (getHTML/getText/clipboard) never contains them.
  */
 /** True when the paragraph is the document's last child: doc-end is not a pressed break. */
-export function isTrailingParagraph(doc: PMNode, node: PMNode, pos: number): boolean {
+function isTrailingParagraph(doc: PMNode, node: PMNode, pos: number): boolean {
   return node.type.name === 'paragraph' && pos + node.nodeSize === doc.content.size
 }
 
 /** Builds the ¶/↵ DecorationSet for a document. Pure: no DOM, no editor, fully testable. */
-export function buildBreakDecorations(doc: PMNode): DecorationSet {
+function buildBreakDecorations(doc: PMNode): DecorationSet {
   const found: Decoration[] = []
   doc.descendants((node, pos) => {
     if (node.type.name === 'paragraph') {
@@ -58,7 +58,7 @@ export const BreakMarks = Extension.create({
 })
 
 /** The ↵ glyph. Zero-width + inert (see CSS): the caret cannot park after it. */
-export function createSoftMark(): HTMLElement {
+function createSoftMark(): HTMLElement {
   const span = document.createElement('span')
   span.className = 'pb-mark pb-soft'
   span.textContent = '↵'

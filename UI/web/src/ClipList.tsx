@@ -1,8 +1,9 @@
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import clsx from 'clsx'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import type { ClipBody, ClipItem } from './host'
 import { formatStamp, dateBucket, type TimeFormat } from './format'
-import { IconPin } from './icons'
+import { IconEmptyStack, IconPin } from './icons'
 import { isRich, loadBody, overflowTitle, clearTitle, RowBody, pathsOf } from './rich'
 
 const imageCache = new Map<number, string | null>()
@@ -53,18 +54,27 @@ export interface ClipListHandle {
 }
 
 /** Image rows show the picture only; the OCR text lives in the F2 editor, not the row. */
+/** Natural-size cap: the frame hugs the fitted picture (see onLoad below). */
+const IMG_FIT_H = 260
+
 function FullImage({
   id,
   title,
   getImage,
   getThumb,
+  onSizeChange,
 }: {
   id: number
   title: string
   getImage?: (id: number) => Promise<string | null>
   getThumb: (id: number) => Promise<string | null>
+  /** The picture arrived after measure: the row must be re-measured or it overflows. */
+  onSizeChange?: () => void
 }) {
   const [src, setSrc] = useState<string | null>(() => imageCache.get(id) ?? null)
+  /** Explicit fitted size: max-width/max-height alone would clamp one axis and leave
+      the border wrapping empty letterbox space instead of the picture. */
+  const [fit, setFit] = useState<{ w: number; h: number } | null>(null)
 
   useEffect(() => {
     if (imageCache.has(id)) {
@@ -93,7 +103,7 @@ function FullImage({
 
   if (!src) {
     return (
-      <div className="thumb thumb-empty" aria-hidden="true" style={{ width: '100%', height: 240 }}>
+      <div className="img-empty" aria-hidden="true">
         <svg width="22" height="22" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round">
           <rect x="2" y="3" width="12" height="10" rx="2" />
           <path d="M2.6 11 6 7.6l2.3 2.2L11 6.6l2.3 4" />
@@ -104,14 +114,23 @@ function FullImage({
   }
   return (
     <img
-      className="thumb"
+      className="img-full"
       src={src}
       alt=""
       data-full={title}
       onMouseEnter={overflowTitle}
       onMouseLeave={clearTitle}
       draggable={false}
-      style={{ width: '100%', height: 240, objectFit: 'contain', background: 'var(--field)' }}
+      style={fit ? { width: fit.w, height: fit.h } : undefined}
+      onLoad={(event) => {
+        const el = event.currentTarget
+        if (el.naturalWidth > 0 && el.naturalHeight > 0) {
+          const maxW = el.parentElement?.clientWidth || el.naturalWidth
+          const scale = Math.min(1, maxW / el.naturalWidth, IMG_FIT_H / el.naturalHeight)
+          setFit({ w: Math.max(1, Math.round(el.naturalWidth * scale)), h: Math.max(1, Math.round(el.naturalHeight * scale)) })
+        }
+        onSizeChange?.()
+      }}
     />
   )
 }
@@ -123,6 +142,7 @@ export const ClipList = forwardRef<ClipListHandle, Props>(function ClipList(
   const scrollRef = useRef<HTMLDivElement>(null)
   const wrapRef = useRef<HTMLDivElement>(null)
   const rowEls = useRef(new Map<number, HTMLDivElement | null>())
+  const vitemEls = useRef(new Map<number, HTMLDivElement | null>())
   const hadFocus = useRef(false)
   const anchor = useRef<{ id: number; offset: number } | null>(null)
   const previous = useRef<{ first: number | null; length: number }>({ first: null, length: 0 })
@@ -292,14 +312,24 @@ export const ClipList = forwardRef<ClipListHandle, Props>(function ClipList(
 
   return (
     <div className="list-wrap" ref={wrapRef}>
-      <div className="list" ref={scrollRef} onScroll={rememberAnchor} role="listbox" aria-label="Clipboard history">
+      <div
+        className="list"
+        ref={scrollRef}
+        onScroll={rememberAnchor}
+        role="listbox"
+        aria-label="Clipboard history"
+        // Numbers are zero-padded to 2 and grow with the list; the column follows, so a 1-clip list
+        // does not spend 31 px on an empty index gutter.
+        style={{ '--idx-digits': Math.max(2, String(clips.length).length) } as CSSProperties}
+      >
         {clips.length === 0 ? (
           <div className="empty">
-            <div>
-              <div className="t-title">{emptyTitle}</div>
-              <div className="t-sec" style={{ marginTop: 4 }}>
-                {emptySub}
-              </div>
+            <div className="empty-inner">
+              <span className="empty-art" aria-hidden="true">
+                <IconEmptyStack />
+              </span>
+              <div className="empty-title">{emptyTitle}</div>
+              <div className="empty-sub">{emptySub}</div>
             </div>
           </div>
         ) : (
@@ -328,17 +358,17 @@ export const ClipList = forwardRef<ClipListHandle, Props>(function ClipList(
                   data-index={v.index}
                   data-id={clip.id}
                   ref={(el) => {
+                    vitemEls.current.set(clip.id, el)
                     if (el) virt.measureElement(el)
                   }}
                   className="vitem"
-                  style={{ transform: `translateY(${v.start}px)` }}
+                  style={{ transform: `translateY(${Math.round(v.start)}px)` }}
                 >
                   {showSep && (
                     <div className="date-sep" aria-hidden="true">
                       <span className="date-sep-line" />
-                      <span className="date-sep-label">
-                        {bucket} ({bucketCounts.get(bucket) ?? 0})
-                      </span>
+                      <span className="date-sep-label">{bucket}</span>
+                      <span className="date-sep-count">{bucketCounts.get(bucket) ?? 0}</span>
                       <span className="date-sep-line" />
                     </div>
                   )}
@@ -353,7 +383,7 @@ export const ClipList = forwardRef<ClipListHandle, Props>(function ClipList(
                     aria-posinset={v.index + 1}
                     aria-setsize={clips.length}
                     tabIndex={clip.id === tabbableId ? 0 : -1}
-                    className={'row vrow' + (selected ? ' selected' : '') + (v.index % 2 === 1 ? ' alt' : '')}
+                    className={clsx('row vrow', selected && 'selected', v.index % 2 === 1 && 'alt')}
                     onClick={() => onSelect(clip.id)}
                     // Focusing the row that is already the cursor is a no-op: without this,
                     // the focus-follows-selection effect would collapse a Shift+Up/Down range.
@@ -369,7 +399,17 @@ export const ClipList = forwardRef<ClipListHandle, Props>(function ClipList(
                   <div className="row-content">
                     <div className="row-body">
                       {clip.hasImage ? (
-                        <FullImage id={clip.id} title={clip.title || 'Image'} getImage={getImage} getThumb={getThumb} />
+                        <FullImage
+                          key={clip.id}
+                          id={clip.id}
+                          title={clip.title || 'Image'}
+                          getImage={getImage}
+                          getThumb={getThumb}
+                          onSizeChange={() => {
+                            const v = vitemEls.current.get(clip.id)
+                            if (v) virt.measureElement(v)
+                          }}
+                        />
                       ) : (
                         <RowBody clip={clip} getItem={getItem} highlight={highlight} maxLines={maxLines} />
                       )}

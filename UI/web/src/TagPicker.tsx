@@ -2,6 +2,7 @@ import type { RefObject } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import type { ClipItem } from './host'
 import { PickerList, type PickerItem } from './MoveToTab'
+import { focusOnDialogClose, stopDialogEscape } from './useDialogBehaviour'
 
 /** The ids Core\ClipSearch.cs treats as `code:`; every other id filters as itself. */
 const LANGUAGES = ['csharp', 'typescript', 'javascript', 'python', 'rust', 'php', 'go', 'java', 'shell']
@@ -12,7 +13,7 @@ export function tagToken(tag: string): string {
 }
 
 /** The clip's tags as query tokens, in first-seen order, without duplicates (`code:` once). */
-export function tagTokens(tags: string[]): string[] {
+function tagTokens(tags: string[]): string[] {
   return [...new Set(tags.map(tagToken))]
 }
 
@@ -43,7 +44,7 @@ export function canonicalTag(frag: string): string | null {
 const isTagToken = (word: string) => /^tag:[A-Za-z][A-Za-z0-9_-]*$/i.test(word)
 
 /** Tag filters already in the query; a negated `-foo:` counts, a drive `C:` does not. */
-export function activeTagTokens(query: string): string[] {
+function activeTagTokens(query: string): string[] {
   return query.split(/\s+/).filter((word) => isTagToken(word.replace(/^-/, '')))
 }
 
@@ -87,24 +88,15 @@ export function TagPicker({
           className="dialog move-picker"
           aria-describedby="tag-desc"
           aria-modal="true"
-          onEscapeKeyDown={(event) => {
-            // Radix still closes; this only keeps the same keystroke from the window key matrix.
-            event.stopPropagation()
-          }}
-          onCloseAutoFocus={(event) => {
-            event.preventDefault()
-            const target = returnFocus?.current?.isConnected
-              ? returnFocus.current
-              : document.querySelector<HTMLElement>('.row[tabindex="0"]')
-            target?.focus()
-          }}
+          onEscapeKeyDown={stopDialogEscape}
+          onCloseAutoFocus={(event) => focusOnDialogClose(event, returnFocus, '.row[tabindex="0"], .grid-tile[tabindex="0"]')}
         >
           <div className="dialog-head">
             <div className="grow">
-              <Dialog.Title className="t-title" style={{ margin: 0 }}>
+              <Dialog.Title className="t-title">
                 Filter by tag
               </Dialog.Title>
-              <Dialog.Description id="tag-desc" className="t-sec" style={{ marginTop: 4 }}>
+              <Dialog.Description id="tag-desc" className="t-sec">
                 {clip ? `${clip.app} · ${clip.title || 'Untitled clip'}` : ''}
               </Dialog.Description>
             </div>

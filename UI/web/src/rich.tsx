@@ -8,6 +8,7 @@
  * issue a network request. The body is fetched lazily per mounted row (see ClipList).
  */
 import { useEffect, useMemo, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
+import clsx from 'clsx'
 import DOMPurify from 'dompurify'
 import type { ClipBody, ClipItem } from './host'
 import { clampFontSize, isExcelHtml, mapFontFamily, mapFontWeight, normalizeBorder, normalizeFill, readStyleSheet, resolveDecls, SAFE_VALUE, toCssLength, CELL_PROPS, TEXT_PROPS } from './clipStyles'
@@ -165,7 +166,10 @@ export function cfHtmlFragment(raw: string): string {
   if (start < 0) return fallback
   try {
     const bytes = new TextEncoder().encode(raw)
-    const body = new TextDecoder('utf-8').decode(bytes.subarray(start, end > start ? end : bytes.length))
+    let body = new TextDecoder('utf-8').decode(bytes.subarray(start, end > start ? end : bytes.length))
+    // A StartHTML offset that lands inside <!--StartFragment--> leaves a visible "ent-->".
+    const tag = body.indexOf('<')
+    if (tag > 0) body = body.slice(tag)
     return body.includes('<') ? body : fallback
   } catch {
     return fallback
@@ -206,7 +210,7 @@ function fixTableLayout(doc: Document, grid: boolean): void {
 }
 
 /** Sanitise one clip body into row HTML. Safe to call on every render; callers memoise it. */
-export function toRichHtml(raw: string): string {
+function toRichHtml(raw: string): string {
   if (!raw || raw.length < 2) return ''
   const fragment = cfHtmlFragment(raw)
   // Read the class rules BEFORE the sanitizer drops <style>: Excel's whole grid formatting lives there.
@@ -319,7 +323,7 @@ export function isRich(clip: ClipItem): boolean {
 }
 
 /** Case-insensitive highlight of every query word; the `tag:` prefix itself never highlights. */
-export function highlightParts(text: string, terms: string[] | undefined): ReactNode {
+function highlightParts(text: string, terms: string[] | undefined): ReactNode {
   const words = (terms ?? []).map((word) => word.trim()).filter((word) => word.length > 0)
   if (!text || words.length === 0) return text
   const escaped = words
@@ -405,7 +409,7 @@ export function RowBody({ clip, getItem, highlight, maxLines }: { clip: ClipItem
   }, [clip.id, rich, getItem, recall])
 
   const safe = useMemo(() => (body?.html ? toRichHtml(body.html) : ''), [body])
-  const plain = body?.text || clip.text || clip.title
+  const plain = (body?.text || clip.text || clip.title || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n')
   // Cells with no HTML table beside them (the payload is TSV only) still render as a real table.
   const gridHtml = useMemo(() => (!safe && isTableText(plain) ? tsvTableHtml(plain) : ''), [safe, plain])
   const title = plain
@@ -436,7 +440,7 @@ export function RowBody({ clip, getItem, highlight, maxLines }: { clip: ClipItem
     return (
       <div className="row-ocr">
         {words && <div className="ocr-mark">Text read from image</div>}
-        <div className={'row-text' + (words ? '' : ' ocr-none')} style={{ WebkitLineClamp: lines }} data-full={title} onMouseEnter={overflowTitle} onMouseLeave={clearTitle}>
+        <div className={clsx('row-text', !words && 'ocr-none')} style={{ WebkitLineClamp: lines }} data-full={title} onMouseEnter={overflowTitle} onMouseLeave={clearTitle}>
           {words ? highlightParts(words, highlight) : 'No text found in this image'}
         </div>
       </div>

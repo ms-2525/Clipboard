@@ -104,9 +104,13 @@ VALUES ($id, $kind, $text, $html, $rtf, $image, $thumb, $uris, $app, $title, $at
         /// Exact-match dedupe against main history only: byte-for-byte (case- and space-sensitive; SQLite BINARY
         /// collation, no C# normalisation). A copy in a tab is never matched, so it cannot swallow a fresh history
         /// copy. On a hit the existing row takes the new metadata, formats and display timestamp AND the next
-        /// sort_seq, so re-copying an old clip returns it to the top of every list and makes it <see cref="LatestText"/>.
+        /// sort_seq, so re-copying an old clip returns it to the top of every list.
         /// </summary>
-        public bool TryDedupeMoveToTop(ClipboardItem it)
+        /// <param name="keepStoredBody">
+        /// True when this copy could not read the clipboard's formats. The row still moves to the top,
+        /// and its stored HTML, RTF and format blobs stay. Replacing them would wipe a good earlier copy.
+        /// </param>
+        public bool TryDedupeMoveToTop(ClipboardItem it, bool keepStoredBody = false)
         {
             var hash = ImageHash(it);
             long id;
@@ -137,22 +141,27 @@ VALUES ($id, $kind, $text, $html, $rtf, $image, $thumb, $uris, $app, $title, $at
             using (var upd = _conn.CreateCommand())
             {
                 upd.Transaction = tx;
-                upd.CommandText = @"
-UPDATE items SET captured_at = $at, app_name = $app, window_title = $title, html = $html, rtf = $rtf,
+                upd.CommandText = keepStoredBody
+                    ? @"UPDATE items SET captured_at = $at, app_name = $app, window_title = $title,
+  sort_seq = (SELECT COALESCE(MAX(sort_seq),0)+1 FROM items) WHERE id = $id"
+                    : @"UPDATE items SET captured_at = $at, app_name = $app, window_title = $title, html = $html, rtf = $rtf,
   thumb = COALESCE($thumb, thumb), image_hash = COALESCE($hash, image_hash),
   sort_seq = (SELECT COALESCE(MAX(sort_seq),0)+1 FROM items) WHERE id = $id;
 DELETE FROM item_formats WHERE item_id = $id";
                 upd.Parameters.AddWithValue("$at", it.CapturedAt);
                 upd.Parameters.AddWithValue("$app", (object)it.AppName ?? DBNull.Value);
                 upd.Parameters.AddWithValue("$title", (object)it.WindowTitle ?? DBNull.Value);
-                upd.Parameters.AddWithValue("$html", (object)it.Html ?? DBNull.Value);
-                upd.Parameters.AddWithValue("$rtf", (object)it.Rtf ?? DBNull.Value);
-                upd.Parameters.AddWithValue("$thumb", (object)it.Thumb ?? DBNull.Value);
-                upd.Parameters.AddWithValue("$hash", (object)hash ?? DBNull.Value);
+                if (!keepStoredBody)
+                {
+                    upd.Parameters.AddWithValue("$html", (object)it.Html ?? DBNull.Value);
+                    upd.Parameters.AddWithValue("$rtf", (object)it.Rtf ?? DBNull.Value);
+                    upd.Parameters.AddWithValue("$thumb", (object)it.Thumb ?? DBNull.Value);
+                    upd.Parameters.AddWithValue("$hash", (object)hash ?? DBNull.Value);
+                }
                 upd.Parameters.AddWithValue("$id", id);
                 upd.ExecuteNonQuery();
             }
-            InsertFormatsCore(id, it.Formats, tx);
+            if (!keepStoredBody) InsertFormatsCore(id, it.Formats, tx);
             tx.Commit();
             it.Id = id;
             return true;
@@ -190,15 +199,16 @@ DELETE FROM item_formats WHERE item_id = $id";
         }
 
         /// <summary>
-        /// Re-OCR overwrite: the user asked for a fresh read, so it replaces even text they edited.
-        /// Unlike <see cref="SetOcrText"/> there is no NULL guard — the button click is the consent.
-        /// Only an image row is touched, so it can never overwrite a text clip.
+        /// Saves the words on an image clip (a corrected read, or a re-read the user then saved).
+        /// Only an image row is touched. The picture, kind, formats and captured time stay, so paste
+        /// still pastes the image. Any stored HTML is cleared: the editor was loading that instead of
+        /// these words, so a save looked like it had not stuck.
         /// </summary>
         public bool OverwriteOcrText(long id, string text)
         {
             if (string.IsNullOrWhiteSpace(text)) return false;
             using var cmd = _conn.CreateCommand();
-            cmd.CommandText = "UPDATE items SET text = $text WHERE id = $id AND kind = 'image'";
+            cmd.CommandText = "UPDATE items SET text = $text, html = NULL, rtf = NULL WHERE id = $id AND kind = 'image'";
             cmd.Parameters.AddWithValue("$text", text);
             cmd.Parameters.AddWithValue("$id", id);
             return cmd.ExecuteNonQuery() == 1;
@@ -322,21 +332,6 @@ ORDER BY sort_seq DESC, id DESC LIMIT $m";
                 else clips += n;
             }
             return (clips, images);
-        }
-
-        /// <summary>
-        /// The newest main-history body for the plain-paste hotkey: highest sort_seq, so a DST fall-back or a manual
-        /// clock change cannot make it paste an older clip, and re-copying an old clip makes it the latest again.
-        /// An image is skipped even though OCR gives it text: plain paste must paste the picture, not its words.
-        /// </summary>
-        public string LatestText()
-        {
-            using var cmd = _conn.CreateCommand();
-            cmd.CommandText = @"
-SELECT text FROM items WHERE tab_id IS NULL AND kind <> 'image'
-  AND text IS NOT NULL AND length(trim(text)) > 0
-ORDER BY sort_seq DESC, id DESC LIMIT 1";
-            return cmd.ExecuteScalar() as string;
         }
 
         /// <summary>

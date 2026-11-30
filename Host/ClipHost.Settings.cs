@@ -296,6 +296,21 @@ namespace Clip.Host
             if (item.IsTruncated)
                 return new { saved = false, error = "The full clip could not be loaded, so saving would lose text. Nothing was saved." };
 
+            // An image clip's save is the words under the picture. The general path would store HTML,
+            // drop formats and can turn a table-shaped read into a spreadsheet, so the picture stops
+            // being an image clip. The picture itself is not part of this write.
+            if (string.Equals(item.Kind, "image", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!_store.OverwriteOcrText(id, (text ?? "").TrimEnd('\r', '\n')))
+                    return new { saved = false, error = "The clip could not be saved. Nothing was written." };
+                OnUi(() =>
+                {
+                    var dto = ReadDto(_dbPath, id, _pinnedTabId);
+                    if (dto != null) Emit("edited", dto);
+                });
+                return new { saved = true, htmlLength = (text ?? "").Length };
+            }
+
             item.Text = (text ?? "").TrimEnd('\r', '\n');
             item.Html = HtmlFragment.Wrap(html);
             item.Rtf = null; // the old RTF no longer describes the edited body
@@ -321,11 +336,10 @@ namespace Clip.Host
         }
 
         /// <summary>
-        /// The image editor's "Re-read text": runs Windows OCR over the stored PNG and replaces the
-        /// row's text, even when the user edited it (the click is the consent). Image, formats and kind
-        /// are untouched, so paste and export keep working; only the searchable text changes.
-        /// The read is queued on the process-wide OCR consumer and the reply lands on the UI thread: a big
-        /// screenshot must not block the shell or the hotkey while Windows reads it.
+        /// The image editor's "Re-read text": runs Windows OCR over the stored PNG and returns the words.
+        /// It does not write the clip. The editor shows the words as unsaved text; Save clip is what stores
+        /// them. The read is queued on the process-wide OCR consumer and the reply lands on the UI thread:
+        /// a big screenshot must not block the shell or the hotkey while Windows reads it.
         /// </summary>
         void BeginReOcr(string id, JsonElement p)
         {
@@ -362,13 +376,6 @@ namespace Clip.Host
                     switch (result.Status)
                     {
                         case OcrStatus.Ok:
-                            if (!_store.OverwriteOcrText(clipId, result.Text))
-                            {
-                                Reply(Error(id, new InvalidOperationException("That clip no longer exists.")));
-                                return;
-                            }
-                            var dto = ReadDto(_dbPath, clipId, _pinnedTabId);
-                            if (dto != null) Emit("edited", dto);
                             Reply(Ok(id, new { text = result.Text, words = result.Words }));
                             break;
                         case OcrStatus.NoText:

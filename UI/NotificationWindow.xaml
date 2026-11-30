@@ -6,7 +6,7 @@
         ResizeMode="NoResize" WindowStartupLocation="Manual"
         FontFamily="{StaticResource UiFont}"
         UseLayoutRounding="True" SnapsToDevicePixels="True"
-        TextOptions.TextFormattingMode="Ideal" TextOptions.TextRenderingMode="Auto">
+        TextOptions.TextFormattingMode="Display" TextOptions.TextRenderingMode="ClearType" TextOptions.TextHintingMode="Fixed">
 
   <Border x:Name="Root" Background="{DynamicResource Raised}" CornerRadius="10"
           BorderBrush="{DynamicResource Hairline}" BorderThickness="1" Padding="10,8"
@@ -46,7 +46,7 @@
         </Button>
       </Grid>
 
-      <Image x:Name="ThumbImg" Grid.Row="1" Stretch="Uniform" StretchDirection="DownOnly"
+      <Image x:Name="ThumbImg" Grid.Row="1" Stretch="Uniform" StretchDirection="DownOnly" RenderOptions.BitmapScalingMode="HighQuality"
              Margin="0,6,0,0" Visibility="Collapsed"/>
 
       <TextBlock Grid.Row="1" x:Name="Body" Foreground="{DynamicResource Fg75}" FontSize="{DynamicResource FontToastBodySize}"

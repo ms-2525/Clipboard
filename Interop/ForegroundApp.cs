@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -8,8 +7,6 @@ namespace Clip.Interop
 {
     internal static class ForegroundApp
     {
-        static readonly Dictionary<uint, string> Cache = new Dictionary<uint, string>();
-
         /// <summary>Process name and window title of the app that currently owns the screen.</summary>
         public static (string app, string title) Get()
         {
@@ -32,11 +29,11 @@ namespace Clip.Interop
             if (pid == 0) return ("", windowTitle);
             if (pid == (uint)selfPid) return (Process.GetCurrentProcess().ProcessName, "");
 
-            if (!Cache.TryGetValue(pid, out var name))
+            if (!ProcessNameCache.TryGet(pid, out var name))
             {
                 try { name = Process.GetProcessById((int)pid).ProcessName; }
                 catch { name = ""; } // the process exited between the clipboard change and this read
-                Cache[pid] = name;
+                ProcessNameCache.Remember(pid, name);
             }
             return (name, windowTitle);
         }

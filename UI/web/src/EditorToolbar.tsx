@@ -38,6 +38,16 @@ interface Props {
   onToggleBreaks: () => void
 }
 
+/** The colour written into the clip. `var(--token)` does not resolve in Word or another app. */
+function storedInk(value: string, property: 'color' | 'backgroundColor'): string {
+  const probe = document.createElement('span')
+  probe.style[property] = value
+  document.body.append(probe)
+  const resolved = getComputedStyle(probe)[property]
+  probe.remove()
+  return resolved || value
+}
+
 /**
  * The Change-case menu. Word characters are letters, digits and apostrophes.
  */
@@ -274,16 +284,23 @@ export function EditorToolbar({ editor, pop, setPop, size, onSize, onSingleLine,
               Text colour
             </div>
             <div className="colours">
-              {['var(--fg)', '#C2410C', '#2F8A5B', '#3B82C4', '#C23B3B', '#8A92A1'].map((colour) => (
-                // Fixed document inks (WordPad-style), not theme tokens: the dot previews the ink
-                // that lands in the clip body, which keeps its color in both themes by design.
+              {[
+                { ink: 'var(--fg)', name: 'default' },
+                { ink: 'var(--accent-text)', name: 'accent' },
+                { ink: 'var(--ink-green)', name: 'green' },
+                { ink: 'var(--ink-blue)', name: 'blue' },
+                { ink: 'var(--ink-red)', name: 'red' },
+                { ink: 'var(--ink-slate)', name: 'slate' },
+              ].map((swatch) => (
+                // The dot keeps the token so it follows the theme. The stored colour is the
+                // resolved rgb, because a var() left in the clip does not paint in Word.
                 <button
-                  key={colour}
+                  key={swatch.ink}
                   className="colour"
-                  style={{ background: colour }}
-                  aria-label={`Colour ${colour}`}
+                  style={{ background: swatch.ink }}
+                  aria-label={`Colour ${swatch.name}`}
                   onClick={() => {
-                    editor.chain().focus().setColor(colour).run()
+                    editor.chain().focus().setColor(storedInk(swatch.ink, 'color')).run()
                     setPop(null)
                   }}
                 />
@@ -302,7 +319,7 @@ export function EditorToolbar({ editor, pop, setPop, size, onSize, onSingleLine,
         )}
       </div>
 
-      <button className="tool" data-on={editor.isActive('highlight')} onClick={() => editor.chain().focus().toggleHighlight({ color: highlight }).run()} title="Highlight" aria-label="Highlight">
+      <button className="tool" data-on={editor.isActive('highlight')} onClick={() => editor.chain().focus().toggleHighlight({ color: storedInk(highlight, 'backgroundColor') }).run()} title="Highlight" aria-label="Highlight">
         <IconHighlight />
       </button>
 

@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 
 namespace Clip.Core
 {
@@ -44,7 +43,7 @@ namespace Clip.Core
         /// <summary>Stored code points past the preview; 0 unless <see cref="IsTruncated"/>.</summary>
         public long RemainingChars => IsTruncated ? TextLength - ClipboardStore.PreviewChars : 0;
 
-        /// <summary>Time segment of <see cref="Meta"/>; "HH:mm" or "hh:mm tt", set from config.</summary>
+        /// <summary>Toast clock shape: "HH:mm" or "h:mm tt", set from config.</summary>
         public static string ClockFormat = "HH:mm";
 
         /// <summary>
@@ -55,22 +54,5 @@ namespace Clip.Core
         internal const string StampFormat = "yyyy-MM-ddTHH:mm:ss.fff";
 
         internal static string Stamp() => DateTime.Now.ToString(StampFormat);
-
-        /// <summary>Card footer: "App  ·  23 Nov 09:47  ·  window title".</summary>
-        public string Meta
-        {
-            get
-            {
-                var parts = new List<string>
-                {
-                    string.IsNullOrWhiteSpace(AppName) ? "Unknown" : AppName
-                };
-                if (DateTime.TryParse(CapturedAt, out var when))
-                    parts.Add(when.ToString("dd MMM " + ClockFormat, CultureInfo.InvariantCulture));
-                if (!string.IsNullOrWhiteSpace(WindowTitle))
-                    parts.Add(WindowTitle.Length > 60 ? WindowTitle.Substring(0, 60) + "…" : WindowTitle);
-                return string.Join("  ·  ", parts);
-            }
-        }
     }
 }

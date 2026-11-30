@@ -1,9 +1,8 @@
 # Clip — reduce hand-rolled code: Buckets 2, 3 and 4 (agent spec)
 
-**Status (2026-11-29):** Buckets 1 and 2 are **done**. Bucket 3 has **not started**. The authoritative
-state, the measured baseline and the B3 orchestration plan (file ownership per wave, hard rails for
-sub-agents) live in `docs/SPEC-library-substitution.IMPL.md`. **Read that file first**; its numbers
-supersede the original baseline below.
+**Status (2026-11-30):** Buckets 1, 2 and 3 are **done**. Bucket 4 stays deferred. The authoritative
+state and the measured page-size deltas live in `docs/SPEC-library-substitution.IMPL.md`. **Read that
+file first**; its numbers supersede the original baseline below.
 
 **Original baseline (kept for history):** after the dead-code deletion pass — Release build
 0 warnings / 0 errors, xUnit 77/77, Playwright 65/65 across 9 spec files, typecheck clean.

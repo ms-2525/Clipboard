@@ -10,3 +10,4 @@
 - When delegating work to a sub-agent, prefers the assistant to hand over a ready-to-paste prompt (delegation protocol + constraints + safety rails) rather than prose to paraphrase. Confidence: 0.7
 - Prefers orchestrating multi-ticket implementation batches via parallel sub-agents, launching as many concurrently as conflict-safety (disjoint file ownership) allows. Confidence: 0.6
 - Prefers adjustable UI settings (e.g., zoom) as a continuous slider with fine whole-number steps rather than discrete preset buttons. Confidence: 0.7
+- Prefers a development workflow where code changes are testable in real time via hot/live reload, without manually rebuilding the app after every change. Confidence: 0.7

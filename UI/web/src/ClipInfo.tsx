@@ -2,6 +2,7 @@ import type { RefObject } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import type { ClipItem } from './host'
 import { formatStamp, type TimeFormat } from './format'
+import { focusOnDialogClose, stopDialogEscape } from './useDialogBehaviour'
 import { IconInfo } from './icons'
 
 /** 1234 B → "1.2 KB"; the Info dialog and the storage notice share the one shape. */
@@ -47,30 +48,21 @@ export function ClipInfo({
       <Dialog.Portal>
         <Dialog.Overlay className="overlay" />
         <Dialog.Content
-          className="dialog confirm"
+          className="dialog info"
           aria-describedby="clipinfo-desc"
           aria-modal="true"
-          onEscapeKeyDown={(event) => {
-            // Radix still closes; this only keeps the same keystroke from the window key matrix.
-            event.stopPropagation()
-          }}
-          onCloseAutoFocus={(event) => {
-            event.preventDefault()
-            const target = returnFocus?.current?.isConnected
-              ? returnFocus.current
-              : document.querySelector<HTMLElement>('.row[tabindex="0"]')
-            target?.focus()
-          }}
+          onEscapeKeyDown={stopDialogEscape}
+          onCloseAutoFocus={(event) => focusOnDialogClose(event, returnFocus, '.row[tabindex="0"], .grid-tile[tabindex="0"]')}
         >
           <div className="dialog-head">
             <span className="info-icon" aria-hidden="true">
               <IconInfo />
             </span>
             <div className="grow">
-              <Dialog.Title className="t-title" style={{ margin: 0 }}>
+              <Dialog.Title className="t-title">
                 Clip info
               </Dialog.Title>
-              <Dialog.Description id="clipinfo-desc" className="t-sec" style={{ marginTop: 2 }}>
+              <Dialog.Description id="clipinfo-desc" className="t-sec tight">
                 {clip ? `${clip.app} · ${formatStamp(clip.time, timeFormat)}` : 'Clip details'}
               </Dialog.Description>
             </div>
@@ -148,23 +140,18 @@ export function StorageNotice({
           className="dialog confirm"
           aria-describedby="storage-desc"
           aria-modal="true"
-          onEscapeKeyDown={(event) => {
-            event.stopPropagation()
-          }}
-          onCloseAutoFocus={(event) => {
-            event.preventDefault()
-            document.querySelector<HTMLElement>('.row[tabindex="0"]')?.focus()
-          }}
+          onEscapeKeyDown={stopDialogEscape}
+          onCloseAutoFocus={(event) => focusOnDialogClose(event, undefined, '.row[tabindex="0"], .grid-tile[tabindex="0"]')}
         >
           <div className="dialog-head">
             <span className="confirm-icon" style={{ color: 'var(--fg55)' }} aria-hidden="true">
               <IconInfo />
             </span>
             <div className="grow">
-              <Dialog.Title className="t-title" style={{ margin: 0 }}>
+              <Dialog.Title className="t-title">
                 Clip storage is full
               </Dialog.Title>
-              <Dialog.Description id="storage-desc" className="t-sec" style={{ marginTop: 4 }}>
+              <Dialog.Description id="storage-desc" className="t-sec">
                 {notice
                   ? `Your clips use ${formatBytes(notice.bytes)} of the ${formatBytes(notice.limit)} storage limit.`
                   : ''}

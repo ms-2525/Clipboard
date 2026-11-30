@@ -30,6 +30,8 @@
   <!-- Static faces: WPF cannot drive a variable font's wght axis, so 400/500/600 ship as three files.
        Sora (SIL OFL) is the owner-picked face; the toast is the only WPF text left that uses it. -->
   <ItemGroup>
+    <!-- The tray loads this multi-size icon. ApplicationIcon above is only the exe's file icon. -->
+    <EmbeddedResource Include="Assets\clip.ico" LogicalName="clip.icon" />
     <Resource Include="Assets\Fonts\Sora-Regular.ttf" />
     <Resource Include="Assets\Fonts\Sora-Medium.ttf" />
     <Resource Include="Assets\Fonts\Sora-SemiBold.ttf" />

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import clsx from 'clsx'
 import * as Dialog from '@radix-ui/react-dialog'
 import { EditorContent, useEditor } from '@tiptap/react'
 import { Extension, type Editor } from '@tiptap/core'
@@ -17,6 +18,7 @@ import { isTableText, tsvTableHtml } from './tsvTable'
 import type { ClipBody, ClipItem } from './host'
 import { formatTime, type TimeFormat } from './format'
 import { IconCheck, IconClose, IconWarning } from './icons'
+import { stopDialogEscape } from './useDialogBehaviour'
 
 interface Props {
   clip: ClipItem
@@ -37,12 +39,15 @@ interface Props {
 
 const escapeHtml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 
-/** Plain text becomes paragraphs, exactly what a text clip's body is. */
+/** Plain text becomes paragraphs. Spaces at the start of a line are part of the copy. */
 const textToHtml = (text: string) =>
   (text || '')
     .split(/\r?\n/)
-    .map((line) => (line.trim() ? `<p>${escapeHtml(line)}</p>` : '<p></p>'))
+    .map((line) => `<p>${escapeHtml(line)}</p>`)
     .join('')
+
+/** Plain text keeps every space. Rich HTML still uses the editor's normal collapse. */
+const plainContent = { emitUpdate: false, parseOptions: { preserveWhitespace: 'full' as const } }
 
 /**
  * A clip with no HTML table body: cells still have to be cells. A tab-separated grid becomes a real
@@ -238,7 +243,15 @@ export function EditorOverlay({ clip, timeFormat, getItem, getImage, onSave, onS
         return
       }
       // getItem carries the whole stored body (never the list preview), so a truncated clip edits in full.
-      const html = body?.html ? cfHtmlFragment(body.html) : bodyToHtml(body?.text ?? clip.text ?? '')
+      // An image clip's body is the words under the picture. Stored HTML is a previous editor snapshot
+      // and was hiding a later correction, so the image editor always opens from the text.
+      const copiedPlain = clip.kind === 'image' || !body?.html
+      const html =
+        clip.kind === 'image'
+          ? bodyToHtml(body?.text ?? clip.text ?? '')
+          : body?.html
+            ? cfHtmlFragment(body.html)
+            : bodyToHtml(body?.text ?? clip.text ?? '')
       // Excel keeps every cell's look in a <style> block; resolve it before the cells are parsed,
       // or each td arrives without its class and the grid opens unstyled.
       primeSheetFrom(html)
@@ -246,7 +259,7 @@ export function EditorOverlay({ clip, timeFormat, getItem, getImage, onSave, onS
       // document or move the caret: the save already wrote exactly this body, and stealing focus
       // mid-typing put the next keystrokes at the start of the clip.
       if (editor.getHTML() !== html) {
-        editor.commands.setContent(html || '<p></p>', { emitUpdate: false })
+        editor.commands.setContent(html || '<p></p>', copiedPlain ? plainContent : { emitUpdate: false })
         // The programmatic load is not an undo step: rebuild the state with the same
         // doc and plugins so a clean Ctrl+Z is a no-op instead of wiping the body.
         editor.view.updateState(
@@ -264,7 +277,7 @@ export function EditorOverlay({ clip, timeFormat, getItem, getImage, onSave, onS
     return () => {
       cancelled = true
     }
-  }, [clip.id, clip.text, editor, getItem])
+  }, [clip.id, clip.kind, clip.text, editor, getItem])
 
   // Image clips: the picture on top, the OCR text below it in the editor.
   useEffect(() => {
@@ -292,12 +305,14 @@ export function EditorOverlay({ clip, timeFormat, getItem, getImage, onSave, onS
       setConfirmConvert(false)
       return
     }
-    if (!dirty) {
+    // Same cascade as Esc: the first press offers Discard, the next one discards and closes.
+    // A second press that only repeated the offer left the editor open.
+    if (confirmDiscard || !dirty) {
       onClose()
       return
     }
     setConfirmDiscard(true)
-  }, [confirmConvert, dirty, onClose, saving])
+  }, [confirmConvert, confirmDiscard, dirty, onClose, saving])
 
   // F2 toggles the editor: from the list it opens, and here it closes. Only a dirty body asks
   // about discarding; a clean one just closes.
@@ -317,7 +332,7 @@ export function EditorOverlay({ clip, timeFormat, getItem, getImage, onSave, onS
       // The window key matrix re-subscribes the moment this close commits, while the same
       // keystroke is still bubbling to the window: without this it would hide the whole app.
       event.preventDefault()
-      event.stopPropagation()
+      stopDialogEscape(event)
       if (pop) setPop(null)
       else if (confirmConvert) setConfirmConvert(false)
       else if (confirmDiscard) onClose()
@@ -394,13 +409,9 @@ export function EditorOverlay({ clip, timeFormat, getItem, getImage, onSave, onS
 
   const [reReading, setReReading] = useState(false)
 
-  /** Re-runs OCR over the stored image and shows the fresh text; refused on unsaved edits. */
+  /** Re-runs OCR over the stored image and shows the fresh text. Does not write the clip. */
   const reRead = useCallback(async () => {
     if (!editor || saving || loading || reReading || !onReOcr) return
-    if (dirty) {
-      setError('Re-read replaces the text below — Save or Revert your edits first.')
-      return
-    }
     setReReading(true)
     setError('')
     try {
@@ -410,18 +421,17 @@ export function EditorOverlay({ clip, timeFormat, getItem, getImage, onSave, onS
         setError('No text found in this image.')
         return
       }
-      editor.commands.setContent(textToHtml(text), { emitUpdate: false })
-      baseline.current = editor.getHTML()
-      setDirty(false)
+      // Leave the last saved body as the baseline: this read is unsaved until Save clip.
+      editor.commands.setContent(textToHtml(text), plainContent)
+      setDirty(editor.getHTML() !== baseline.current)
+      setRevision((value) => value + 1)
       setConfirmConvert(false)
-      onSaved()
-      setSavedTick((tick) => tick + 1)
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure))
     } finally {
       setReReading(false)
     }
-  }, [dirty, editor, loading, onReOcr, onSaved, reReading, saving])
+  }, [editor, loading, onReOcr, reReading, saving])
 
   // Ctrl+S / Cmd+S saves: the browser would otherwise open its Save-page dialog.
   useEffect(() => {
@@ -445,6 +455,9 @@ export function EditorOverlay({ clip, timeFormat, getItem, getImage, onSave, onS
   const characterCount = useMemo(() => editor?.getText().length ?? 0, [editor, revision, dirty, loading])
   if (!editor) return null
   const highlight = 'var(--highlight)'
+  // The stylesheet floats this bar at the bottom of the window, over the footer. Keep it in the
+  // header stack so Save / Discard stay on screen at every zoom.
+  const flowBanner = { position: 'static', inset: 'auto', transform: 'none', width: '100%', maxWidth: 'none', borderRadius: 0, flexShrink: 0 } as const
 
   return (
     <Dialog.Root open>
@@ -456,8 +469,9 @@ export function EditorOverlay({ clip, timeFormat, getItem, getImage, onSave, onS
           onEscapeKeyDown={onEscape}
           onCloseAutoFocus={(event) => {
             // Radix restores focus to a Dialog.Trigger; this editor has none, so give it the row.
+            // preventScroll: closing must show the list exactly as it was left, not re-scroll to it.
             event.preventDefault()
-            returnFocus.current?.focus()
+            returnFocus.current?.focus({ preventScroll: true })
           }}
         >
           <div className="editor-head">
@@ -474,43 +488,45 @@ export function EditorOverlay({ clip, timeFormat, getItem, getImage, onSave, onS
                 {clip.app || 'Unknown'} · {clip.title} · {formatTime(clip.time, timeFormat)}
               </div>
             </div>
-            <button className="btn ghost" onClick={requestClose}>
-              Cancel
-            </button>
-            {clip.kind !== 'files' && (
-              <>
-                <button
-                  className="btn ghost"
-                  onClick={() => void openHere()}
-                  disabled={saving || loading}
-                  title={clip.kind === 'image' ? 'Open the image in its default app' : 'Open this clip in its default app'}
-                >
-                  Open in app
-                </button>
-                <button
-                  className="btn ghost"
-                  onClick={() => void saveHereAs()}
-                  disabled={saving || loading}
-                  title="Export this clip to a file"
-                >
-                  Export
-                </button>
-              </>
-            )}
-            <button className="btn" onClick={() => void save()} disabled={saving || loading} title="Save clip (Ctrl+S)">
-              {saving ? 'Saving…' : 'Save clip'}
-            </button>
+            <div className="editor-actions">
+              <button className="btn ghost" onClick={requestClose}>
+                Cancel
+              </button>
+              {clip.kind !== 'files' && (
+                <>
+                  <button
+                    className="btn ghost"
+                    onClick={() => void openHere()}
+                    disabled={saving || loading}
+                    title={clip.kind === 'image' ? 'Open the image in its default app' : 'Open this clip in its default app'}
+                  >
+                    Open in app
+                  </button>
+                  <button
+                    className="btn ghost"
+                    onClick={() => void saveHereAs()}
+                    disabled={saving || loading}
+                    title="Export this clip to a file"
+                  >
+                    Export
+                  </button>
+                </>
+              )}
+              <button className="btn primary" onClick={() => void save()} disabled={saving || loading} title="Save clip (Ctrl+S)">
+                {saving ? 'Saving…' : 'Save clip'}
+              </button>
+            </div>
           </div>
 
           {error && (
-            <div className="discard-banner error-banner" role="alert">
+            <div className="discard-banner error-banner" role="alert" style={flowBanner}>
               <IconWarning />
               <span>{error}</span>
             </div>
           )}
 
           {confirmConvert ? (
-            <div className="discard-banner">
+            <div className="discard-banner" style={flowBanner}>
               <IconWarning />
               <span style={{ fontWeight: 600 }}>Save as text?</span>
               <span className="banner-sub">This file list will become plain text. Pasting will paste file paths as text, not files.</span>
@@ -523,7 +539,7 @@ export function EditorOverlay({ clip, timeFormat, getItem, getImage, onSave, onS
               </button>
             </div>
           ) : confirmDiscard ? (
-            <div className="discard-banner">
+            <div className="discard-banner" style={flowBanner}>
               <IconWarning />
               <span style={{ fontWeight: 600 }}>Discard changes?</span>
               <span className="banner-sub">You have unsaved edits in this clip.</span>
@@ -536,7 +552,7 @@ export function EditorOverlay({ clip, timeFormat, getItem, getImage, onSave, onS
               </button>
             </div>
           ) : dirty ? (
-            <div className="discard-banner">
+            <div className="discard-banner" style={flowBanner}>
               <IconWarning />
               <span style={{ fontWeight: 600 }}>Unsaved changes</span>
               <span className="banner-sub">Save the clip, or discard and keep the stored version.</span>
@@ -544,7 +560,7 @@ export function EditorOverlay({ clip, timeFormat, getItem, getImage, onSave, onS
               <button
                 className="btn ghost sm"
                 onClick={() => {
-                  editor.commands.setContent(baseline.current, { emitUpdate: false })
+                  editor.commands.setContent(baseline.current, plainContent)
                   setDirty(false)
                 }}
               >
@@ -557,6 +573,7 @@ export function EditorOverlay({ clip, timeFormat, getItem, getImage, onSave, onS
                 className="discard-banner"
                 role="status"
                 style={{
+                  ...flowBanner,
                   background: 'color-mix(in srgb, var(--sage) 14%, var(--surface))',
                   borderBottom: '1px solid color-mix(in srgb, var(--sage) 45%, transparent)',
                   color: 'var(--sage)',
@@ -572,19 +589,19 @@ export function EditorOverlay({ clip, timeFormat, getItem, getImage, onSave, onS
           <EditorToolbar editor={editor} pop={pop} setPop={setPop} size={size} onSize={setSize} onSingleLine={singleLine} highlight={highlight} showBreaks={showBreaks} onToggleBreaks={() => setShowBreaks((value) => !value)} />
 
           <div className="editor-scroll">
-            <div className={'editor-page' + (showBreaks ? ' show-breaks' : '')}>
+            <div className={clsx('editor-page', showBreaks && 'show-breaks')} style={{ minHeight: '100%' }}>
               {loading ? (
                 <div className="t-sec">Loading the full clip…</div>
               ) : (
                 <>
-                  {clip.kind === 'image' && imgSrc && (
+                  {clip.kind === 'image' && (
                     <div style={{ marginBottom: 12 }}>
-                      <img
-                        src={imgSrc}
-                        alt=""
-                        draggable={false}
-                        style={{ width: '100%', height: 'auto', maxHeight: 360, objectFit: 'contain', borderRadius: 8, background: 'var(--field)' }}
-                      />
+                      {/* Reserved frame: the sheet must not jump when the picture bytes arrive. */}
+                      <div style={{ height: 240, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                        {imgSrc && (
+                          <img src={imgSrc} alt="" draggable={false} style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain', borderRadius: 8 }} />
+                        )}
+                      </div>
                       <div className="t-sec" style={{ marginTop: 6 }}>
                         Text read from the image — edit it below. It stays searchable.
                       </div>
@@ -594,7 +611,7 @@ export function EditorOverlay({ clip, timeFormat, getItem, getImage, onSave, onS
                             className="btn ghost sm"
                             onClick={() => void reRead()}
                             disabled={saving || loading || reReading}
-                            title="Run text recognition again over the stored image"
+                            title="Read the picture again. This does not save the clip."
                           >
                             {reReading ? 'Reading…' : 'Re-read text from image'}
                           </button>

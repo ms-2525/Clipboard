@@ -17,7 +17,7 @@
  */
 
 /** The payload's rows of cells, or null when it carries no cell separator (so it is prose). */
-export function rowsOf(text: string): string[][] | null {
+function rowsOf(text: string): string[][] | null {
   if (!text || !text.includes('\t')) return null
   const lines = text.split(/\r\n|\r|\n/)
   // A payload ends with one line break; that terminator does not add an empty row.

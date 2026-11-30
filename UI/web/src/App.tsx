@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import clsx from 'clsx'
 import * as Tooltip from '@radix-ui/react-tooltip'
 import { ClipList, type ClipListHandle } from './ClipList'
 import { DeleteConfirm } from './DeleteConfirm'
@@ -11,12 +12,14 @@ import { TagPicker, canonicalTag, clearTagTokens, tagToken, TAG_ALIASES, TAG_VOC
 import { TabStrip, type StripTab } from './TabStrip'
 import { createHost, messageOf, toSettings, type ClipItem, type HostConfig, type HostSettings, type HostTab, type InitResult, type SaveConfigResult, type SearchResult, type SettingsPatch } from './host'
 import { useClipboardKeys } from './useClipboardKeys'
+import { stopDialogEscape } from './useDialogBehaviour'
 import { forgetBody } from './rich'
 import type { TimeFormat } from './format'
 import {
   IconCheck,
   IconClipboard,
   IconClose,
+  IconEmptyStack,
   IconMoon,
   IconSearch,
   IconSettings,
@@ -136,6 +139,8 @@ export default function App() {
   const [images, setImages] = useState(false)
   const [imageCount, setImageCount] = useState(0)
   const [tabOverlay, setTabOverlay] = useState(false)
+  /** A keyboard tab switch (Left/Right, Ctrl+Tab) re-hands the keyboard to the new view's row. */
+  const [handoff, setHandoff] = useState(0)
   const [rowMenu, setRowMenu] = useState<{ clip: ClipItem; x: number; y: number } | null>(null)
   const [moveClip, setMoveClip] = useState<ClipItem | null>(null)
   const [tagClip, setTagClip] = useState<ClipItem | null>(null)
@@ -483,6 +488,7 @@ export default function App() {
       const at = tabs.findIndex((entry) => entry.id === activeId)
       const next = tabs[(Math.max(0, at) + direction + tabs.length) % tabs.length]
       if (next) chooseTab(next.id)
+      setHandoff((count) => count + 1)
     },
     [chooseTab, images, tab, tabs],
   )
@@ -498,6 +504,16 @@ export default function App() {
   visibleRef.current = visible
   const itemsRef = useRef(items)
   itemsRef.current = items
+
+  /** A keyboard tab switch lands on the new view's selected row once its rows have arrived. */
+  useEffect(() => {
+    if (!handoff) return
+    const timer = window.setTimeout(() => {
+      listRef.current?.focusSelected()
+      setHandoff(0)
+    }, 80)
+    return () => window.clearTimeout(timer)
+  }, [handoff, selectedId, images, tab])
 
   // Write-through caches: every rows update refreshes the current view's last-known page,
   // so capture / delete / move / reload all stay seamless without touching each path.
@@ -1281,7 +1297,7 @@ export default function App() {
   return (
     <Tooltip.Provider delayDuration={350}>
       <div className="app">
-        <header className={'topbar' + (searchOpen ? '' : ' search-collapsed')}>
+        <header className={clsx('topbar', !searchOpen && 'search-collapsed')}>
           <div className="brand">
             <span className="brand-mark">
               <IconClipboard size={17} />
@@ -1321,7 +1337,7 @@ export default function App() {
                 } else if (event.key === 'Escape') {
                   // Close the list first; the window matrix clears the text on the next Esc.
                   event.preventDefault()
-                  event.stopPropagation()
+                  stopDialogEscape(event)
                   const at = search.search(/tag:/i)
                   if (at >= 0) {
                     const after = search.slice(at)
@@ -1356,7 +1372,7 @@ export default function App() {
                         id={`tag-${name}`}
                         role="option"
                         aria-selected={index === suggestIndex}
-                        className={'suggest-row' + (index === suggestIndex ? ' active' : '')}
+                        className={clsx('suggest-row', index === suggestIndex && 'active')}
                         onMouseDown={(event) => event.preventDefault()}
                         onClick={() => chooseTag(name)}
                         onMouseEnter={() => setSuggestIndex(index)}
@@ -1479,17 +1495,23 @@ export default function App() {
             />
             <span className="spacer" />
             {searchActive && <span className="chip accent">Filtered</span>}
-            <span className="t-meta shown-count">{visible.length.toLocaleString()} shown</span>
+            <span
+              className="t-meta shown-count"
+              title={activeSearch ? `${visible.length.toLocaleString()} of ${activeSearch.total.toLocaleString()} matches on screen` : `${tabCount.toLocaleString()} clips in ${tabLabel}`}
+            >
+              {activeSearch ? `${visible.length.toLocaleString()}/${activeSearch.total.toLocaleString()}` : tabCount.toLocaleString()}
+            </span>
           </div>
 
           {status === 'loading' && (
             <div className="list-wrap">
               <div className="empty">
-                <div>
-                  <div className="t-title">Loading history…</div>
-                  <div className="t-sec" style={{ marginTop: 4 }}>
-                    Reading clips from the local store.
-                  </div>
+                <div className="empty-inner">
+                  <span className="empty-art" aria-hidden="true">
+                    <IconEmptyStack />
+                  </span>
+                  <div className="empty-title">Loading history…</div>
+                  <div className="empty-sub">Reading clips from the local store.</div>
                 </div>
               </div>
             </div>
@@ -1498,11 +1520,12 @@ export default function App() {
           {status === 'error' && (
             <div className="list-wrap">
               <div className="empty">
-                <div>
-                  <div className="t-title">Could not load clipboard history</div>
-                  <div className="t-sec" style={{ marginTop: 4, maxWidth: 380 }}>
-                    {loadError}
-                  </div>
+                <div className="empty-inner">
+                  <span className="empty-art" aria-hidden="true">
+                    <IconWarning />
+                  </span>
+                  <div className="empty-title">Could not load clipboard history</div>
+                  <div className="empty-sub">{loadError}</div>
                   <button className="btn" style={{ marginTop: 12 }} onClick={load}>
                     Retry
                   </button>
@@ -1512,31 +1535,31 @@ export default function App() {
           )}
 
           {status === 'ready' && (
-            <ClipList
-              ref={listRef}
-              clips={visible}
-              selectedId={selectedId}
-              selectedIds={selectedIds}
-              timeFormat={timeFormat}
-              hidePins={pinnedTab}
-              showGroups={tab === null}
-              onSelect={selectSingle}
-              onCopy={copyItem}
-              onContextMenu={(clip, x, y) => setRowMenu({ clip, x, y })}
-              onTag={(id) => {
-                // Trailing space: the tag is done, so the `tag:` list stays closed.
-                setSearchProgrammatic(`${tagToken(id)} `)
-                focusSearch()
-              }}
-              getThumb={host.getThumb}
-              getImage={host.getImage ?? host.getThumb}
-              getItem={host.getItem}
-              emptyTitle={emptyTitle}
-              emptySub={emptySub}
-              highlight={highlight}
-              maxLines={settings.previewLines}
-            />
-          )}
+              <ClipList
+                ref={listRef}
+                clips={visible}
+                selectedId={selectedId}
+                selectedIds={selectedIds}
+                timeFormat={timeFormat}
+                hidePins={pinnedTab}
+                showGroups={tab === null}
+                onSelect={selectSingle}
+                onCopy={copyItem}
+                onContextMenu={(clip, x, y) => setRowMenu({ clip, x, y })}
+                onTag={(id) => {
+                  // Trailing space: the tag is done, so the `tag:` list stays closed.
+                  setSearchProgrammatic(`${tagToken(id)} `)
+                  focusSearch()
+                }}
+                getThumb={host.getThumb}
+                getImage={host.getImage ?? host.getThumb}
+                getItem={host.getItem}
+                emptyTitle={emptyTitle}
+                emptySub={emptySub}
+                highlight={highlight}
+                maxLines={settings.previewLines}
+              />
+            )}
 
           <div className="footer">
             <div className="footer-left">
@@ -1551,11 +1574,6 @@ export default function App() {
               )}
             </div>
             <span className="spacer" />
-            <div className="footer-mid">
-              <span className="t-meta">
-                {searchActive ? `${(found?.total ?? 0).toLocaleString()} found` : `${tabCount.toLocaleString()} clips`}
-              </span>
-            </div>
             <div className="footer-right">
               <span className="hint">
                 <span className="keycap">Ctrl T</span> tags
@@ -1698,7 +1716,7 @@ export default function App() {
 
       <div className="toast-region" aria-live="polite">
         {toasts.map((toast) => (
-          <div className={'toast' + (toast.error ? ' error' : '')} key={toast.id} title={toast.hint || undefined}>
+          <div className={clsx('toast', toast.error && 'error')} key={toast.id} title={toast.hint || undefined}>
             <span className="ok">{toast.error ? <IconWarning /> : <IconCheck />}</span>
             <div className="grow">
               <div className="toast-title">{toast.title}</div>

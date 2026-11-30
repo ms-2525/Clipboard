@@ -2,6 +2,7 @@ import { useRef } from 'react'
 import type { RefObject } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import type { ClipItem } from './host'
+import { focusOnDialogClose, stopDialogEscape } from './useDialogBehaviour'
 import { IconWarning } from './icons'
 
 interface Props {
@@ -41,17 +42,10 @@ export function DeleteConfirm({ clips, onCancel, onConfirm, returnFocus }: Props
           aria-describedby="delete-desc"
           aria-modal="true"
           onKeyDown={cycleButtons}
-          onEscapeKeyDown={(event) => {
-            // Radix still closes; this only keeps the same keystroke from the window key matrix.
-            event.stopPropagation()
-          }}
+          onEscapeKeyDown={stopDialogEscape}
           onCloseAutoFocus={(event) => {
-            event.preventDefault()
             // Deleted rows are gone; the selected row is the next home for focus.
-            const target = returnFocus?.current?.isConnected
-              ? returnFocus.current
-              : document.querySelector<HTMLElement>('.row[tabindex="0"]')
-            target?.focus()
+            focusOnDialogClose(event, returnFocus, '.row[tabindex="0"], .grid-tile[tabindex="0"]')
           }}
         >
           <div className="dialog-head">
@@ -59,10 +53,10 @@ export function DeleteConfirm({ clips, onCancel, onConfirm, returnFocus }: Props
               <IconWarning />
             </span>
             <div className="grow">
-              <Dialog.Title className="t-title" style={{ margin: 0 }}>
+              <Dialog.Title className="t-title">
                 {`Delete ${count} clips?`}
               </Dialog.Title>
-              <Dialog.Description id="delete-desc" className="t-sec" style={{ marginTop: 4 }}>
+              <Dialog.Description id="delete-desc" className="t-sec">
                 {`${count} clips will be deleted. Press Ctrl+Z to bring them back.`}
               </Dialog.Description>
             </div>

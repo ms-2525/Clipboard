@@ -40,6 +40,7 @@
     <!-- The OCR queue POLICY only. OcrService itself stays out (WinRT above); the capacity, drop-oldest
          and single-consumer rules it uses were extracted into this pure file so they are testable. -->
     <Compile Include="..\..\Core\OcrQueue.cs" Link="Prod\Core\OcrQueue.cs" />
+    <Compile Include="..\..\Interop\ProcessNameCache.cs" Link="Prod\Interop\ProcessNameCache.cs" />
   </ItemGroup>
 
 </Project>

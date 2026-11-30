@@ -188,6 +188,9 @@ on your computer, with no internet and nothing uploaded.
 - The row is marked **Text read from image**. If nothing could be read it says **No text found in
   this image**.
 - Pasting the clip still pastes the picture, never the words.
+- In the editor (**F2**), correct those words and press **Save clip**. The picture stays the clip.
+  **Re-read text from image** reads the picture again and puts the words in the editor. That click
+  does not save the clip; unsaved edits are replaced by the new read. **Save clip** keeps them.
 - Hindi needs the Hindi language pack installed in Windows. Without it, Clip reads no text from that
   image rather than guessing.
 

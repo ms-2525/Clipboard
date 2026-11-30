@@ -9,15 +9,16 @@ import { pathToFileURL } from 'node:url'
  * - `?mock=1000` is the flat 1,000-clip fixture; F2 opens `.editor-overlay`, Esc closes it.
  * - `?mock=real` serves the 6 owner captures in order: files(374), Excel Book1(370),
  *   OpenCode(363), IMAGE(356), ChatGPT rich(349), tooltip probe(343). The image clip's
- *   stored OCR text is EMPTY (""), so "editor shows OCR text" is seeded first via
- *   type+save (mock.saveEditor writes realBodies, which mock.reOcr then returns).
- * - Mock host ops actually supported: saveEditor (rejects empty/script html only),
- *   reOcr (throws 'Only an image clip can be re-read.' for non-images and
- *   'No text found in this image.' for empty OCR text), exportClip (throws for files),
- *   openInApp. UNCOVERED-WITH-REASON: a forced host save failure reaching the
- *   'The clip could not be saved.' error banner is unreachable through the mock —
- *   mock.saveEditor never throws and its only {saved:false} paths (missing clip /
- *   empty / script) are either unreachable from an open editor or owned by Tier 1.
+ *   stored OCR text is EMPTY (""). mock.reOcr returns the fixed string OCR-RESCAN and
+ *   does not write the clip; Save clip is what stores the words.
+ * - Mock host ops actually supported: saveEditor (rejects empty/script html only; an
+ *   image stays an image), reOcr (throws 'Only an image clip can be re-read.' for
+ *   non-images; image clips get OCR-RESCAN and the stored row is unchanged),
+ *   exportClip (throws for files), openInApp. UNCOVERED-WITH-REASON: a forced host
+ *   save failure reaching the 'The clip could not be saved.' error banner is
+ *   unreachable through the mock — mock.saveEditor never throws and its only
+ *   {saved:false} paths (missing clip / empty / script) are either unreachable from
+ *   an open editor or owned by Tier 1.
  * - No flow below is skipped: all six brief items are covered (image flow adapted
  *   for the empty-OCR fixture as described above). The two save+persistence legs
  *   (table insert, heading) run on `?mock=real` because only the real-clip path
@@ -108,7 +109,7 @@ test('copy with break-marks on carries no ¶/↵ glyphs, full text intact', asyn
   await expect(ed).toHaveCount(0)
 })
 
-test('image OCR: dirty blocks Re-read with the exact banner, revert-then-Re-read succeeds', async ({ page }) => {
+test('image OCR: edit saves the words, re-read replaces them and does not save', async ({ page }) => {
   await page.goto(PAGEREAL)
   await page.waitForSelector('.row')
   // Order is files, Excel, OpenCode, IMAGE, ChatGPT-rich, tooltip: the image is 4th.
@@ -120,26 +121,45 @@ test('image OCR: dirty blocks Re-read with the exact banner, revert-then-Re-read
   // Kind gate: this caption only renders for image clips.
   await expect(ed).toContainText('Text read from the image — edit it below. It stays searchable.')
   await expect(ed.getByRole('button', { name: 'Re-read text from image' })).toBeVisible()
-  // The fixture's stored OCR text is empty, so seed it first (mock.saveEditor feeds mock.reOcr).
   const body = ed.locator('.ProseMirror')
   await expect(body).toBeFocused()
-  await page.keyboard.type('ocr seed text')
+  await page.keyboard.type('EDITED-OCR-LINE')
   await page.keyboard.press('Control+s')
   await expect(ed.getByText('Saved', { exact: true })).toBeVisible()
-  // Re-focus after the save-triggered reload settles, then gate on the dirty
-  // banner: keystrokes typed into the reload window would otherwise vanish silently.
+  await expect(body).toContainText('EDITED-OCR-LINE')
+  await page.keyboard.press('Escape')
+  await expect(ed).toHaveCount(0)
+
+  // The picture row does not print the words; reopening the editor is the proof they were stored.
+  await page.keyboard.press('F2')
+  await expect(body).toContainText('EDITED-OCR-LINE')
   await body.click()
   await page.keyboard.type(' unsaved tail')
   await expect(ed.locator('.editor-foot')).toContainText('Unsaved changes')
+  // Re-read runs with unsaved edits and does not write the clip.
   await ed.getByRole('button', { name: 'Re-read text from image' }).click()
-  await expect(ed.getByText('Re-read replaces the text below — Save or Revert your edits first.')).toBeVisible()
-  // Revert clears the dirty state; the re-read then replaces the body with the stored text.
-  await ed.getByRole('button', { name: 'Revert edits' }).click()
-  await expect(ed.locator('.editor-foot')).toContainText('Saved to this clip')
-  await ed.getByRole('button', { name: 'Re-read text from image' }).click()
-  await expect(ed.getByText('Saved', { exact: true })).toBeVisible()
-  await expect(body).toContainText('ocr seed text')
+  await expect(ed.getByText('Re-read replaces the text below — Save or Revert your edits first.')).toHaveCount(0)
+  await expect(ed.getByText('Saved', { exact: true })).toHaveCount(0)
+  await expect(body).toContainText('OCR-RESCAN')
   await expect(body).not.toContainText('unsaved tail')
+  await expect(ed.locator('.editor-foot')).toContainText('Unsaved changes')
+  await page.keyboard.press('Escape')
+  await expect(page.getByText('Discard changes?')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(ed).toHaveCount(0)
+  // The discarded re-read left the saved words in place.
+  await page.keyboard.press('F2')
+  await expect(body).toContainText('EDITED-OCR-LINE')
+  await expect(body).not.toContainText('OCR-RESCAN')
+  await ed.getByRole('button', { name: 'Re-read text from image' }).click()
+  await expect(body).toContainText('OCR-RESCAN')
+  await page.keyboard.press('Control+s')
+  await expect(ed.getByText('Saved', { exact: true })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(ed).toHaveCount(0)
+  await page.keyboard.press('F2')
+  await expect(ed).toContainText('Text read from the image — edit it below. It stays searchable.')
+  await expect(body).toContainText('OCR-RESCAN')
   await page.keyboard.press('Escape')
   await expect(ed).toHaveCount(0)
 })

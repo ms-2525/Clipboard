@@ -146,13 +146,18 @@ namespace Clip.Core
             // An image is its own payload. Snapshotting every format again stored the PNG twice and counted
             // Excel's/Windows' huge DIB against MaxItemBytes, which raised a false "not saved" toast on an
             // ordinary screenshot copy. Paste already restores images from the image blob.
+            // Null means the clipboard stayed locked. An empty list means it opened and nothing was kept.
+            bool formatsUnread = false;
             if (item.Kind != "image")
             {
                 // Every original format rides along when it fits the budget: Excel gets Biff12 back, Word RTF/HTML, browsers HTML.
                 var dropped = new List<string>();
-                item.Formats = ClipboardFormats.Snapshot(_cfg.MaxItemBytes, dropped, _cfg.IgnoreFormats);
-                // A dropped blob must never vanish silently: name what was too big to keep.
-                if (dropped.Count > 0)
+                var formats = ClipboardFormats.Snapshot(_cfg.MaxItemBytes, dropped, _cfg.IgnoreFormats);
+                formatsUnread = formats == null;
+                item.Formats = formats ?? new List<(string fmt, byte[] bytes)>();
+                if (formatsUnread)
+                    Skipped?.Invoke("This copy's original formats were not saved: the clipboard stayed busy.");
+                else if (dropped.Count > 0)
                     Skipped?.Invoke($"Part of the copy was not saved: {string.Join(", ", dropped)} over the {Megabytes(_cfg.MaxItemBytes)} MB clip limit");
             }
             try
@@ -161,7 +166,9 @@ namespace Clip.Core
                 _store.WriteWithRecovery(() =>
                 {
                     // Exact match already in history: that row takes the fresh snapshot and moves to the top instead of a second copy.
-                    if (!_store.TryDedupeMoveToTop(item)) _store.InsertWithFormats(item);
+                    // A locked clipboard must not replace a good earlier copy's formats with nothing.
+                    if (!_store.TryDedupeMoveToTop(item, keepStoredBody: formatsUnread))
+                        _store.InsertWithFormats(item);
                     _store.EnforceCap(_cfg.MaxItems);
                 });
             }

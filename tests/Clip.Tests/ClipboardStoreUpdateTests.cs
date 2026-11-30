@@ -99,5 +99,54 @@ namespace Clip.Tests
             Assert.NotNull(row);
             Assert.Equal("sheet", row.Kind);
         }
+
+        [Fact]
+        public void OverwriteOcrText_ImageKeepsPicture_ClearsShadowHtml_LeavesTime()
+        {
+            var png = new byte[] { 1, 2, 3, 4 };
+            var item = new ClipboardItem
+            {
+                Kind = "image",
+                Text = "old read",
+                Html = "<p>old read</p>",
+                Rtf = "{\\rtf1 old}",
+                Image = png,
+                CapturedAt = "2026-11-27T10:00:00.000",
+            };
+            _store.Insert(item);
+
+            Assert.True(_store.OverwriteOcrText(item.Id, "corrected line"));
+
+            Assert.Equal("corrected line", _store.GetText(item.Id));
+            var rich = _store.GetRich(item.Id);
+            Assert.Null(rich.Html);
+            Assert.Null(rich.Rtf);
+            var image = _store.GetImage(item.Id);
+            Assert.Equal("image", image.Kind);
+            Assert.Equal(png, image.Image);
+            var row = _store.GetRecent(10).Find(c => c.Id == item.Id);
+            Assert.Equal("image", row.Kind);
+            Assert.Equal("2026-11-27T10:00:00.000", row.CapturedAt);
+        }
+
+        [Fact]
+        public void OverwriteOcrText_RefusesTextRowAndBlank()
+        {
+            var text = FullItem("keep me");
+            _store.Insert(text);
+            Assert.False(_store.OverwriteOcrText(text.Id, "nope"));
+            Assert.Equal("keep me", _store.GetText(text.Id));
+
+            var image = new ClipboardItem
+            {
+                Kind = "image",
+                Image = new byte[] { 9 },
+                Text = "stay",
+                CapturedAt = "2026-11-27T10:00:00.000",
+            };
+            _store.Insert(image);
+            Assert.False(_store.OverwriteOcrText(image.Id, "   "));
+            Assert.Equal("stay", _store.GetText(image.Id));
+        }
     }
 }

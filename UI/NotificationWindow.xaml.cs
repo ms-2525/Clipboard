@@ -180,13 +180,6 @@ namespace Clip.UI
             return (!double.IsNaN(lh) && lh > 0) ? lh : Body.FontSize * 1.32;
         }
 
-        /// <summary>True when the laid-out content fits the configured maximum height (DIP).</summary>
-        bool Fits()
-        {
-            MeasureRoot(_cfg.Notification.Width);
-            return Root.DesiredSize.Height <= _cfg.Notification.Height;
-        }
-
         /// <summary>
         /// Measures the toast content at <paramref name="width"/>. The half-DIP pass is deliberate: WPF reuses
         /// cached child sizes when the constraint is unchanged, so a text change would otherwise measure stale.
@@ -250,9 +243,10 @@ namespace Clip.UI
             }
             MeasureRoot(capW);
             double width = Math.Min(capW, Math.Max(ToastMinWidth, Math.Ceiling(Root.DesiredSize.Width)));
-            Width = width;
+            // Whole physical pixels: a fractional edge softens the hairline and corners at 150 %.
+            Width = Math.Ceiling(width * sc) / sc;
             MeasureRoot(width);
-            Height = Math.Min(capH, Math.Ceiling(Root.DesiredSize.Height));
+            Height = Math.Ceiling(Math.Min(capH, Math.Ceiling(Root.DesiredSize.Height)) * sc) / sc;
 
             string pos = (n.Position ?? "").ToLowerInvariant();
 

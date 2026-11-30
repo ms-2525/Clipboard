@@ -42,18 +42,18 @@ export interface HostTab {
   count: number
 }
 
-export interface ListTabsResult {
+interface ListTabsResult {
   tabs: HostTab[]
   pinnedTabId: number
 }
 
-export interface DeleteTabResult {
+interface DeleteTabResult {
   deleted: boolean
   deletedClips: number
   movedToHistory: number
 }
 
-export interface Counts {
+interface Counts {
   /** Main-history rows (tabId null): the host's own shape. */
   clips?: number
   images?: number
@@ -66,13 +66,13 @@ export interface Counts {
 export type { HostConfig, HostSettings, SettingsPatch, SaveConfigResult } from './settings'
 export { toSettings } from './settings'
 
-export interface EditorSaveResult {
+interface EditorSaveResult {
   saved: boolean
   htmlLength?: number
   error?: string
 }
 
-export interface ReOcrResult {
+interface ReOcrResult {
   text: string
   words: number
 }
@@ -112,20 +112,20 @@ export interface HostEvent {
 }
 
 /** Paste can answer `ok` and still report that nothing was injected (no target app). */
-export interface PasteResult {
+interface PasteResult {
   pasted: boolean
   error?: string
 }
 
 /** `export` answers a cancel without an error; the cancellation reason lives only in `cancelled`. */
-export interface ExportResult {
+interface ExportResult {
   saved: boolean
   cancelled?: boolean
   path?: string
 }
 
 /** `export` with launch:true: the editor's "Open in app" — a temp file the OS opens. */
-export interface OpenInAppResult {
+interface OpenInAppResult {
   launched: boolean
   path?: string
 }
@@ -445,7 +445,8 @@ class WebViewHost implements Host {
   }
 
   reOcr = async (params: { id: number }): Promise<ReOcrResult> => {
-    const result = await this.send<{ text?: unknown; words?: unknown } | null>('reOcr', params)
+    // A full-screen capture can sit behind other reads; the ordinary 15s budget was abandoning it.
+    const result = await this.send<{ text?: unknown; words?: unknown } | null>('reOcr', params, 60_000)
     if (typeof result?.text !== 'string') throw new Error('Text recognition did not return any text.')
     return { text: result.text, words: typeof result.words === 'number' ? result.words : 0 }
   }

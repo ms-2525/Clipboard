@@ -65,6 +65,18 @@ test('Left/Right change tab in strip order and wrap', async ({ page }) => {
   await expect(selectedRow(page)).toBeFocused()
 })
 
+test('Space picks up a custom tab and ArrowRight moves it one place', async ({ page }) => {
+  const labels = page.locator('.tab .tab-label')
+  await expect(labels).toHaveText(['Inbox', 'Images', 'Pinned', 'Work', 'Design', 'Snippets'])
+  await page.getByRole('tab', { name: /^Work/ }).focus()
+  await page.keyboard.press('Space')
+  // dnd-kit attaches its keyboard listener on the next task; a 0 ms ArrowRight is dropped.
+  await page.waitForTimeout(100)
+  await page.keyboard.press('ArrowRight')
+  await page.keyboard.press('Space')
+  await expect(labels).toHaveText(['Inbox', 'Images', 'Pinned', 'Design', 'Work', 'Snippets'])
+})
+
 test('Ctrl+Tab cycles tabs forward and Ctrl+Shift+Tab cycles back', async ({ page }) => {
   await expect(activeTab(page)).toHaveText('Inbox')
   await page.keyboard.press('Control+Tab')
@@ -87,10 +99,10 @@ test('Ctrl+Tab cycles tabs forward and Ctrl+Shift+Tab cycles back', async ({ pag
 test('the Images tab is a saved tag:image view and matches the tag search', async ({ page }) => {
   await page.keyboard.type('tag:image', { delay: 20 })
   await expect(search(page)).toHaveValue('tag:image')
-  await expect(shown(page)).not.toHaveText('1,000 shown')
+  await expect(shown(page)).not.toHaveText('1,000')
   const expected = (await shown(page).textContent())?.trim() || ''
   await page.keyboard.press('Escape')
-  await expect(shown(page)).toHaveText('1,000 shown')
+  await expect(shown(page)).toHaveText('1,000')
 
   await page.getByRole('tab', { name: /Images/ }).click()
   await expect(activeTab(page)).toHaveText('Images')
@@ -133,10 +145,10 @@ test('typing from the list searches; Escape clears the query', async ({ page }) 
   await page.keyboard.type('stripe', { delay: 40 })
   await expect(search(page)).toHaveValue('stripe')
   await expect(search(page)).toBeFocused()
-  await expect(shown(page)).not.toHaveText('1,000 shown')
+  await expect(shown(page)).not.toHaveText('1,000')
   await page.keyboard.press('Escape')
   await expect(search(page)).toHaveValue('')
-  await expect(shown(page)).toHaveText('1,000 shown')
+  await expect(shown(page)).toHaveText('1,000')
 })
 
 test('Ctrl+1..Ctrl+9 paste the visible row; a bare digit is search text', async ({ page }) => {
@@ -204,7 +216,7 @@ test('the Inbox count matches the list instead of a seeded zero', async ({ page 
   const all = page.locator('[role="tab"][aria-selected="true"]')
   await expect(all.locator('.tab-label')).toHaveText('Inbox')
   await expect(all.locator('.tab-count')).toHaveText('1,000')
-  await expect(shown(page)).toHaveText('1,000 shown')
+  await expect(shown(page)).toHaveText('1,000')
 })
 
 test('the Settings preview and the known-limits note are on screen', async ({ page }) => {
@@ -228,6 +240,31 @@ test('the Settings preview and the known-limits note are on screen', async ({ pa
   await page.getByRole('button', { name: 'Preview' }).click()
   // The mock answers `shown`; a failure would surface as an error toast.
   await expect(page.locator('.toast.error')).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.dialog')).toHaveCount(0)
+})
+
+test('arrow keys change time format, theme and zoom', async ({ page }) => {
+  await page.locator('button[aria-label="Settings"]').click()
+  const time = page.getByRole('radiogroup', { name: 'Time format' })
+  await time.getByRole('radio', { name: '24-hour' }).focus()
+  await page.keyboard.press('ArrowRight')
+  await expect(time.getByRole('radio', { name: '12-hour' })).toHaveAttribute('aria-checked', 'true')
+
+  await page.getByRole('button', { name: 'Appearance' }).click()
+  const theme = page.getByRole('radiogroup', { name: 'Theme' })
+  const before = (await theme.locator('[aria-checked="true"]').innerText()).trim()
+  await theme.locator('[aria-checked="true"]').focus()
+  await page.keyboard.press('ArrowRight')
+  await expect(theme.locator('[aria-checked="true"]')).not.toHaveText(before)
+
+  // 100% is the top of the slider, so Left is the key that moves it.
+  // press() focuses the thumb and delivers the key to it. A page-level press
+  // lands on the theme radio, which still owns focus after the arrow above.
+  const zoom = page.getByRole('slider', { name: 'App size' })
+  const start = Number(await zoom.getAttribute('aria-valuenow'))
+  await zoom.press('ArrowLeft')
+  await expect(zoom).toHaveAttribute('aria-valuenow', String(start - 1))
   await page.keyboard.press('Escape')
   await expect(page.locator('.dialog')).toHaveCount(0)
 })
@@ -275,6 +312,8 @@ test('Esc in the editor returns to the list: same row, same scroll, window stays
   for (let i = 0; i < 10; i++) await page.keyboard.press('ArrowUp')
   // The swapped webfonts re-wrap text rows and shift heights mid-test; measure only once they land.
   await page.evaluate(() => document.fonts.ready)
+  // The virtualizer re-measures the re-wrapped rows over the next frames.
+  await page.waitForTimeout(120)
   const beforeId = await page.locator('.row.selected').getAttribute('data-id')
   const beforeScroll = await page.locator('.list').evaluate((el) => el.scrollTop)
 

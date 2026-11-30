@@ -70,10 +70,15 @@ namespace Clip.Interop
             "Ole Private Data",
         };
 
+        /// <summary>
+        /// Every kept format, an empty list when the clipboard opened and nothing was kept, or null when it
+        /// stayed locked for the whole retry window. Null is not "plain text": the caller still has the words
+        /// and must not treat the miss as an empty format set.
+        /// </summary>
         public static List<(string fmt, byte[] bytes)> Snapshot(long maxBytes, List<string> dropped = null, IEnumerable<string> ignored = null)
         {
             var result = new List<(string fmt, byte[] bytes)>();
-            if (!OpenWithRetry()) return result; // clipboard stayed locked for the whole window
+            if (!OpenWithRetry()) return null; // clipboard stayed locked for the whole window
             try
             {
                 long total = 0;

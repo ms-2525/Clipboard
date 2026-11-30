@@ -1,8 +1,14 @@
-import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import clsx from 'clsx'
+import { DndContext, KeyboardSensor, PointerSensor, closestCenter, useSensor, useSensors, type DragEndEvent, type DraggableAttributes } from '@dnd-kit/core'
+import { SortableContext, arrayMove, horizontalListSortingStrategy, sortableKeyboardCoordinates, useSortable } from '@dnd-kit/sortable'
+import { CSS } from '@dnd-kit/utilities'
 import * as Dialog from '@radix-ui/react-dialog'
+import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import * as Tabs from '@radix-ui/react-tabs'
 import { IconPlus, IconWarning } from './icons'
 import { messageOf } from './host'
+import { focusOnDialogClose, stopDialogEscape } from './useDialogBehaviour'
 
 export interface StripTab {
   id: number | null
@@ -27,17 +33,70 @@ interface Props {
 
 type EditState = { mode: 'create' } | { mode: 'rename'; id: number }
 
-/**
- * The tab strip: one horizontal scroller holding the tabs, the inline name field and `+`.
- * Radix Tabs is in manual activation mode, so arrows move the roving focus and Enter/Space activates.
- */
+/** Space picks a custom tab up. Enter still activates; Left/Right still change tabs until a drag exists. */
+const reorderKeyboardCodes = { start: ['Space'], cancel: ['Escape'], end: ['Space', 'Enter', 'Tab'] }
+
+function dragAria(a: DraggableAttributes) {
+  return { 'aria-disabled': a['aria-disabled'], 'aria-pressed': a['aria-pressed'], 'aria-roledescription': a['aria-roledescription'], 'aria-describedby': a['aria-describedby'] }
+}
+
+interface TabButtonProps {
+  tab: StripTab
+  activeId: number | null
+  focusId: number | null | undefined
+  setFocusId: (id: number | null | undefined) => void
+  activeRef: React.RefObject<HTMLButtonElement | null>
+  reordering: React.RefObject<boolean>
+  onRename: (tab: StripTab) => void
+  onMenu: (tab: StripTab, event: React.MouseEvent) => void
+  sortable?: ReturnType<typeof useSortable>
+}
+
+function TabButton({ tab, activeId, focusId, setFocusId, activeRef, reordering, onRename, onMenu, sortable }: TabButtonProps) {
+  const setNodeRef = sortable?.setNodeRef
+  const setRef = useCallback((node: HTMLButtonElement | null) => {
+    setNodeRef?.(node)
+    if (tab.id === activeId) activeRef.current = node
+  }, [setNodeRef, tab.id, activeId, activeRef])
+  return (
+    <Tabs.Trigger
+      ref={setRef}
+      value={tab.id === null ? 'all' : String(tab.id)}
+      className={clsx('tab', sortable?.isDragging && 'dragging', sortable?.isOver && !sortable.isDragging && 'drop-before')}
+      style={sortable ? { transform: CSS.Translate.toString(sortable.transform), transition: sortable.transition } : undefined}
+      {...(sortable ? dragAria(sortable.attributes) : {})}
+      {...sortable?.listeners}
+      // Radix leaves the tab stop on the list until something is focused; these keep one tab tabbable.
+      tabIndex={(focusId === undefined ? tab.id === activeId : focusId === tab.id) ? 0 : -1}
+      onFocus={() => setFocusId(tab.id)}
+      onBlur={(event) => {
+        if (!(event.relatedTarget as HTMLElement | null)?.closest?.('.tab')) setFocusId(undefined)
+      }}
+      onKeyDown={(event) => {
+        sortable?.listeners?.onKeyDown?.(event)
+        // While Space has a tab picked up, arrows belong to the reorder, not the roving tab stop.
+        if (reordering.current && event.key.startsWith('Arrow')) event.preventDefault()
+      }}
+      onDoubleClick={() => onRename(tab)}
+      onContextMenu={(event) => onMenu(tab, event)}
+    >
+      <span className="tab-label" title={tab.label}>{tab.label}</span>
+      <span className="tab-count">{tab.count.toLocaleString()}</span>
+    </Tabs.Trigger>
+  )
+}
+
+function SortableTab(props: TabButtonProps) {
+  const sortable = useSortable({ id: props.tab.id ?? 'custom', attributes: { role: 'tab', tabIndex: -1 } })
+  return <TabButton {...props} sortable={sortable} />
+}
+
+/** Horizontal strip: Radix Tabs is manual, so arrows move focus and Enter activates. */
 export function TabStrip({ tabs, activeId, onSelect, onCreate, onRename, onDelete, onReorder, onOverlayChange }: Props) {
   const [edit, setEdit] = useState<EditState | null>(null)
   const [value, setValue] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
-  const [dragId, setDragId] = useState<number | null>(null)
-  const [dropId, setDropId] = useState<number | null>(null)
   const [menu, setMenu] = useState<{ tab: StripTab; x: number; y: number } | null>(null)
   const [confirm, setConfirm] = useState<StripTab | null>(null)
   const [confirmError, setConfirmError] = useState('')
@@ -47,13 +106,38 @@ export function TabStrip({ tabs, activeId, onSelect, onCreate, onRename, onDelet
   const inputRef = useRef<HTMLInputElement>(null)
   /** The active tab, kept inside the strip when the window narrows or a tab is added. */
   const activeRef = useRef<HTMLButtonElement>(null)
-  const menuRef = useRef<HTMLDivElement>(null)
+  /** The scroll viewport: its overflow fade is only painted while more tabs sit to the right. */
+  const scrollRef = useRef<HTMLDivElement>(null)
   /** The tab the menu was opened on; focus returns there when the confirm closes. */
   const confirmReturn = useRef<HTMLElement | null>(null)
+  /** True from drag start until end/cancel, so arrows and Escape do not also reach the window key matrix. */
+  const reordering = useRef(false)
 
+  const customIds = useMemo(() => tabs.flatMap((tab) => (tab.kind === 'custom' && tab.id != null ? [tab.id] : [])), [tabs])
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 8 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates, keyboardCodes: reorderKeyboardCodes }),
+  )
   useEffect(() => {
     activeRef.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   }, [activeId, tabs.length])
+
+  useEffect(() => {
+    const el = scrollRef.current
+    if (!el) return
+    // The fade must not eat the last tab when everything already fits.
+    const update = () => {
+      el.dataset.overflow = el.scrollWidth - (el.scrollLeft + el.clientWidth) > 1 ? 'true' : 'false'
+    }
+    update()
+    el.addEventListener('scroll', update, { passive: true })
+    const ro = new ResizeObserver(update)
+    ro.observe(el)
+    return () => {
+      el.removeEventListener('scroll', update)
+      ro.disconnect()
+    }
+  }, [tabs.length])
 
   useEffect(
     () => onOverlayChange(edit != null || menu != null || confirm != null),
@@ -70,13 +154,22 @@ export function TabStrip({ tabs, activeId, onSelect, onCreate, onRename, onDelet
     input.parentElement?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   }, [edit])
 
+  useEffect(() => {
+    // While a reorder is active these keys belong to dnd-kit; the window key matrix must not see them too.
+    const stop = (event: KeyboardEvent) => {
+      if (!reordering.current) return
+      if (event.key === 'Escape' || event.key === ' ' || event.key === 'Enter' || event.key === 'Tab' || event.key.startsWith('Arrow')) event.stopPropagation()
+    }
+    document.addEventListener('keydown', stop)
+    return () => document.removeEventListener('keydown', stop)
+  }, [])
+
   const beginCreate = () => {
     setError('')
     setValue('')
     setEdit({ mode: 'create' })
     setMenu(null)
   }
-
   const beginRename = (tab: StripTab) => {
     if (tab.kind !== 'custom' || tab.id == null) return
     setError('')
@@ -84,7 +177,6 @@ export function TabStrip({ tabs, activeId, onSelect, onCreate, onRename, onDelet
     setEdit({ mode: 'rename', id: tab.id })
     setMenu(null)
   }
-
   const cancelEdit = () => {
     if (busy) return
     setEdit(null)
@@ -115,7 +207,7 @@ export function TabStrip({ tabs, activeId, onSelect, onCreate, onRename, onDelet
     } else if (event.key === 'Escape') {
       // The window key matrix would otherwise clear the search or hide the app.
       event.preventDefault()
-      event.stopPropagation()
+      stopDialogEscape(event)
       cancelEdit()
     }
   }
@@ -142,54 +234,22 @@ export function TabStrip({ tabs, activeId, onSelect, onCreate, onRename, onDelet
     }
   }
 
-  /**
-   * Drops the dragged custom tab before the target one and persists that order. Pinned and the
-   * virtual Inbox/Images tabs are never draggable, so they never reach this path.
-   */
-  const commitReorder = async (from: number, to: number) => {
-    const customs = tabs.filter((tab) => tab.kind === 'custom' && tab.id != null).map((tab) => tab.id as number)
-    if (!customs.includes(from) || !customs.includes(to) || from === to) return
-    const without = customs.filter((id) => id !== from)
-    without.splice(without.indexOf(to), 0, from)
-    setDragId(null)
-    setDropId(null)
-    // The page toasts a failure; the strip only needs its indicator cleared, which is done above.
-    await onReorder(without)
+  const finishReorder = (event: DragEndEvent) => {
+    reordering.current = false
+    const overId = event.over?.id
+    if (overId == null || overId === event.active.id) return
+    const from = customIds.findIndex((id) => id === event.active.id)
+    const to = customIds.findIndex((id) => id === overId)
+    if (from < 0 || to < 0) return
+    void onReorder(arrayMove(customIds, from, to))
   }
-
-  // The tab menu is a tiny fixed popover: Esc closes, arrows walk its two items, a click outside closes.
-  useEffect(() => {
-    if (!menu) return
-    const onDown = (event: MouseEvent) => {
-      if (!menuRef.current?.contains(event.target as Node)) setMenu(null)
-    }
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        // The window key matrix re-subscribes on close; without this the same keystroke hides the app.
-        event.stopPropagation()
-        setMenu(null)
-        return
-      }
-      if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
-      event.preventDefault()
-      const items = Array.from(menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])
-      if (items.length === 0) return
-      const at = items.indexOf(document.activeElement as HTMLElement)
-      items[(at + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]?.focus()
-    }
-    window.addEventListener('mousedown', onDown)
-    window.addEventListener('keydown', onKey)
-    window.setTimeout(() => menuRef.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus(), 0)
-    return () => {
-      window.removeEventListener('mousedown', onDown)
-      window.removeEventListener('keydown', onKey)
-    }
-  }, [menu])
 
   const confirmText = confirm
     ? `Its ${confirm.count.toLocaleString()} ${confirm.count === 1 ? 'clip' : 'clips'} will be deleted, and this cannot be undone. Pinned clips are not affected.`
     : ''
+  const tabButton = (tab: StripTab) => ({
+    tab, activeId, focusId, setFocusId, activeRef, reordering, onRename: beginRename, onMenu: openMenu,
+  })
 
   return (
     <>
@@ -200,133 +260,109 @@ export function TabStrip({ tabs, activeId, onSelect, onCreate, onRename, onDelet
         activationMode="manual"
       >
         <div className="tabs">
-          <div className="tabs-scroll">
-            <Tabs.List className="tabs-list" aria-label="Clip tabs">
-              {tabs.map((tab) => {
-                const editing = edit?.mode === 'rename' && edit.id === tab.id
-                if (editing) {
-                  return (
-                    <span className="tab-edit" key={tab.id ?? 'all'}>
+          <DndContext
+            sensors={sensors}
+            collisionDetection={closestCenter}
+            onDragStart={() => { reordering.current = true }}
+            onDragCancel={() => { reordering.current = false }}
+            onDragEnd={finishReorder}
+          >
+            <div className="tabs-scroll" ref={scrollRef}>
+              <Tabs.List className="tabs-list" aria-label="Clip tabs">
+                <SortableContext items={customIds} strategy={horizontalListSortingStrategy}>
+                  {tabs.map((tab) => {
+                    const editing = edit?.mode === 'rename' && edit.id === tab.id
+                    if (editing) {
+                      return (
+                        <span className="tab-edit" key={tab.id ?? 'all'}>
+                          <input
+                            ref={inputRef}
+                            className="tab-edit-input"
+                            value={value}
+                            onChange={(event) => setValue(event.target.value)}
+                            onKeyDown={onEditKey}
+                            aria-label="Tab name"
+                            aria-invalid={error ? true : undefined}
+                            spellCheck={false}
+                            disabled={busy}
+                          />
+                          {error && <span className="tab-edit-error">{error}</span>}
+                        </span>
+                      )
+                    }
+                    if (tab.kind === 'custom' && tab.id != null) {
+                      return <SortableTab key={tab.id} {...tabButton(tab)} />
+                    }
+                    return <TabButton key={tab.id ?? 'all'} {...tabButton(tab)} />
+                  })}
+                  {edit?.mode === 'create' && (
+                    <span className="tab-edit">
                       <input
                         ref={inputRef}
                         className="tab-edit-input"
                         value={value}
                         onChange={(event) => setValue(event.target.value)}
                         onKeyDown={onEditKey}
-                        aria-label="Tab name"
+                        placeholder="Tab name"
+                        aria-label="New tab name"
                         aria-invalid={error ? true : undefined}
                         spellCheck={false}
                         disabled={busy}
                       />
                       {error && <span className="tab-edit-error">{error}</span>}
                     </span>
-                  )
-                }
-                return (
-                  <Tabs.Trigger
-                    key={tab.id ?? 'all'}
-                    ref={tab.id === activeId ? activeRef : undefined}
-                    value={tab.id === null ? 'all' : String(tab.id)}
-                    className={
-                      'tab' +
-                      // Inbox's id is null, same as the untouched drag state: compare only once a drag exists.
-                      (dragId != null && dragId === tab.id ? ' dragging' : '') +
-                      (dropId != null && dropId === tab.id && dragId !== tab.id ? ' drop-before' : '')
-                    }
-                    draggable={tab.kind === 'custom'}
-                    onDragStart={(event) => {
-                      if (tab.kind !== 'custom' || tab.id == null) return
-                      event.dataTransfer.effectAllowed = 'move'
-                      event.dataTransfer.setData('text/plain', String(tab.id))
-                      setDragId(tab.id)
-                    }}
-                    onDragOver={(event) => {
-                      if (dragId == null || tab.kind !== 'custom' || tab.id == null || tab.id === dragId) return
-                      event.preventDefault()
-                      event.dataTransfer.dropEffect = 'move'
-                      if (dropId !== tab.id) setDropId(tab.id)
-                    }}
-                    onDragLeave={() => {
-                      if (dropId === tab.id) setDropId(null)
-                    }}
-                    onDrop={(event) => {
-                      event.preventDefault()
-                      if (dragId != null && tab.id != null) void commitReorder(dragId, tab.id)
-                    }}
-                    onDragEnd={() => {
-                      setDragId(null)
-                      setDropId(null)
-                    }}
-                    // Radix leaves the tab stop on the list until something is focused; these keep one tab tabbable.
-                    tabIndex={(focusId === undefined ? tab.id === activeId : focusId === tab.id) ? 0 : -1}
-                    onFocus={() => setFocusId(tab.id)}
-                    onBlur={(event) => {
-                      if (!(event.relatedTarget as HTMLElement | null)?.closest?.('.tab')) setFocusId(undefined)
-                    }}
-                    onDoubleClick={() => beginRename(tab)}
-                    onContextMenu={(event) => openMenu(tab, event)}
-                  >
-                    <span className="tab-label" title={tab.label}>
-                      {tab.label}
-                    </span>
-                    <span className="tab-count">{tab.count.toLocaleString()}</span>
-                  </Tabs.Trigger>
-                )
-              })}
-              {edit?.mode === 'create' && (
-                <span className="tab-edit">
-                  <input
-                    ref={inputRef}
-                    className="tab-edit-input"
-                    value={value}
-                    onChange={(event) => setValue(event.target.value)}
-                    onKeyDown={onEditKey}
-                    placeholder="Tab name"
-                    aria-label="New tab name"
-                    aria-invalid={error ? true : undefined}
-                    spellCheck={false}
-                    disabled={busy}
-                  />
-                  {error && <span className="tab-edit-error">{error}</span>}
-                </span>
-              )}
-            </Tabs.List>
-          </div>
-          <button
-            type="button"
-            className="tab-add"
-            aria-label="New tab"
-            title="New tab"
-            onClick={beginCreate}
-          >
+                  )}
+                </SortableContext>
+              </Tabs.List>
+            </div>
+          </DndContext>
+          <button type="button" className="tab-add" aria-label="New tab" title="New tab" onClick={beginCreate}>
             <IconPlus />
           </button>
         </div>
       </Tabs.Root>
 
       {menu && (
-        <div
-          ref={menuRef}
-          className="popover tab-menu"
-          role="menu"
-          aria-label={`${menu.tab.label} tab`}
-          style={{ left: Math.min(menu.x, window.innerWidth - 196), top: Math.min(menu.y, window.innerHeight - 92) }}
-        >
-          <button className="pop-item" role="menuitem" onClick={() => beginRename(menu.tab)}>
-            Rename…
-          </button>
-          <button
-            className="pop-item danger"
-            role="menuitem"
-            onClick={() => {
-              setConfirmError('')
-              setConfirm(menu.tab)
-              setMenu(null)
-            }}
-          >
-            Delete tab…
-          </button>
-        </div>
+        <DropdownMenu.Root open onOpenChange={(open) => { if (!open) setMenu(null) }}>
+          <DropdownMenu.Trigger
+            aria-hidden
+            tabIndex={-1}
+            style={{ position: 'fixed', left: menu.x, top: menu.y, width: 0, height: 0, padding: 0, border: 0 }}
+          />
+          <DropdownMenu.Portal>
+            <DropdownMenu.Content
+              className="popover tab-menu"
+              aria-label={`${menu.tab.label} tab`}
+              side="bottom"
+              align="start"
+              loop
+              onEscapeKeyDown={(event) => {
+                // The window key matrix re-subscribes on close; without this the same keystroke hides the app.
+                event.preventDefault()
+                stopDialogEscape(event)
+                setMenu(null)
+              }}
+              onCloseAutoFocus={(event) => {
+                event.preventDefault()
+                const target = confirmReturn.current
+                if (target?.isConnected) target.focus()
+              }}
+            >
+              <DropdownMenu.Item className="pop-item" onSelect={() => beginRename(menu.tab)}>
+                Rename…
+              </DropdownMenu.Item>
+              <DropdownMenu.Item
+                className="pop-item danger"
+                onSelect={() => {
+                  setConfirmError('')
+                  setConfirm(menu.tab)
+                }}
+              >
+                Delete tab…
+              </DropdownMenu.Item>
+            </DropdownMenu.Content>
+          </DropdownMenu.Portal>
+        </DropdownMenu.Root>
       )}
 
       {confirm && (
@@ -337,17 +373,10 @@ export function TabStrip({ tabs, activeId, onSelect, onCreate, onRename, onDelet
               className="dialog confirm"
               aria-describedby="tab-delete-desc"
               aria-modal="true"
-              onEscapeKeyDown={(event) => {
-                // Radix still closes; this only keeps the same keystroke from the window key matrix.
-                event.stopPropagation()
-              }}
+              onEscapeKeyDown={stopDialogEscape}
               onCloseAutoFocus={(event) => {
                 // The context menu is gone; put focus back on the tab that opened it.
-                event.preventDefault()
-                const target = confirmReturn.current?.isConnected
-                  ? confirmReturn.current
-                  : document.querySelector<HTMLElement>('.tab[data-state="active"]')
-                target?.focus()
+                focusOnDialogClose(event, confirmReturn, '.tab[data-state="active"]')
               }}
             >
               <div className="dialog-head">
@@ -355,10 +384,10 @@ export function TabStrip({ tabs, activeId, onSelect, onCreate, onRename, onDelet
                   <IconWarning />
                 </span>
                 <div className="grow">
-                  <Dialog.Title className="t-title" style={{ margin: 0 }}>
+                  <Dialog.Title className="t-title">
                     Delete “{confirm.label}”?
                   </Dialog.Title>
-                  <Dialog.Description id="tab-delete-desc" className="t-sec" style={{ marginTop: 4 }}>
+                  <Dialog.Description id="tab-delete-desc" className="t-sec">
                     {confirmText}
                   </Dialog.Description>
                   {confirmError && <div className="set-error">{confirmError}</div>}

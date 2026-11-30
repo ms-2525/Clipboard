@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "side-tab",
+        "value": "*",
+        "files": [
+          "UI/web/src/styles.css"
+        ],
+        "createdAt": "2026-11-29T19:25:32.353Z",
+        "reason": "Agent: .tab.drop-before is a drag-and-drop insertion caret, not a selected-tab accent. The active tab uses a background fill."
+      }
+    ]
+  }
+}

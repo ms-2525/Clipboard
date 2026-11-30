@@ -1,6 +1,7 @@
 import { useEffect, useRef, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import type { ClipItem, HostTab } from './host'
+import { focusOnDialogClose, stopDialogEscape } from './useDialogBehaviour'
 
 export interface MoveTarget {
   id: number | null
@@ -94,24 +95,15 @@ export function MovePicker({
           className="dialog move-picker"
           aria-describedby="move-desc"
           aria-modal="true"
-          onEscapeKeyDown={(event) => {
-            // Radix still closes; this only keeps the same keystroke from the window key matrix.
-            event.stopPropagation()
-          }}
-          onCloseAutoFocus={(event) => {
-            event.preventDefault()
-            const target = returnFocus?.current?.isConnected
-              ? returnFocus.current
-              : document.querySelector<HTMLElement>('.row[tabindex="0"]')
-            target?.focus()
-          }}
+          onEscapeKeyDown={stopDialogEscape}
+          onCloseAutoFocus={(event) => focusOnDialogClose(event, returnFocus, '.row[tabindex="0"], .grid-tile[tabindex="0"]')}
         >
           <div className="dialog-head">
             <div className="grow">
-              <Dialog.Title className="t-title" style={{ margin: 0 }}>
+              <Dialog.Title className="t-title">
                 Move clip to tab
               </Dialog.Title>
-              <Dialog.Description id="move-desc" className="t-sec" style={{ marginTop: 4 }}>
+              <Dialog.Description id="move-desc" className="t-sec">
                 {clip ? `${clip.app} · ${clip.title || 'Untitled clip'}` : ''}
               </Dialog.Description>
             </div>

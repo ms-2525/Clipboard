@@ -121,19 +121,31 @@ namespace Clip.Interop
 
         static Monitor Describe(IntPtr monitor)
         {
+            if (TryDescribe(monitor, out Monitor described)) return described;
+
+            // The named monitor could not be read. Use the monitor under the cursor, not the
+            // primary work area: a second screen is where the pointer is.
+            GetCursorPos(out POINT point);
+            IntPtr nearest = MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST);
+            if (nearest != monitor && TryDescribe(nearest, out described)) return described;
+
+            var wa = SystemParameters.WorkArea;
+            return new Monitor((int)wa.Left, (int)wa.Top, (int)wa.Width, (int)wa.Height, 1.0);
+        }
+
+        static bool TryDescribe(IntPtr monitor, out Monitor described)
+        {
+            described = default;
+            if (monitor == IntPtr.Zero) return false;
             var info = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() };
-            if (monitor == IntPtr.Zero || !GetMonitorInfo(monitor, ref info))
-            {
-                // No monitor handle: the primary work area is already DIP, so express it as scale 1.
-                var wa = SystemParameters.WorkArea;
-                return new Monitor((int)wa.Left, (int)wa.Top, (int)wa.Width, (int)wa.Height, 1.0);
-            }
+            if (!GetMonitorInfo(monitor, ref info)) return false;
 
             double scale = 1.0;
             if (GetDpiForMonitor(monitor, 0, out uint dpiX, out _) == 0 && dpiX > 0) scale = dpiX / 96.0;
 
             RECT work = info.rcWork;
-            return new Monitor(work.Left, work.Top, work.Right - work.Left, work.Bottom - work.Top, scale);
+            described = new Monitor(work.Left, work.Top, work.Right - work.Left, work.Bottom - work.Top, scale);
+            return true;
         }
 
         [StructLayout(LayoutKind.Sequential)]

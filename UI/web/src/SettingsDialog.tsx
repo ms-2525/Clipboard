@@ -1,10 +1,14 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
+import clsx from 'clsx'
 import * as Dialog from '@radix-ui/react-dialog'
 import * as Switch from '@radix-ui/react-switch'
 import * as Slider from '@radix-ui/react-slider'
+import * as RadioGroup from '@radix-ui/react-radio-group'
+import * as Progress from '@radix-ui/react-progress'
 import type { HostSettings, SaveConfigResult, SettingsPatch } from './host'
 import { formatBytes } from './ClipInfo'
 import { shortcutSections, ShortcutCombo } from './ShortcutsDialog'
+import { stopDialogEscape } from './useDialogBehaviour'
 import { IconBell, IconChevron, IconClipboard, IconClose, IconDatabase, IconInfo, IconKeyboard, IconMonitor, IconMoon, IconSettings, IconSun } from './icons'
 
 interface Props {
@@ -35,6 +39,19 @@ const ZOOM_MIN = 75
 const ZOOM_MAX = 100
 const MAX_LINES = 10
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
+/**
+ * This Radix build focuses the next radio during keydown, before its document
+ * listener arms the "arrow just pressed" check, so the item never becomes checked.
+ * Apply the value on the way down; roving focus still moves with the same key.
+ */
+function arrowPick<T extends string>(current: T, options: readonly T[], key: string): T | null {
+  const dir = key === 'ArrowRight' || key === 'ArrowDown' ? 1 : key === 'ArrowLeft' || key === 'ArrowUp' ? -1 : 0
+  if (dir === 0) return null
+  const index = options.indexOf(current)
+  const at = index < 0 ? 0 : index
+  return options[(at + dir + options.length) % options.length]
+}
 
 /** Modifier order the host's parser accepts (and the one the old settings used). */
 const MODIFIERS = ['Ctrl', 'Alt', 'Shift', 'Win'] as const
@@ -182,7 +199,7 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault()
-        event.stopPropagation()
+        stopDialogEscape(event)
         setCapturing(null)
         return
       }
@@ -273,11 +290,7 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
           className="dialog settings"
           aria-describedby="settings-desc"
           aria-modal="true"
-          onEscapeKeyDown={(event) => {
-            // Radix still closes the dialog; this only keeps the same keystroke from
-            // reaching the window key matrix, which would hide the whole app.
-            event.stopPropagation()
-          }}
+          onEscapeKeyDown={stopDialogEscape}
           onCloseAutoFocus={(event) => {
             // Radix restores focus to a Dialog.Trigger; this dialog has none, so name the button.
             event.preventDefault()
@@ -286,10 +299,10 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
         >
           <div className="dialog-head">
             <div className="grow">
-              <Dialog.Title className="t-title" style={{ margin: 0 }}>
+              <Dialog.Title className="t-title">
                 Settings
               </Dialog.Title>
-              <Dialog.Description id="settings-desc" className="t-sec" style={{ marginTop: 2 }}>
+              <Dialog.Description id="settings-desc" className="t-sec tight">
                 Clip runs in the tray and keeps history local to this machine.
               </Dialog.Description>
             </div>
@@ -301,7 +314,7 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
           </div>
 
           <div className="dialog-body-wrap">
-            <div className={'dialog-body' + (scrolls ? ' scrolling' : '')} ref={bodyRef} onScroll={measure}>
+            <div className={clsx('dialog-body', scrolls && 'scrolling')} ref={bodyRef} onScroll={measure}>
               <div className="settings-shell">
                 <nav className="settings-nav" aria-label="Settings sections" ref={navRef}>
                   {SECTIONS.map(({ id, label, icon: Icon }) => (
@@ -319,7 +332,7 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
                   ))}
                 </nav>
 
-                <div className="settings-pane" key={section} role="tabpanel" aria-label={SECTIONS.find((s) => s.id === section)?.label}>
+                <div className="settings-pane" key={section}>
                   {section === 'general' && (
                     <>
                       <div className="settings-pane-head">
@@ -355,14 +368,23 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
                             <div className="label">Time format</div>
                             <div className="t-sec">List timestamps as 24-hour or 12-hour.</div>
                           </div>
-                          <div className="radio-inline" role="radiogroup" aria-label="Time format">
-                            <button className="radio-card" data-on={timeFormat === '24h'} role="radio" aria-checked={timeFormat === '24h'} onClick={() => setTimeFormat('24h')} type="button">
+                          <RadioGroup.Root
+                            className="radio-inline"
+                            value={timeFormat}
+                            onValueChange={(value) => setTimeFormat(value as '12h' | '24h')}
+                            aria-label="Time format"
+                            onKeyDownCapture={(event) => {
+                              const next = arrowPick(timeFormat, ['24h', '12h'] as const, event.key)
+                              if (next) setTimeFormat(next)
+                            }}
+                          >
+                            <RadioGroup.Item className="radio-card" value="24h" data-on={timeFormat === '24h'}>
                               24-hour
-                            </button>
-                            <button className="radio-card" data-on={timeFormat === '12h'} role="radio" aria-checked={timeFormat === '12h'} onClick={() => setTimeFormat('12h')} type="button">
+                            </RadioGroup.Item>
+                            <RadioGroup.Item className="radio-card" value="12h" data-on={timeFormat === '12h'}>
                               12-hour
-                            </button>
-                          </div>
+                            </RadioGroup.Item>
+                          </RadioGroup.Root>
                         </div>
                       </div>
                     </>
@@ -390,7 +412,7 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
                           </div>
                           <button
                             ref={captureRef}
-                            className={'btn ghost hotkey-field' + (capturing === 'open' ? ' capturing' : '')}
+                            className={clsx('btn ghost hotkey-field', capturing === 'open' && 'capturing')}
                             onClick={() => {
                               setError('')
                               setCapturing((on) => (on === 'open' ? null : 'open'))
@@ -411,7 +433,7 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
                             </div>
                           </div>
                           <button
-                            className={'btn ghost hotkey-field' + (capturing === 'plain' ? ' capturing' : '')}
+                            className={clsx('btn ghost hotkey-field', capturing === 'plain' && 'capturing')}
                             onClick={() => {
                               setError('')
                               setCapturing((on) => (on === 'plain' ? null : 'plain'))
@@ -502,20 +524,29 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
                       </div>
                       <div className="set-group">
                         <div className="set-subtitle">Theme</div>
-                        <div className="radio-row" role="radiogroup" aria-label="Theme">
-                          <button className="radio-card" data-on={themeChoice === 'light'} role="radio" aria-checked={themeChoice === 'light'} onClick={() => pickTheme('light')} type="button">
+                        <RadioGroup.Root
+                          className="radio-row"
+                          value={themeChoice}
+                          onValueChange={(value) => pickTheme(value as 'light' | 'dark' | 'system')}
+                          aria-label="Theme"
+                          onKeyDownCapture={(event) => {
+                            const next = arrowPick(themeChoice, ['light', 'dark', 'system'] as const, event.key)
+                            if (next) pickTheme(next)
+                          }}
+                        >
+                          <RadioGroup.Item className="radio-card" value="light" data-on={themeChoice === 'light'}>
                             <IconSun />
                             Light
-                          </button>
-                          <button className="radio-card" data-on={themeChoice === 'dark'} role="radio" aria-checked={themeChoice === 'dark'} onClick={() => pickTheme('dark')} type="button">
+                          </RadioGroup.Item>
+                          <RadioGroup.Item className="radio-card" value="dark" data-on={themeChoice === 'dark'}>
                             <IconMoon />
                             Dark
-                          </button>
-                          <button className="radio-card" data-on={themeChoice === 'system'} role="radio" aria-checked={themeChoice === 'system'} onClick={() => pickTheme('system')} type="button">
+                          </RadioGroup.Item>
+                          <RadioGroup.Item className="radio-card" value="system" data-on={themeChoice === 'system'}>
                             <IconMonitor />
                             System
-                          </button>
-                        </div>
+                          </RadioGroup.Item>
+                        </RadioGroup.Root>
                       </div>
                       <div className="set-group">
                         <div className="set-subtitle">Rows</div>
@@ -540,11 +571,12 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
                             <div className="label">App size</div>
                             <div className="t-sec">Scales text and spacing together; 100% is the designed size.</div>
                           </div>
-                          <Slider.Root className="slider" min={ZOOM_MIN} max={ZOOM_MAX} step={1} value={[settings.uiZoom]} onValueChange={([value]) => pickZoom(value)} aria-label="App size">
+                          <Slider.Root className="slider" min={ZOOM_MIN} max={ZOOM_MAX} step={1} value={[settings.uiZoom]} onValueChange={([value]) => pickZoom(value)}>
                             <Slider.Track className="slider-track">
                               <Slider.Range className="slider-range" />
                             </Slider.Track>
-                            <Slider.Thumb className="slider-thumb" />
+                            {/* The thumb is the slider. A label on the root never reaches it. */}
+                            <Slider.Thumb className="slider-thumb" aria-label="App size" />
                           </Slider.Root>
                           <span className="set-value">{settings.uiZoom}%</span>
                         </div>
@@ -638,19 +670,17 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
                         <div className="set-subtitle">Local database</div>
                         {storage && storage.limit > 0 && (
                           <div className="storage-meter">
-                            <div
+                            <Progress.Root
                               className="storage-meter-track"
-                              role="progressbar"
                               aria-label="Clip database usage"
-                              aria-valuemin={0}
-                              aria-valuemax={storage.limit}
-                              aria-valuenow={Math.min(storage.bytes, storage.limit)}
+                              max={storage.limit}
+                              value={Math.min(storage.bytes, storage.limit)}
                             >
-                              <div
+                              <Progress.Indicator
                                 className="storage-meter-fill"
-                                style={{ width: `${Math.min(100, (storage.bytes / storage.limit) * 100).toFixed(1)}%` }}
+                                style={{ width: '100%', transform: `translateX(-${(100 - Math.min(100, (storage.bytes / storage.limit) * 100)).toFixed(1)}%)` }}
                               />
-                            </div>
+                            </Progress.Root>
                             <div className="t-sec">
                               {formatBytes(storage.bytes)} of {formatBytes(storage.limit)} used
                             </div>
