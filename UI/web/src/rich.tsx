@@ -11,7 +11,7 @@ import { useEffect, useMemo, useState, type MouseEvent as ReactMouseEvent, type 
 import clsx from 'clsx'
 import DOMPurify from 'dompurify'
 import type { ClipBody, ClipItem, ItemPreview } from './host'
-import { clampFontSize, isExcelHtml, mapFontFamily, mapFontWeight, normalizeBorder, normalizeFill, readStyleSheet, resolveDecls, SAFE_VALUE, toCssLength, CELL_PROPS, TEXT_PROPS } from './clipStyles'
+import { isExcelHtml, mapTextProp, readStyleSheet, resolveCellStyle, resolveDecls, SAFE_VALUE, CELL_PROPS, TEXT_PROPS } from './clipStyles'
 import { isTableText, tsvTableHtml } from './tsvTable'
 
 const TAGS = [
@@ -69,23 +69,6 @@ function contrast(a: [number, number, number], b: [number, number, number]): num
 /** A table cell keeps the box properties that carry Excel's meaning. */
 const CELL_TAGS = new Set(['td', 'th', 'table', 'tr', 'col'])
 
-/** A border declaration that only resets the row's own grid. */
-const BORDER_RESET = /^(?:none|hidden|0(?:\.0+)?(?:px|pt)?)$/i
-
-/** One value per property, already clamped/normalised; null means "drop it". */
-function mapTextProp(prop: string, value: string): string | null {
-  if (prop === 'font-weight') return mapFontWeight(value)
-  if (prop === 'font-size') return clampFontSize(value)
-  if (prop === 'font-style') return /^(italic|oblique)$/i.test(value) ? 'italic' : /^normal$/i.test(value) ? 'normal' : null
-  if (prop === 'text-align') return /^(start|end|left|right|center|justify)$/i.test(value) ? value : null
-  if (prop === 'text-decoration') return /^(none|underline|line-through|overline)(\s+(underline|line-through|overline))*$/i.test(value) ? value : null
-  if (prop === 'font-family') return mapFontFamily(value)
-  // `nowrap` matters: Excel's base td rule is `white-space:nowrap`, and dropping it made a
-  // right-aligned number wrap out of its 92px column and overlap the next cell.
-  if (prop === 'white-space') return /^(normal|nowrap|pre|pre-wrap|pre-line)$/i.test(value) ? value : null
-  return value
-}
-
 /**
  * Word/Excel: resolve the class chain onto the element, keep the properties we honour, drop mso-*,
  * clamp the type scale, and keep a source ink only when it reads on BOTH row surfaces (a clip copied
@@ -93,7 +76,9 @@ function mapTextProp(prop: string, value: string): string | null {
  *
  * Table cells additionally keep their fill, rules and dimensions: Excel's formatting lives entirely in
  * `.xlNN` classes (verified against the owner's real captures — 21 class rules, zero inline fills), so
- * without resolving them every grid rendered as plain text.
+ * without resolving them every grid rendered as plain text. Cell validation itself lives in
+ * `resolveCellStyle` (clipStyles.ts), shared with the editor; only the ink-contrast post-pass stays
+ * here because it needs a canvas probe.
  */
 function cleanStyle(el: Element, sheet: ReturnType<typeof readStyleSheet>, excel: boolean): void {
   const resolved = resolveDecls(el, sheet)
@@ -104,28 +89,22 @@ function cleanStyle(el: Element, sheet: ReturnType<typeof readStyleSheet>, excel
 
   const isCell = CELL_TAGS.has(el.tagName.toLowerCase())
   const kept = new Map<string, string>()
-  for (const [prop, value] of resolved) {
+  if (isCell) {
+    // Source order, admitted sets unchanged: the shared resolver validates, this loop only stores.
+    const props = [...resolved.keys()].filter((prop) => CELL_PROPS.has(prop) || PROPS.has(prop))
+    for (const [prop, value] of resolveCellStyle(resolved, {
+      keepFill: excel,
+      fontSize: 'clamp',
+      borders: 'normalize',
+      expandPadding: false,
+      dropDataCellHeight: true,
+      tag: el.tagName.toLowerCase(),
+      props,
+    })) kept.set(prop, value)
+  } else for (const [prop, value] of resolved) {
     if (!value || !SAFE_VALUE.test(value)) continue
-    // Excel puts `border:none` on every cell (its base td rule, or an inline reset from the newer
-    // generator). That says "no custom border", not "draw no border", so a reset value is dropped —
-    // but only that declaration: a cell that also declares a real side keeps it. A blanket noBorder
-    // check used to throw away the bottom rule of every bordered cell.
-    if (isCell && (prop === 'border' || prop.startsWith('border-')) && BORDER_RESET.test(value.trim())) continue
     // Excel's fill is information; any other table's background is a source band (the S0 rule).
-    if ((prop === 'background' || prop === 'background-color') && (!isCell || !excel)) continue
-    if (isCell && CELL_PROPS.has(prop) && !PROPS.has(prop)) {
-      const boxed =
-        prop === 'border' || prop.startsWith('border-') ? normalizeBorder(value)
-          : prop === 'background' || prop === 'background-color' ? normalizeFill(value)
-            : prop === 'width' || prop === 'height' || prop === 'min-width' ? toCssLength(value)
-              : prop === 'white-space' ? mapTextProp(prop, value)
-                : value
-      // `background` is a shorthand; set the longhand so a later rule cannot reset the colour.
-      // Excel's `width` is a floor, not a ceiling: the editor already carries it as `min-width`
-      // (a fixed width cut long values off), so the row does the same and the two views agree.
-      if (boxed) kept.set(prop === 'background' ? 'background-color' : prop === 'width' ? 'min-width' : prop, boxed)
-      continue
-    }
+    if (prop === 'background' || prop === 'background-color') continue
     if (!PROPS.has(prop)) continue
     const mapped = mapTextProp(prop, value)
     if (mapped) kept.set(prop, mapped)

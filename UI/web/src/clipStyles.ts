@@ -156,6 +156,163 @@ export const CELL_PROPS = new Set([
   'padding-left', 'width', 'height', 'min-width', 'overflow', 'text-overflow', 'white-space',
 ])
 
+/** A border declaration that only resets the row's own grid (Excel writes `border:none` on every cell). */
+export const BORDER_RESET = /^(?:none|hidden|0(?:\.0+)?(?:px|pt)?)$/i
+
+/** One text value, already clamped/normalised; null means "drop it". Shared by the list row and the editor. */
+export function mapTextProp(prop: string, value: string): string | null {
+  if (prop === 'font-weight') return mapFontWeight(value)
+  if (prop === 'font-size') return clampFontSize(value)
+  if (prop === 'font-style') return /^(italic|oblique)$/i.test(value) ? 'italic' : /^normal$/i.test(value) ? 'normal' : null
+  if (prop === 'text-align') return /^(start|end|left|right|center|justify)$/i.test(value) ? value : null
+  if (prop === 'text-decoration') return /^(none|underline|line-through|overline)(\s+(underline|line-through|overline))*$/i.test(value) ? value : null
+  if (prop === 'font-family') return mapFontFamily(value)
+  // `nowrap` matters: Excel's base td rule is `white-space:nowrap`, and dropping it made a
+  // right-aligned number wrap out of its 92px column and overlap the next cell.
+  if (prop === 'white-space') return /^(normal|nowrap|pre|pre-wrap|pre-line)$/i.test(value) ? value : null
+  return value
+}
+
+const PADDING_PROPS = ['padding', 'padding-top', 'padding-right', 'padding-bottom', 'padding-left']
+
+/**
+ * Excel's four padding sides as one declaration. Shared by the editor, which expands Excel's
+ * 3-side rule so the editor stylesheet default does not leak in (see excelTable.ts).
+ */
+export function buildPadding(decls: Decls): string | null {
+  if (!PADDING_PROPS.some((prop) => decls.has(prop))) return null
+  const parts = decls.get('padding')?.trim().split(/\s+/)
+  const side = (name: string, fromShorthand: (p: string[]) => string | undefined) =>
+    decls.get(name) ?? (parts ? fromShorthand(parts) : undefined) ?? '0'
+  const top = side('padding-top', (p) => p[0])
+  const right = side('padding-right', (p) => p[1] ?? p[0])
+  const bottom = side('padding-bottom', (p) => p[2] ?? p[0])
+  const left = side('padding-left', (p) => p[3] ?? p[1] ?? p[0])
+  return `padding: ${top} ${right} ${bottom} ${left}`
+}
+
+/** The properties an Excel cell needs, in the order the editor emits them. */
+export const CELL_KEEP = [
+  'background',
+  'background-color',
+  'border',
+  'border-top',
+  'border-right',
+  'border-bottom',
+  'border-left',
+  'vertical-align',
+  'font-weight',
+  'font-style',
+  'font-family',
+  'font-size',
+  'color',
+  'text-align',
+  'white-space',
+]
+
+/** Per-caller policy for the shared cell resolver. The list row and the editor differ only here. */
+export interface CellResolveOptions {
+  /** Excel's fill is information; any other table's background is a source band (list-only gate). */
+  keepFill: boolean
+  /** The list clamps to its 10-15px band; the editor keeps Excel's exact point size. */
+  fontSize: 'clamp' | 'exact'
+  /** Borders pass through raw (editor) or normalised (list row). */
+  borders: 'raw' | 'normalize'
+  /** The editor expands Excel's 3-side padding rule to all four sides; the row keeps what Excel wrote. */
+  expandPadding: boolean
+  /** Row height belongs to the `tr`: a `td`/`th`-level height is dropped so it cannot fight the row. */
+  dropDataCellHeight: boolean
+  /** Element tag, for the data-cell height rule. */
+  tag: string
+  /** Iteration order: source order (list) or CELL_KEEP (editor). */
+  props: readonly string[]
+}
+
+/**
+ * One shared cell resolver for the list row and the editor. The validation rules live here once
+ * (reset filtering, fill/font/border normalisation); each caller keeps only its own policy flags
+ * plus the list's ink-contrast post-pass, which stays in rich.tsx because it needs a canvas probe.
+ * Returns ordered pairs; callers join them into their own style string.
+ */
+export function resolveCellStyle(decls: Decls, opts: CellResolveOptions): Array<[string, string]> {
+  const out: Array<[string, string]> = []
+  const push = (prop: string, value: string | null) => {
+    if (value) out.push([prop, value])
+  }
+  for (const prop of opts.props) {
+    const raw = decls.get(prop)
+    if (!raw || !SAFE_VALUE.test(raw)) continue
+    const val = raw.trim()
+    // A reset says "no custom border", not "draw no border": dropped on every border property,
+    // but only that declaration — a cell that also declares a real side keeps it.
+    if ((prop === 'border' || prop.startsWith('border-')) && BORDER_RESET.test(val)) continue
+    if (prop === 'background' || prop === 'background-color') {
+      if (!opts.keepFill) continue
+      push('background-color', normalizeFill(raw))
+      continue
+    }
+    if (prop === 'font-size') {
+      if (opts.fontSize === 'clamp') {
+        push(prop, clampFontSize(raw))
+      } else {
+        const match = /^(\d+(?:\.\d+)?)\s*pt$/i.exec(val)
+        push(prop, match ? `${Math.round(parseFloat(match[1]) * (4 / 3) * 100) / 100}px` : raw)
+      }
+      continue
+    }
+    if (prop === 'font-weight') {
+      push(prop, mapFontWeight(raw))
+      continue
+    }
+    if (prop === 'font-family') {
+      const family = mapFontFamily(raw)
+      if (family) push(prop, family)
+      continue
+    }
+    if (prop === 'font-style' || prop === 'text-align' || prop === 'text-decoration' || prop === 'white-space' || prop === 'color') {
+      push(prop, mapTextProp(prop, raw))
+      continue
+    }
+    if (prop === 'width') {
+      // Excel's width is a floor, not a ceiling: both views carry it as `min-width`.
+      push('min-width', toCssLength(raw))
+      continue
+    }
+    if (prop === 'height') {
+      if (opts.dropDataCellHeight && (opts.tag === 'td' || opts.tag === 'th')) continue
+      push(prop, toCssLength(raw))
+      continue
+    }
+    if (prop === 'min-width') {
+      push(prop, toCssLength(raw))
+      continue
+    }
+    if (prop === 'border' || prop.startsWith('border-')) {
+      push(prop, opts.borders === 'normalize' ? normalizeBorder(raw) : raw)
+      continue
+    }
+    push(prop, raw)
+  }
+  if (opts.expandPadding) {
+    const padding = buildPadding(decls)
+    if (padding) {
+      const at = padding.indexOf(':')
+      out.push([padding.slice(0, at).trim(), padding.slice(at + 1).trim()])
+    }
+  }
+  return out
+}
+
+/** Excel's declared column width in whole pixels, or null. The editor carries it as a `min-width` attribute. */
+export function resolveCellMinWidth(decls: Decls): number | null {
+  const raw = decls.get('width')
+  if (!raw) return null
+  const css = toCssLength(raw)
+  if (!css) return null
+  const px = /^(\d+(?:\.\d+)?)px$/.exec(css)
+  return px ? Math.round(parseFloat(px[1])) : null
+}
+
 /** Word font sizes arrive in pt; the list row has a functional 10-15 px floor/ceiling. */
 export function clampFontSize(value: string): string | null {
   const match = /^(\d+(?:\.\d+)?)\s*(pt|px|em|rem|%)?$/i.exec(value.trim())

@@ -254,7 +254,8 @@ sections down the left: **General**, **Shortcuts**, **Capture**, **Appearance**,
     copies are cut with an ellipsis.
   - *Maximum width* (240–900) and *Maximum height* (60–700) — the largest the toast may
     grow. A short copy gets a narrow, short toast; a long one widens to the maximum, wraps,
-    and stops at the line cap. Image copies preview large, up to the same maximums.
+    and stops at the line cap. Image copies preview large, up to 2.5x those maximums
+    (clamped to the monitor), so the picture stays recognizable.
     **Preview** shows the real toast, where it will appear, with your current settings. Each click
     shows the next case — short text, long text, then an image — so every limit can be judged.
 - **Storage**

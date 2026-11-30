@@ -144,15 +144,19 @@ namespace Clip.UI
                 // toast for seconds. Detect + format on a 50-line sample only, then name the full shape.
                 string body = item.Text ?? "";
                 string summary = null;
+                bool grid;
                 if (LargeClipPolicy.IsToastLarge(body))
                 {
                     var (rows, cols) = LargeClipPolicy.Shape(body);
                     body = LargeClipPolicy.SampleForToast(body);
+                    // The × columns suffix only names a real grid: the rendered sample decides,
+                    // so tab-indented code never prints a column count it does not have.
+                    grid = TextGrid.IsTabular(body);
                     summary = rows > 0
-                        ? $"… + {rows:N0} rows{(cols > 1 ? $" × {cols} columns" : "")} ({Megabytes(item.SizeBytes)} MB{(LargeClipPolicy.IsTextOnly(item.Text) ? ", plain text" : "")})"
+                        ? $"… + {rows:N0} rows{(cols > 1 && grid ? $" × {cols} columns" : "")} ({FormatSize(item.SizeBytes)}{(LargeClipPolicy.IsTextOnly(item.Text) ? ", plain text" : "")})"
                         : null;
                 }
-                bool grid = TextGrid.IsTabular(body);
+                else grid = TextGrid.IsTabular(body);
                 // Padding only aligns in a monospace face; every other body keeps the system face, never Sora.
                 Body.FontFamily = grid ? (FontFamily)FindResource("MonoFont") : new FontFamily("Segoe UI");
                 SetBody(body, n.MaxLines, spreadsheet: grid);
@@ -186,9 +190,19 @@ namespace Clip.UI
             Body.Text = t.Length > 2000 ? t.Substring(0, 2000) : t;
         }
 
-        /// <summary>One visual line in DIP: the XAML line height, or 1.32x the font size as fallback.</summary>
-        static string Megabytes(long bytes) => (bytes / 1048576.0).ToString("0.#");
+        /// <summary>Bytes for the toast suffix, same 1024-based shape as Clip Info ("1.2 KB").</summary>
+        static string FormatSize(long bytes)
+        {
+            if (bytes <= 0) return "0 B";
+            string[] units = { "B", "KB", "MB", "GB", "TB" };
+            double value = bytes;
+            int unit = 0;
+            while (value >= 1024 && unit < units.Length - 1) { value /= 1024; unit++; }
+            double rounded = value >= 100 ? System.Math.Round(value) : System.Math.Round(value * 10) / 10;
+            return $"{rounded} {units[unit]}";
+        }
 
+        /// <summary>One visual line in DIP: the XAML line height, or 1.32x the font size as fallback.</summary>
         double LineHeight()
         {
             double lh = Body.LineHeight;
@@ -251,20 +265,25 @@ namespace Clip.UI
 
             double capW = Math.Min(n.Width, target.DipWidth - EdgeGap * 2);
             double capH = Math.Min(n.Height, target.DipHeight - EdgeGap * 2);
+            // Image toasts get the 2.5x box; the window itself must use the image
+            // caps too, or the enlarged MaxWidth/MaxHeight below would be clipped
+            // back to the text size by the Height/Width math underneath.
+            double boxW = capW, boxH = capH;
             if (ThumbImg.Visibility == Visibility.Visible)
             {
+                (boxW, boxH) = ToastLayout.ImageCaps(n.Width, n.Height, target.DipWidth - EdgeGap * 2, target.DipHeight - EdgeGap * 2);
                 // Box math lives in Core.ToastLayout and is unit-tested: keep this call,
                 // don't re-inline the numbers here.
-                var (imgMaxW, imgMaxH) = ToastLayout.ImageBounds(capW, capH);
+                var (imgMaxW, imgMaxH) = ToastLayout.ImageBounds(boxW, boxH);
                 ThumbImg.MaxWidth = imgMaxW;
                 ThumbImg.MaxHeight = imgMaxH;
             }
-            MeasureRoot(capW);
-            double width = Math.Min(capW, Math.Max(ToastMinWidth, Math.Ceiling(Root.DesiredSize.Width)));
+            MeasureRoot(boxW);
+            double width = Math.Min(boxW, Math.Max(ToastMinWidth, Math.Ceiling(Root.DesiredSize.Width)));
             // Whole physical pixels: a fractional edge softens the hairline and corners at 150 %.
             Width = Math.Ceiling(width * sc) / sc;
             MeasureRoot(width);
-            Height = Math.Ceiling(Math.Min(capH, Math.Ceiling(Root.DesiredSize.Height)) * sc) / sc;
+            Height = Math.Ceiling(Math.Min(boxH, Math.Ceiling(Root.DesiredSize.Height)) * sc) / sc;
 
             string pos = (n.Position ?? "").ToLowerInvariant();
 

@@ -50,7 +50,10 @@ namespace Clip.Core
         public static bool IsToastLarge(string text) =>
             text != null && text.Length > ToastSampleChars;
 
-        /// <summary>First lines/chars for toast + grid detection: no per-cell allocation past the cap.</summary>
+        /// <summary>
+        /// First lines/chars for toast + grid detection: no per-cell allocation past the cap.
+        /// Line breaks count uniformly (\r, \n, \r\n), so a lone-CR body still samples 50 rows.
+        /// </summary>
         public static string SampleForToast(string text)
         {
             if (string.IsNullOrEmpty(text) || text.Length <= ToastSampleChars) return text;
@@ -58,16 +61,19 @@ namespace Clip.Core
             int max = System.Math.Min(text.Length, ToastSampleChars + 500);
             for (int i = 0; i < max; i++)
             {
-                if (text[i] == '\n')
+                char c = text[i];
+                if (c == '\r' || c == '\n')
                 {
+                    if (c == '\r' && i + 1 < max && text[i + 1] == '\n') i++;
                     if (++lines >= ToastSampleLines) { cut = i + 1; break; }
                 }
             }
             if (cut > ToastSampleChars)
             {
                 cut = ToastSampleChars;
-                int nl = text.LastIndexOf('\n', cut);
+                int nl = text.LastIndexOfAny(new char[] { '\r', '\n' }, cut);
                 if (nl > ToastSampleChars / 2) cut = nl + 1; // end on a row, never mid-cell
+                if (cut < text.Length && text[cut - 1] == '\r' && text[cut] == '\n') cut++; // keep CRLF whole
             }
             return text.Substring(0, cut);
         }
@@ -132,8 +138,13 @@ namespace Clip.Core
                 int lines = 0;
                 for (int i = 0; i < text.Length; i++)
                 {
-                    if (text[i] == '\n' && ++lines >= maxRows)
-                        return text.Substring(0, i + 1);
+                    char c = text[i];
+                    if (c == '\r' || c == '\n')
+                    {
+                        if (c == '\r' && i + 1 < text.Length && text[i + 1] == '\n') i++;
+                        if (++lines >= maxRows)
+                            return text.Substring(0, i + 1);
+                    }
                 }
                 return text;
             }

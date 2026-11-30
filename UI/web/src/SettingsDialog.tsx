@@ -501,18 +501,6 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
                           </Switch.Root>
                         </div>
                       </div>
-                      <div className="set-group">
-                        <div className="set-subtitle">Format</div>
-                        <div className="set-row" data-disabled="true" title="Rich capture is on in the v2 build">
-                          <div className="grow">
-                            <div className="label">Plain text only</div>
-                            <div className="t-sec">Rich capture is always on; Ctrl+Shift+V pastes plain when you want it.</div>
-                          </div>
-                          <Switch.Root className="switch" checked={false} disabled aria-label="Plain text only">
-                            <span className="thumbdot" />
-                          </Switch.Root>
-                        </div>
-                      </div>
                     </>
                   )}
 

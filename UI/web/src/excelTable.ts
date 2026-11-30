@@ -13,28 +13,7 @@
  * emits the hashes as the cell text, and they only mean "too narrow" when the width is honoured).
  */
 import { TableCell, TableHeader, TableRow } from '@tiptap/extension-table'
-import { mapFontFamily, normalizeFill, readStyleSheet, resolveDecls, SAFE_VALUE, toCssLength } from './clipStyles'
-
-/** The properties an Excel cell needs, in the order a browser should receive them. */
-const CELL_KEEP = [
-  'background',
-  'background-color',
-  'border',
-  'border-top',
-  'border-right',
-  'border-bottom',
-  'border-left',
-  'vertical-align',
-  'font-weight',
-  'font-style',
-  'font-family',
-  'font-size',
-  'color',
-  'text-align',
-  'white-space',
-]
-
-const PADDING_PROPS = ['padding', 'padding-top', 'padding-right', 'padding-bottom', 'padding-left']
+import { CELL_KEEP, readStyleSheet, resolveCellMinWidth, resolveCellStyle, resolveDecls } from './clipStyles'
 
 /** A `<style>` block shared by one parse: Excel puts the same classes on every cell. */
 let activeSheet = readStyleSheet('')
@@ -48,73 +27,28 @@ export function primeSheetFrom(html: string): void {
 }
 
 /**
- * Excel's four padding sides as one declaration.
- *
- * Excel writes `padding-top/right/left:1px` and never a bottom value. Passing only those three through
- * left the editor stylesheet's `padding: 6px 8px` bottom half in place, so every cell grew to 39px
- * where the sheet is ~19px — the "cell heights do not match Excel" symptom, measured. Emitting all
- * four sides from Excel's own rule removes the stylesheet default instead of inheriting half of it.
+ * The inline CSS for one td/th, from its class chain and its own style attribute.
+ * Validation lives in `resolveCellStyle` (clipStyles.ts), shared with the list row; the policy
+ * here is the editor's (exact point sizes, raw borders, expanded padding, row-owned height).
  */
-function paddingDecl(decls: Map<string, string>): string | null {
-  if (!PADDING_PROPS.some((prop) => decls.has(prop))) return null
-  const parts = decls.get('padding')?.trim().split(/\s+/)
-  const side = (name: string, fromShorthand: (p: string[]) => string | undefined) =>
-    decls.get(name) ?? (parts ? fromShorthand(parts) : undefined) ?? '0'
-  const top = side('padding-top', (p) => p[0])
-  const right = side('padding-right', (p) => p[1] ?? p[0])
-  const bottom = side('padding-bottom', (p) => p[2] ?? p[0])
-  const left = side('padding-left', (p) => p[3] ?? p[1] ?? p[0])
-  return `padding: ${top} ${right} ${bottom} ${left}`
-}
-
-/** The inline CSS for one td/th, from its class chain and its own style attribute. */
 function cellCss(el: HTMLElement): string | null {
   const decls = resolveDecls(el, activeSheet)
   if (decls.size === 0) return null
-  const out: string[] = []
-  for (const prop of CELL_KEEP) {
-    const raw = decls.get(prop)
-    if (!raw || !SAFE_VALUE.test(raw)) continue
-    // Excel's base `td` rule says `border:none` on EVERY cell, and the newer generator repeats the
-    // reset inline (`border-style:none`). That is not a cell's look, it is the absence of one: emitted
-    // as inline CSS it overrode the editor's own cell rule and the whole grid lost its boundaries.
-    if (prop === 'border' && /^(none|hidden|0)$/i.test(raw.trim())) continue
-    // A fill must be a real colour, and `background` is a shorthand that could reset it later.
-    if (prop === 'background' || prop === 'background-color') {
-      const fill = normalizeFill(raw)
-      if (fill) out.push(`background-color: ${fill}`)
-      continue
-    }
-    if (prop === 'font-size') {
-      const match = /^(\d+(?:\.\d+)?)\s*pt$/i.exec(raw.trim())
-      // Keep Excel's own point size in the editor (it is a document view, not a 14 px row).
-      if (match) {
-        out.push(`font-size: ${Math.round(parseFloat(match[1]) * (4 / 3) * 100) / 100}px`)
-        continue
-      }
-    }
-    if (prop === 'font-family') {
-      // Excel sized this column for Aptos; a machine without it needs a metric-compatible face or
-      // the number clips by a character. See EXCEL_FONT_SUBSTITUTES in clipStyles.
-      const family = mapFontFamily(raw)
-      if (family) out.push(`font-family: ${family}`)
-      continue
-    }
-    out.push(`${prop}: ${raw}`)
-  }
-  const padding = paddingDecl(decls)
-  if (padding) out.push(padding)
-  return out.length > 0 ? out.join('; ') : null
+  const pairs = resolveCellStyle(decls, {
+    keepFill: true,
+    fontSize: 'exact',
+    borders: 'raw',
+    expandPadding: true,
+    dropDataCellHeight: true,
+    tag: el.tagName.toLowerCase(),
+    props: CELL_KEEP,
+  })
+  return pairs.length > 0 ? pairs.map(([prop, value]) => `${prop}: ${value}`).join('; ') : null
 }
 
 /** Excel's declared column width in whole pixels, or null when the cell carries none. */
 function cellWidth(el: HTMLElement): number | null {
-  const raw = resolveDecls(el, activeSheet).get('width')
-  if (!raw) return null
-  const css = toCssLength(raw)
-  if (!css) return null
-  const px = /^(\d+(?:\.\d+)?)px$/.exec(css)
-  return px ? Math.round(parseFloat(px[1])) : null
+  return resolveCellMinWidth(resolveDecls(el, activeSheet))
 }
 
 const cellStyleAttr = {

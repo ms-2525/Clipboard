@@ -35,5 +35,23 @@ namespace Clip.Tests
             var (_, h) = ToastLayout.ImageBounds(900, 700);
             Assert.Equal(650, h);
         }
+
+        [Fact]
+        public void ImageCaps_DefaultCaps_ScalesTwoAndHalfTimes()
+        {
+            // Default notification caps are 420x160: the image toast gets 2.5x.
+            var (w, h) = ToastLayout.ImageCaps(420, 160, 5000, 5000);
+            Assert.Equal(1050, w);
+            Assert.Equal(400, h);
+        }
+
+        [Fact]
+        public void ImageCaps_ClampsToMonitor()
+        {
+            // 2.5x900 = 2250 would run off screen: the working area wins.
+            var (w, h) = ToastLayout.ImageCaps(900, 700, 1920, 1040);
+            Assert.Equal(1920, w);
+            Assert.Equal(1040, h);
+        }
     }
 }

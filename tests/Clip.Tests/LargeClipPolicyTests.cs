@@ -72,6 +72,19 @@ namespace Clip.Tests
         }
 
         [Fact]
+        public void TakeTopRows_Unquoted_CutsOnLoneCarriageReturn()
+        {
+            Assert.Equal("a\tb\r", LargeClipPolicy.TakeTopRows("a\tb\rc\td\r", 1));
+            Assert.Equal("a\tb\rc\td\r", LargeClipPolicy.TakeTopRows("a\tb\rc\td\r", 5));
+        }
+
+        [Fact]
+        public void TakeTopRows_Unquoted_PreservesCrLfBytes()
+        {
+            Assert.Equal("a\tb\r\n", LargeClipPolicy.TakeTopRows("a\tb\r\nc\td\r\n", 1));
+        }
+
+        [Fact]
         public void TooLarge_UsesUtf16Budget()
         {
             Assert.True(LargeClipPolicy.IsTooLarge(new string('a', 6_000_000), 10_000_000));

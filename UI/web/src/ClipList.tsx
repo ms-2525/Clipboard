@@ -5,6 +5,7 @@ import type { ClipBody, ClipItem, ItemPreview } from './host'
 import { formatStamp, dateBucket, type TimeFormat } from './format'
 import { IconEmptyStack, IconPin } from './icons'
 import { isRich, loadBody, overflowTitle, clearTitle, RowBody, pathsOf } from './rich'
+import { isTableText, tableShape } from './tsvTable'
 
 const imageCache = new Map<number, string | null>()
 const IMAGE_MAX = 50
@@ -354,7 +355,12 @@ export const ClipList = forwardRef<ClipListHandle, Props>(function ClipList(
               // shortcut: source lines (split on \n), not wrapped visual lines; upgrade when the row measures overflow.
               const linesCap = Math.min(20, Math.max(1, Math.round(maxLines ?? 10)))
               const previewLines = clip.kind === 'files' || clip.hasImage || !clip.text ? 0 : clip.text.split(/\r\n|\r|\n/).length
-              const hiddenLines = Math.max(0, previewLines - linesCap)
+              // A quoted in-cell break is data, not a hidden row: grids count logical rows so the
+              // chip agrees with the rendered table (plain text keeps the cheap split).
+              const logicalLines = previewLines > 0 && (clip.text ?? '').includes('"') && isTableText(clip.text ?? '')
+                ? tableShape(clip.text ?? '').rows
+                : previewLines
+              const hiddenLines = Math.max(0, logicalLines - linesCap)
               // File rows show a full `linesCap` paths; the overflow count lives in the footer.
               const filePaths = clip.kind === 'files' && clip.text ? pathsOf(clip.text) : []
               const hiddenFiles = Math.max(0, filePaths.length - linesCap)

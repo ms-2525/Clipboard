@@ -99,11 +99,8 @@ export function tableShape(text: string): { rows: number; cols: number } {
     }
     return { rows: lines.length, cols: maxTabs > 0 ? maxTabs + 1 : 1 }
   }
-  if (!text.includes('\t')) {
-    const lines = text.split(/\r\n|\r|\n/)
-    if (lines.length > 0 && lines[lines.length - 1] === '') lines.pop()
-    return { rows: lines.length, cols: 1 }
-  }
+  // Quoted text always takes the parser: a cell holding a line break stays one cell even
+  // when the payload has no tabs, matching Core\LargeClipPolicy.Shape exactly.
   const rows = parseTableRows(text)
   if (rows.length === 0) return { rows: 0, cols: 0 }
   let widest = 0

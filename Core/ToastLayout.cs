@@ -19,6 +19,18 @@ namespace Clip.Core
         /// <summary>Below this the toast is a sliver: keep a recognizable thumbnail instead.</summary>
         public const double ImageMinHeight = 60;
 
+        /// <summary>
+        /// Image toasts get a bigger box than text toasts: 2.5x the configured
+        /// width/height caps, clamped to the monitor's working area so the toast
+        /// never runs off screen. The chrome reserve still applies inside
+        /// <see cref="ImageBounds"/> — this only sizes the outer cap.
+        /// </summary>
+        public const double ImageScale = 2.5;
+
+        /// <summary>Image-toast outer caps from the configured caps and the monitor's available DIP.</summary>
+        public static (double CapW, double CapH) ImageCaps(double cfgW, double cfgH, double availW, double availH) =>
+            (System.Math.Min(cfgW * ImageScale, availW), System.Math.Min(cfgH * ImageScale, availH));
+
         /// <summary>Image box from the width/height caps after monitor clamping.</summary>
         public static (double MaxWidth, double MaxHeight) ImageBounds(double capW, double capH) =>
             (capW, System.Math.Max(ImageMinHeight, capH - ImageChromeReserve));

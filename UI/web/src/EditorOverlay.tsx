@@ -258,6 +258,7 @@ export function EditorOverlay({ clip, timeFormat, getItem, getItemPreview, getIm
           }
           if (head) {
             setPreview(head)
+            setLoadedClip({ id: clip.id, text: head.text ?? clip.text ?? '' })
             const html = bodyToHtml(head.text ?? clip.text ?? '')
             primeSheetFrom(html)
             if (editor.getHTML() !== html) {
@@ -284,6 +285,7 @@ export function EditorOverlay({ clip, timeFormat, getItem, getItemPreview, getIm
       } catch {
         // A body the host cannot read still opens: the list preview is the best text there is.
       }
+      setLoadedClip({ id: clip.id, text: body?.text ?? clip.text ?? '' })
       if (cancelled) return
       // Typing that landed while the read was in flight wins over the stored body: it is
       // unsaved work, and the next save persists it.
@@ -427,6 +429,7 @@ export function EditorOverlay({ clip, timeFormat, getItem, getItemPreview, getIm
       // that landed while the host was saving is unsaved work, and the post-save reload must skip
       // it instead of wiping it.
       baseline.current = html
+      setLoadedClip({ id: clip.id, text })
       setDirty(editor.getHTML() !== html)
       setConfirmConvert(false)
       onSaved()
@@ -506,30 +509,36 @@ export function EditorOverlay({ clip, timeFormat, getItem, getItemPreview, getIm
     setDirty(editor.getHTML() !== baseline.current)
   }
 
-  const characterCount = useMemo(() => editor?.getText().length ?? 0, [editor, revision, dirty, loading])
-  // The same totals the list row names, live for the document on screen: a grid names its shape,
-  // a multi-line note names its lines, a one-liner stays just a character count. The save path's
-  // own TSV serialization is the source, so an edited table renames itself as it changes.
-  const shapeLabel = useMemo(() => {
+  // The stored body's own text, so a clean open names exactly what the list row names: the
+  // document on screen is built from the stored HTML, whose blocks can differ from the stored
+  // text (a 254-line note opening as 274 blocks), while paste and the list read the stored text.
+  const [loadedClip, setLoadedClip] = useState<{ id: number; text: string } | null>(null)
+  const storedText = loadedClip && loadedClip.id === clip.id ? loadedClip.text : null
+  // Label for any source text: a grid names its shape, a multi-line note its lines, a one-liner
+  // stays just a character count — the same rule as the list banner.
+  const countFor = (text: string, chars: number) => {
+    const tail = `${chars.toLocaleString()} ${chars === 1 ? 'character' : 'characters'}`
+    if (!text) return tail
+    if (isTableText(text)) {
+      const { rows, cols } = tableShape(text)
+      return `${rows.toLocaleString()} rows × ${cols.toLocaleString()} columns · ${tail}`
+    }
+    const { rows } = tableShape(text)
+    return rows > 1 ? `${rows.toLocaleString()} lines · ${tail}` : tail
+  }
+  // Live document text for the edited state, via the save path's own serialization.
+  const liveText = useMemo(() => {
     if (!editor || loading) return ''
-    let text = ''
     try {
-      text = bodyTextOf(editor)
+      return bodyTextOf(editor)
     } catch {
       return ''
     }
-    if (!text) return ''
-    if (isTableText(text)) {
-      const { rows, cols } = tableShape(text)
-      return `${rows.toLocaleString()} rows × ${cols.toLocaleString()} columns`
-    }
-    const { rows } = tableShape(text)
-    return rows > 1 ? `${rows.toLocaleString()} lines` : ''
   }, [editor, revision, dirty, loading])
-  const countLabel =
-    shapeLabel
-      ? `${shapeLabel} · ${characterCount.toLocaleString()} ${characterCount === 1 ? 'character' : 'characters'}`
-      : `${characterCount.toLocaleString()} ${characterCount === 1 ? 'character' : 'characters'}`
+  // Clean means stored: the footer matches the main window until the first keystroke, then it
+  // follows the live document (which is also what a save would write). One serialization for both
+  // halves of the dirty label, so rows and characters can never disagree with each other.
+  const countLabel = !dirty && storedText != null ? countFor(storedText, storedText.length) : countFor(liveText, liveText.length)
   if (!editor) return null
   const highlight = 'var(--highlight)'
   // The stylesheet floats this bar at the bottom of the window, over the footer. Keep it in the
@@ -600,7 +609,7 @@ export function EditorOverlay({ clip, timeFormat, getItem, getItemPreview, getIm
               <IconWarning />
               <span style={{ fontWeight: 600 }}>
                 Showing {preview.previewRows.toLocaleString()} of {preview.totalRows.toLocaleString()} rows
-                {preview.totalCols > 1 ? ` × ${preview.totalCols} columns` : ''} ({preview.totalChars.toLocaleString()} characters)
+                {preview.totalCols > 1 && isTableText(preview.text ?? '') ? ` × ${preview.totalCols} columns` : ''} ({preview.totalChars.toLocaleString()} characters)
               </span>
               <span className="banner-sub">Read-only preview — rich editing is off for this size. Data is never truncated: paste still pastes everything; use Open in app to see it all.</span>
             </div>
