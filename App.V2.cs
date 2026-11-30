@@ -240,13 +240,14 @@ namespace Clip
 
         void OpenV2TrayMenu()
         {
-            var menu = Themed(new ContextMenu());
+            // Native menu: Windows renders it in the system font, so there is no custom font to blur.
+            var menu = new ContextMenu();
             // Muted header like the reference menu's title row: rebuilt on every open, so never stale.
-            menu.Items.Add(Themed(new MenuItem { Header = $"Open: {_cfg.Hotkey}", IsEnabled = false }));
+            menu.Items.Add(new MenuItem { Header = $"Open: {_cfg.Hotkey}", IsEnabled = false });
             AddTrayItem(menu, $"{Product}: show/hide", () => _shell?.Toggle());
             AddTrayItem(menu, "Settings\u2026", () => _shell?.ShowForSettings());
             // The tick reads live state: the Startup shortcut for login, the config for toasts.
-            var notes = Themed(new MenuItem { Header = "Notifications", IsCheckable = true, IsChecked = _cfg.Notification.Enabled });
+            var notes = new MenuItem { Header = "Notifications", IsCheckable = true, IsChecked = _cfg.Notification.Enabled };
             notes.Click += (s, e) =>
             {
                 _cfg.Notification.Enabled = notes.IsChecked;
@@ -254,10 +255,10 @@ namespace Clip
             };
             menu.Items.Add(notes);
             // The tick reads the Startup folder itself, not the config: an external change shows honestly.
-            var login = Themed(new MenuItem { Header = "Start on login", IsCheckable = true, IsChecked = Autostart.IsEnabled() });
+            var login = new MenuItem { Header = "Start on login", IsCheckable = true, IsChecked = Autostart.IsEnabled() };
             login.Click += (s, e) => Autostart.Set(login.IsChecked);
             menu.Items.Add(login);
-            menu.Items.Add(Themed(new System.Windows.Controls.Separator()));
+            menu.Items.Add(new System.Windows.Controls.Separator());
             AddTrayItem(menu, "Open data folder", () =>
             {
                 try { Process.Start(new ProcessStartInfo(Config.DataDir) { UseShellExecute = true }); }

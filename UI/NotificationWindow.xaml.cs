@@ -94,7 +94,7 @@ namespace Clip.UI
             Body.Foreground = (Brush)FindResource("Fg75");
             // The window instance is reused for every capture, so each body starts on the toast's own
             // face; only the spreadsheet branch below switches to monospace for its padded grid.
-            Body.FontFamily = (FontFamily)FindResource("UiFont");
+            Body.FontFamily = new FontFamily("Segoe UI"); // not Sora: blotchy at toast sizes (see XAML note)
 
             bool image = item.Kind == "image";
             // The toast shows the full image, not the 96px list thumbnail, so a screenshot
@@ -141,8 +141,8 @@ namespace Clip.UI
                 // spreadsheet whose Biff blob was over the clip budget all align too — and the same rule
                 // gates the list rows and the editor.
                 bool grid = TextGrid.IsTabular(item.Text);
-                // Padding only aligns in a monospace face; every other body keeps the toast's own font.
-                Body.FontFamily = (FontFamily)FindResource(grid ? "MonoFont" : "UiFont");
+                // Padding only aligns in a monospace face; every other body keeps the system face, never Sora.
+                Body.FontFamily = grid ? (FontFamily)FindResource("MonoFont") : new FontFamily("Segoe UI");
                 SetBody(item.Text, n.MaxLines, spreadsheet: grid);
             }
 
@@ -202,7 +202,7 @@ namespace Clip.UI
             ThumbImg.Source = null;
             ThumbImg.Visibility = Visibility.Collapsed;
             Body.Foreground = (Brush)FindResource("Fg75");
-            Body.FontFamily = (FontFamily)FindResource("UiFont"); // the toast is reused: never inherit a grid face
+            Body.FontFamily = new FontFamily("Segoe UI"); // not Sora: blotchy at toast sizes (see XAML note) // the toast is reused: never inherit a grid face
             Body.Visibility = Visibility.Visible;
             SetBody(message ?? "", int.MaxValue, false);
             Present();
