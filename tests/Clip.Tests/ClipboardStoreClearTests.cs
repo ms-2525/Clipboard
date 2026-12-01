@@ -50,6 +50,17 @@ namespace Clip.Tests
             return total;
         }
 
+        /// <summary>
+        /// Compaction runs on a worker (never the UI thread), so poll until it lands instead of asserting inline.
+        /// </summary>
+        void WaitForShrink(long smallerThan, string what)
+        {
+            for (int i = 0; i < 100 && MeasuredBytes() >= smallerThan; i++)
+                System.Threading.Thread.Sleep(150);
+            Assert.True(MeasuredBytes() < smallerThan,
+                $"{what} left {MeasuredBytes()} bytes: the compaction never reached the file");
+        }
+
         [Fact]
         public void Clear_ShrinksDatabaseAndJournalToTheSurvivors()
         {
@@ -59,8 +70,7 @@ namespace Clip.Tests
             _store.Clear();
 
             Assert.Empty(_store.GetRecent(10));
-            Assert.True(MeasuredBytes() < 2L * RowBytes,
-                $"clear left {MeasuredBytes()} bytes: the compaction never reached the file");
+            WaitForShrink(2L * RowBytes, "clear");
         }
 
         [Fact]
@@ -75,6 +85,8 @@ namespace Clip.Tests
 
             Assert.Single(_store.GetTabItems(-1, _store.PinnedTabId));
             Assert.Empty(_store.GetRecent(10));
+            for (int i = 0; i < 100 && MeasuredBytes() >= before / 2; i++)
+                System.Threading.Thread.Sleep(150);
             Assert.True(MeasuredBytes() < before / 2,
                 $"clear left {MeasuredBytes()} of {before} bytes with one pinned row surviving");
         }
@@ -90,8 +102,7 @@ namespace Clip.Tests
             _store.DeleteMany(ids);
 
             Assert.Equal(2, _store.GetRecent(10).Count);
-            Assert.True(MeasuredBytes() < before / 2,
-                $"delete left {MeasuredBytes()} of {before} bytes: the file never shrank");
+            WaitForShrink(before / 2, "delete");
         }
     }
 }

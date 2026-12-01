@@ -104,9 +104,11 @@ namespace Clip.Host
                 string method = methodElement.GetString();
                 var p = root.TryGetProperty("params", out var paramsElement) ? paramsElement : default;
 
-                // These can load thousands of rows; queueing returns from the UI thread immediately. Params are
-                // read inside Queue while the JsonDocument is still alive; the queued closure holds plain values.
-                if (method == "init" || method == "getItems" || method == "search")
+                // These can load thousands of rows or multi-MB blobs; queueing returns from the UI thread
+                // immediately. Params are read inside Queue while the JsonDocument is still alive; the queued
+                // closure holds plain values.
+                if (method == "init" || method == "getItems" || method == "search"
+                    || method == "getItem" || method == "getItemPreview" || method == "getThumb" || method == "getImage")
                 {
                     Queue(method, id, p);
                     return;
@@ -140,53 +142,13 @@ namespace Clip.Host
         {
             switch (method)
             {
+                // Single-row reads run on the reader thread (see Queue): a sync call here would mean the
+                // page asked twice. Keep the throw so a misrouted call fails loudly instead of hitching the UI.
                 case "getItem":
-                {
-                    long id = Long(p, "id");
-                    var rich = _store.GetRich(id);
-                    var meta = Meta(new List<long> { id });
-                    meta.TryGetValue(id, out var info);
-                    return new
-                    {
-                        text = _store.GetText(id),
-                        html = rich?.Html,
-                        rtf = rich?.Rtf,
-                        formats = info?.Formats ?? new List<string>()
-                    };
-                }
-
                 case "getItemPreview":
-                {
-                    // Power Query head: top N rows + exact totals for the list/editor, never the full
-                    // multi-MB body over the bridge. Paste/copy/export still use the full stored body.
-                    long id = Long(p, "id");
-                    int maxRows = Int(p, "maxRows", LargeClipPolicy.PreviewRows);
-                    maxRows = Math.Clamp(maxRows, 50, 2000);
-                    var (preview, totalChars, totalRows, totalCols, previewRows) = _store.GetItemPreview(id, maxRows);
-                    if (preview == null) throw new ArgumentException("no clip with id " + id);
-                    return new
-                    {
-                        text = preview,
-                        totalChars,
-                        totalRows,
-                        totalCols,
-                        previewRows,
-                        truncated = totalChars > preview.Length
-                    };
-                }
-
                 case "getThumb":
-                {
-                    byte[] thumb = _store.GetThumb(Long(p, "id"));
-                    return thumb == null ? null : Convert.ToBase64String(thumb);
-                }
-
                 case "getImage":
-                {
-                    var img = _store.GetImage(Long(p, "id"));
-                    byte[] bytes = img?.Image;
-                    return bytes == null ? null : Convert.ToBase64String(bytes);
-                }
+                    throw new InvalidOperationException(method + " must be queued, not invoked");
 
                 case "copy":
                 {
@@ -220,6 +182,9 @@ namespace Clip.Host
 
                 case "storageUsage":
                     return StorageUsage(p);
+
+                case "counts":
+                    return Counts();
 
                 case "delete":
                     return Delete(p);
@@ -311,6 +276,89 @@ namespace Clip.Host
                     string query = String(p, "query");
                     _reads.Post(() => Finish(id, () =>
                         ReadSearch(_dbPath, _pinnedTabId, maxItems, tabId, offset, limit, query)));
+                    return;
+                }
+
+                case "getItem":
+                {
+                    long itemId = Long(p, "id");
+                    string db = _dbPath;
+                    _reads.Post(() => Finish(id, () =>
+                    {
+                        string text = ReadTextAt(db, itemId);
+                        if (text == null)
+                        {
+                            // A null body with no rich/image row is a missing row; an image row legitimately
+                            // has null text, so confirm via the image read before refusing.
+                            var (kind, image) = ReadImageAt(db, itemId);
+                            if (kind == null && image == null)
+                            {
+                                var (h2, r2) = ReadRichAt(db, itemId);
+                                if (h2 == null && r2 == null) throw new ArgumentException("no clip with id " + itemId);
+                            }
+                        }
+                        var (html, rtf) = ReadRichAt(db, itemId);
+                        var meta = ReadMetaAt(db, new List<long> { itemId });
+                        meta.TryGetValue(itemId, out var info);
+                        return new
+                        {
+                            text,
+                            html,
+                            rtf,
+                            formats = info?.Formats ?? new List<string>()
+                        };
+                    }));
+                    return;
+                }
+
+                case "getItemPreview":
+                {
+                    // Power Query head: top N rows + exact totals, never the full multi-MB body over the bridge.
+                    long itemId = Long(p, "id");
+                    int maxRows = Int(p, "maxRows", LargeClipPolicy.PreviewRows);
+                    maxRows = Math.Clamp(maxRows, 50, 2000);
+                    string db = _dbPath;
+                    _reads.Post(() => Finish(id, () =>
+                    {
+                        string full = ReadTextAt(db, itemId);
+                        if (full == null) throw new ArgumentException("no clip with id " + itemId);
+                        var (rows, cols) = LargeClipPolicy.Shape(full);
+                        string preview = LargeClipPolicy.TakeTopRows(full, maxRows);
+                        var (previewRows, _) = LargeClipPolicy.Shape(preview);
+                        return new
+                        {
+                            text = preview,
+                            totalChars = full.Length,
+                            totalRows = rows,
+                            totalCols = cols,
+                            previewRows,
+                            truncated = full.Length > preview.Length
+                        };
+                    }));
+                    return;
+                }
+
+                case "getThumb":
+                {
+                    long itemId = Long(p, "id");
+                    string db = _dbPath;
+                    _reads.Post(() => Finish(id, () =>
+                    {
+                        byte[] thumb = ReadThumbAt(db, itemId);
+                        return thumb == null ? null : Convert.ToBase64String(thumb);
+                    }));
+                    return;
+                }
+
+                case "getImage":
+                {
+                    long itemId = Long(p, "id");
+                    string db = _dbPath;
+                    _reads.Post(() => Finish(id, () =>
+                    {
+                        var (_, image) = ReadImageAt(db, itemId);
+                        return image == null ? null : Convert.ToBase64String(image);
+                    }));
                     return;
                 }
             }

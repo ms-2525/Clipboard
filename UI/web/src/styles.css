@@ -702,7 +702,7 @@ mark.hit {
   border-radius: 0;
 }
 /* Hairline between items, edge to edge. Absolute (never layout), so the virtualizer's measured
-   row heights do not move; the opacity keeps it a whisper below the selected row's own markers. */
+   row heights do not move. Full-strength hairline so the separation reads in both themes. */
 .vitem::after {
   content: "";
   position: absolute;
@@ -710,8 +710,7 @@ mark.hit {
   right: 0;
   bottom: 0;
   height: 1px;
-  background: var(--divider);
-  opacity: 0.7;
+  background: var(--hairline);
 }
 .date-sep {
   display: flex;

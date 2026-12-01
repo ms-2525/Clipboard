@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
-using System.Threading;
 using Clip.Core;
 
 namespace Clip.Interop
@@ -43,8 +42,11 @@ namespace Clip.Interop
         internal const string PngFormat = "PNG";
 
         // One home for the clipboard-busy retry budget, shared by both loops below.
+        // No Thread.Sleep: every caller here runs on the UI thread, and sleeping it 150 ms per call is
+        // exactly the hitch a copy burst shows as a frozen popup. Retries are immediate; a clipboard that
+        // stays locked across the whole window falls back to the capture's debounce retry (100 ms later on
+        // a fresh tick) or the paste path's explicit error, neither of which blocks input.
         const int RetryAttempts = 5;
-        const int RetryDelayMs = 30;
 
         /// <summary>
         /// OLE plumbing that no read of ours consumes, and which is expensive to ask for: a producer
@@ -304,7 +306,7 @@ namespace Clip.Interop
                     set();
                     return true;
                 }
-                catch (COMException) { Thread.Sleep(RetryDelayMs); } // still owned by another process: the next attempt, then give up
+                catch (COMException) { } // still owned by another process: the next immediate attempt, then give up
             }
             return false;
         }
@@ -399,7 +401,6 @@ namespace Clip.Interop
             for (int attempt = 0; attempt < RetryAttempts; attempt++)
             {
                 if (OpenClipboard(IntPtr.Zero)) return true;
-                Thread.Sleep(RetryDelayMs);
             }
             return false;
         }

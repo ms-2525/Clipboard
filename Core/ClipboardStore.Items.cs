@@ -30,8 +30,8 @@ namespace Clip.Core
             using var cmd = _conn.CreateCommand();
             cmd.Transaction = tx;
             cmd.CommandText = @"
-INSERT INTO items (kind, text, html, rtf, image, thumb, uris, app_name, window_title, captured_at, size_bytes, image_hash, sort_seq)
-VALUES ($kind, $text, $html, $rtf, $image, $thumb, $uris, $app, $title, $at, $size, $hash,
+INSERT INTO items (kind, text, html, rtf, image, thumb, uris, app_name, window_title, captured_at, size_bytes, image_hash, text_hash, sort_seq)
+VALUES ($kind, $text, $html, $rtf, $image, $thumb, $uris, $app, $title, $at, $size, $hash, $thash,
   (SELECT COALESCE(MAX(sort_seq),0)+1 FROM items))";
             cmd.Parameters.AddWithValue("$kind", it.Kind);
             cmd.Parameters.AddWithValue("$text", (object)it.Text ?? DBNull.Value);
@@ -45,6 +45,7 @@ VALUES ($kind, $text, $html, $rtf, $image, $thumb, $uris, $app, $title, $at, $si
             cmd.Parameters.AddWithValue("$at", it.CapturedAt);
             cmd.Parameters.AddWithValue("$size", it.SizeBytes);
             cmd.Parameters.AddWithValue("$hash", (object)ImageHash(it) ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$thash", (object)TextHash(it) ?? DBNull.Value);
             cmd.ExecuteNonQuery();
 
             using var id = _conn.CreateCommand();
@@ -58,6 +59,17 @@ VALUES ($kind, $text, $html, $rtf, $image, $thumb, $uris, $app, $title, $at, $si
             it.Kind == "image" && it.Image != null && it.Image.Length > 0
                 ? it.ImageHash ?? Convert.ToHexString(SHA256.HashData(it.Image))
                 : null;
+
+        /// <summary>
+        /// Dedupe key for text/files rows: SHA-256 over UTF-8, hex. The dedupe lookup hits the indexed
+        /// text_hash column instead of comparing full bodies row by row on the UI thread (a 1000-row history
+        /// of long bodies scanned megabytes per copy). Null for images and null bodies: those use the image
+        /// path or the legacy compare. Verified against the stored text on a hit, so a collision can never merge.
+        /// </summary>
+        static string TextHash(ClipboardItem it) =>
+            it.Kind == "image" || string.IsNullOrEmpty(it.Text)
+                ? null
+                : Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(it.Text)));
 
         /// <summary>
         /// Undo primitive for a deleted row: same id, tab, formats and captured_at, re-inserted in one transaction.
@@ -76,8 +88,8 @@ VALUES ($kind, $text, $html, $rtf, $image, $thumb, $uris, $app, $title, $at, $si
             {
                 cmd.Transaction = tx;
                 cmd.CommandText = @"
-INSERT INTO items (id, kind, text, html, rtf, image, thumb, uris, app_name, window_title, captured_at, size_bytes, tab_id, image_hash, sort_seq)
-VALUES ($id, $kind, $text, $html, $rtf, $image, $thumb, $uris, $app, $title, $at, $size, $tab, $hash,
+INSERT INTO items (id, kind, text, html, rtf, image, thumb, uris, app_name, window_title, captured_at, size_bytes, tab_id, image_hash, text_hash, sort_seq)
+VALUES ($id, $kind, $text, $html, $rtf, $image, $thumb, $uris, $app, $title, $at, $size, $tab, $hash, $thash,
   (SELECT COALESCE(MAX(sort_seq),0)+1 FROM items))";
                 cmd.Parameters.AddWithValue("$id", it.Id);
                 cmd.Parameters.AddWithValue("$kind", it.Kind);
@@ -93,6 +105,7 @@ VALUES ($id, $kind, $text, $html, $rtf, $image, $thumb, $uris, $app, $title, $at
                 cmd.Parameters.AddWithValue("$size", it.SizeBytes);
                 cmd.Parameters.AddWithValue("$tab", (object)it.TabId ?? DBNull.Value);
                 cmd.Parameters.AddWithValue("$hash", (object)ImageHash(it) ?? DBNull.Value);
+                cmd.Parameters.AddWithValue("$thash", (object)TextHash(it) ?? DBNull.Value);
                 cmd.ExecuteNonQuery();
             }
             InsertFormatsCore(it.Id, it.Formats, tx);
@@ -116,24 +129,47 @@ VALUES ($id, $kind, $text, $html, $rtf, $image, $thumb, $uris, $app, $title, $at
         {
             keepStoredBody |= IsPlainOnlyText(it);
             var hash = ImageHash(it);
+            var thash = hash == null ? TextHash(it) : null;
             long id;
             using (var find = _conn.CreateCommand())
             {
-                find.CommandText = hash != null
+                if (hash != null)
+                {
                     // image_hash is indexed, so only the one candidate row's blob is compared (A2-06).
-                    ? "SELECT id FROM items WHERE kind = 'image' AND tab_id IS NULL AND image_hash = $h AND image = $v"
-                    : "SELECT id FROM items WHERE kind = $kind AND tab_id IS NULL AND text = $v";
-                if (hash == null) find.Parameters.AddWithValue("$kind", it.Kind);
-                if (hash != null) find.Parameters.AddWithValue("$h", hash);
-                find.Parameters.AddWithValue("$v", (object)(hash != null ? it.Image : (object)it.Text) ?? DBNull.Value);
-                // The newest duplicate by the list's own order. sort_seq is what the list shows.
-                find.CommandText += " ORDER BY sort_seq DESC, id DESC LIMIT 1";
+                    find.CommandText = "SELECT id FROM items WHERE kind = 'image' AND tab_id IS NULL AND image_hash = $h AND image = $v"
+                        + " ORDER BY sort_seq DESC, id DESC LIMIT 1";
+                    find.Parameters.AddWithValue("$h", hash);
+                    find.Parameters.AddWithValue("$v", (object)it.Image ?? DBNull.Value);
+                }
+                else if (thash != null)
+                {
+                    // text_hash is indexed: one candidate row's text is verified, never a full body scan.
+                    find.CommandText = "SELECT id FROM items WHERE kind = $kind AND tab_id IS NULL AND text_hash = $h AND text = $v"
+                        + " ORDER BY sort_seq DESC, id DESC LIMIT 1";
+                    find.Parameters.AddWithValue("$kind", it.Kind);
+                    find.Parameters.AddWithValue("$h", thash);
+                    find.Parameters.AddWithValue("$v", (object)it.Text ?? DBNull.Value);
+                }
+                else
+                {
+                    find.CommandText = "SELECT id FROM items WHERE kind = $kind AND tab_id IS NULL AND text = $v"
+                        + " ORDER BY sort_seq DESC, id DESC LIMIT 1";
+                    find.Parameters.AddWithValue("$kind", it.Kind);
+                    find.Parameters.AddWithValue("$v", (object)it.Text ?? DBNull.Value);
+                }
                 var hit = find.ExecuteScalar();
                 if (hit == null && hash != null)
                 {
                     // Image stored before image_hash existed: one BLOB scan for that row, which then gets its hash.
                     find.CommandText = "SELECT id FROM items WHERE kind = 'image' AND tab_id IS NULL AND image_hash IS NULL"
                         + " AND image = $v ORDER BY sort_seq DESC, id DESC LIMIT 1";
+                    hit = find.ExecuteScalar();
+                }
+                else if (hit == null && thash != null)
+                {
+                    // Text stored before text_hash existed: one scan of the legacy rows, which then gets its hash.
+                    find.CommandText = "SELECT id FROM items WHERE kind = $kind AND tab_id IS NULL AND text_hash IS NULL"
+                        + " AND text = $v ORDER BY sort_seq DESC, id DESC LIMIT 1";
                     hit = find.ExecuteScalar();
                 }
                 if (hit == null) return false;
@@ -146,14 +182,16 @@ VALUES ($id, $kind, $text, $html, $rtf, $image, $thumb, $uris, $app, $title, $at
                 upd.Transaction = tx;
                 upd.CommandText = keepStoredBody
                     ? @"UPDATE items SET captured_at = $at, app_name = $app, window_title = $title,
+  text_hash = COALESCE($thash, text_hash),
   sort_seq = (SELECT COALESCE(MAX(sort_seq),0)+1 FROM items) WHERE id = $id"
                     : @"UPDATE items SET captured_at = $at, app_name = $app, window_title = $title, html = $html, rtf = $rtf,
-  thumb = COALESCE($thumb, thumb), image_hash = COALESCE($hash, image_hash),
+  thumb = COALESCE($thumb, thumb), image_hash = COALESCE($hash, image_hash), text_hash = COALESCE($thash, text_hash),
   sort_seq = (SELECT COALESCE(MAX(sort_seq),0)+1 FROM items) WHERE id = $id;
 DELETE FROM item_formats WHERE item_id = $id";
                 upd.Parameters.AddWithValue("$at", it.CapturedAt);
                 upd.Parameters.AddWithValue("$app", (object)it.AppName ?? DBNull.Value);
                 upd.Parameters.AddWithValue("$title", (object)it.WindowTitle ?? DBNull.Value);
+                upd.Parameters.AddWithValue("$thash", (object)thash ?? DBNull.Value);
                 if (!keepStoredBody)
                 {
                     upd.Parameters.AddWithValue("$html", (object)it.Html ?? DBNull.Value);
@@ -467,11 +505,10 @@ ORDER BY sort_seq DESC, id DESC LIMIT $m";
         public void Delete(long id) => DeleteMany(new[] { id });
 
         /// <summary>
-        /// One history delete (single or multi-select) in ONE transaction, then one best-effort
-        /// compaction so the Settings meter actually drops. SQLite DELETEs only free pages; without
-        /// the VACUUM below the file stays at its peak size until new clips reuse the space.
-        /// The compaction is gated on the freelist size: deleting a few KB of text must not rewrite
-        /// a hundreds-of-MB database, while deleting images must visibly shrink it.
+        /// One history delete (single or multi-select) in ONE transaction. No compaction here: VACUUM rewrites
+        /// the whole file, and doing that synchronously on the UI thread froze the popup for seconds plus a
+        /// disk-IO storm every other app felt. SQLite reuses the freed pages for the next captures; the file
+        /// shrinks on Clear (background) instead.
         /// </summary>
         public void DeleteMany(IReadOnlyList<long> ids)
         {
@@ -498,15 +535,20 @@ ORDER BY sort_seq DESC, id DESC LIMIT $m";
                 }
                 tx.Commit();
             }
-            MaybeCompact();
+            // Best-effort shrink without blocking the UI: SQLite reuses the freed pages either way, but the
+            // Settings meter only drops after a VACUUM, so kick one off in the background when enough is free.
+            if (ShouldCompactBackground()) CompactInBackground();
         }
 
-        /// <summary>Compacts only when the freelist holds enough to matter (see <see cref="DeleteMany"/>).</summary>
-        void MaybeCompact()
+        /// <summary>
+        /// Cheap gate on the UI thread (three PRAGMAs, no file rewrite): VACUUM is worth it only once a
+        /// quarter of the file is free and at least 512 KB. Deleting a few KB of text never triggers it.
+        /// </summary>
+        bool ShouldCompactBackground()
         {
             try
             {
-                long freelist = 0, pageSize = 4096, pages = 0;
+                long freelist, pages, pageSize = 4096;
                 using (var cmd = _conn.CreateCommand())
                 {
                     cmd.CommandText = "PRAGMA freelist_count";
@@ -517,52 +559,50 @@ ORDER BY sort_seq DESC, id DESC LIMIT $m";
                     cmd.CommandText = "PRAGMA page_count";
                     pages = Convert.ToInt64(cmd.ExecuteScalar());
                 }
-                // VACUUM rewrites the whole file: worth it only once a quarter of it is free, not per deleted clip
-                // (deleting one Excel range from a 500 MB history took seconds of disk work). SQLite reuses the rest.
-                if (freelist * 4 < pages) return;
+                if (freelist * 4 < pages) return false;
                 using (var cmd = _conn.CreateCommand())
                 {
                     cmd.CommandText = "PRAGMA page_size";
                     pageSize = Convert.ToInt64(cmd.ExecuteScalar());
                 }
-                if (freelist * pageSize < 512 * 1024) return; // tiny text deletes: reuse is enough
+                return freelist * pageSize >= 512 * 1024;
             }
-            catch (SqliteException)
-            {
-                return; // advisory only: the rows are already gone
-            }
-            TryCompact();
+            catch { return false; } // advisory only: the rows are already gone
         }
 
-        /// <summary>Best-effort file shrink shared by Clear and DeleteMany: never fails the delete itself.</summary>
-        void TryCompact()
+        /// <summary>
+        /// VACUUM + truncating checkpoint on a worker with its own connection. The UI thread never waits:
+        /// a multi-hundred-MB rewrite used to freeze the popup for seconds with a disk-IO storm. Best-effort:
+        /// a busy database simply skips the shrink, rows are already gone.
+        /// </summary>
+        void CompactInBackground()
         {
-            // A racing capture may hold the DB for a moment; the rows are already gone, so a busy compaction
-            // is retried once and then left for the next write. It must never fail the caller itself.
-            for (int attempt = 0; attempt < 2; attempt++)
+            string path = _path;
+            System.Threading.Tasks.Task.Run(() =>
             {
                 try
                 {
-                    // DELETEs only free pages; without this the file (and the Settings meter) stays at its
-                    // peak size until new clips reuse the space.
-                    using var vacuum = _conn.CreateCommand();
-                    // VACUUM builds its copy in the temp store: on disk, not a second copy of the DB in RAM.
-                    vacuum.CommandText = "PRAGMA temp_store=FILE; VACUUM; PRAGMA temp_store=MEMORY;";
-                    vacuum.ExecuteNonQuery();
-
-                    // VACUUM rewrites the database through the WAL, so on its own it never shrinks the pair the
-                    // Settings meter measures: the main file keeps its peak size and the journal keeps its
-                    // high-water mark until a truncating checkpoint copies the compacted pages home.
-                    using var checkpoint = _conn.CreateCommand();
-                    checkpoint.CommandText = "PRAGMA wal_checkpoint(TRUNCATE)";
-                    checkpoint.ExecuteNonQuery();
-                    return;
+                    using var conn = new SqliteConnection($"Data Source={path}");
+                    conn.Open();
+                    using (var pragma = conn.CreateCommand())
+                    {
+                        pragma.CommandText = "PRAGMA busy_timeout=3000; PRAGMA temp_store=FILE;";
+                        pragma.ExecuteNonQuery();
+                    }
+                    using (var vacuum = conn.CreateCommand())
+                    {
+                        vacuum.CommandText = "VACUUM;";
+                        vacuum.CommandTimeout = 60;
+                        vacuum.ExecuteNonQuery();
+                    }
+                    using (var checkpoint = conn.CreateCommand())
+                    {
+                        checkpoint.CommandText = "PRAGMA wal_checkpoint(TRUNCATE)";
+                        checkpoint.ExecuteNonQuery();
+                    }
                 }
-                catch (SqliteException)
-                {
-                    if (attempt == 0) Thread.Sleep(60); // a short-lived reader is finishing; try once more
-                }
-            }
+                catch { } // advisory only
+            });
         }
 
         /// <summary>
@@ -595,7 +635,8 @@ DELETE FROM item_formats WHERE item_id NOT IN (SELECT id FROM items)";
                 cmd.ExecuteNonQuery();
                 tx.Commit();
             }
-            TryCompact();
+            // The file shrink runs off the UI thread (see CompactInBackground).
+            CompactInBackground();
         }
 
         public void EnforceCap(int max)

@@ -26,11 +26,22 @@ namespace Clip.UI
         const double EdgeGap = 12;
         // The narrowest a short toast can get; content decides between this and the configured cap.
         const double ToastMinWidth = 240;
+        // Image-toast decode cap, in pixels: the 2.5x box is ~1050 DIP wide, so 1600 stays sharp to
+        // 150 % DPI while a 4K screenshot decodes ~6x fewer pixels. Full-res decode + GPU upload on
+        // the UI thread froze the toast (black flash, late dismiss) on every screenshot copy.
+        const int ToastImageDecodePx = 1600;
 
         readonly Config _cfg;
         DispatcherTimer _timer;
         /// <summary>Bumped by every new toast; a stale fade completion must not hide the one now on screen.</summary>
         int _generation;
+        /// <summary>Identity of the toast now on screen (or last shown), for burst-echo suppression below.</summary>
+        string _lastSignature;
+        DateTime _lastSignatureUtc;
+        // A burst re-fire of the same copy lands within ~100 ms of the original; a deliberate re-copy of
+        // identical text while its toast is still up is vanishingly rare. Inside this window an identical
+        // echo is swallowed so it can neither flash nor re-clock the visible toast.
+        const int SameToastWindowSecs = 3;
 
         public NotificationWindow(Config cfg)
         {
@@ -79,6 +90,7 @@ namespace Clip.UI
 
         public void ShowFor(ClipboardItem item)
         {
+            if (SwallowBurstEcho(SignatureOf(item))) return;
             var n = _cfg.Notification;
             _timer?.Stop();
 
@@ -114,6 +126,7 @@ namespace Clip.UI
                     {
                         thumb.BeginInit();
                         thumb.CacheOption = BitmapCacheOption.OnLoad;
+                        thumb.DecodePixelWidth = ToastImageDecodePx;
                         thumb.StreamSource = ms;
                         thumb.EndInit();
                     }
@@ -193,6 +206,29 @@ namespace Clip.UI
             Body.Text = t.Length > 2000 ? t.Substring(0, 2000) : t;
         }
 
+        /// <summary>Toast identity for burst-echo suppression: text by body, an image by payload size.</summary>
+        static string SignatureOf(ClipboardItem item)
+        {
+            if (item == null) return "null";
+            if (item.Kind == "image") return "i:" + (item.Image?.Length ?? item.Thumb?.Length ?? 0);
+            return "t:" + (item.Text ?? "");
+        }
+
+        /// <summary>
+        /// True when an identical toast is already up from within the echo window: the caller returns
+        /// without touching the timer, so the visible toast keeps its own dismiss clock instead of
+        /// restarting it. Records every presented signature; a hidden or different toast presents normally.
+        /// </summary>
+        bool SwallowBurstEcho(string signature)
+        {
+            if (IsVisible && signature == _lastSignature &&
+                (DateTime.UtcNow - _lastSignatureUtc).TotalSeconds < SameToastWindowSecs)
+                return true;
+            _lastSignature = signature;
+            _lastSignatureUtc = DateTime.UtcNow;
+            return false;
+        }
+
         /// <summary>Bytes for the toast suffix, same 1024-based shape as Clip Info ("1.2 KB").</summary>
         static string FormatSize(long bytes)
         {
@@ -226,6 +262,7 @@ namespace Clip.UI
         /// <summary>A plain message (first run, skipped capture, hotkey conflict) in the same reused toast.</summary>
         public void ShowMessage(string message)
         {
+            if (SwallowBurstEcho("m:" + (message ?? ""))) return;
             var n = _cfg.Notification;
             _timer?.Stop();
             AppName.Text = Assembly.GetEntryAssembly().GetName().Name;
@@ -245,10 +282,22 @@ namespace Clip.UI
         {
             // A newer toast owns the window: the previous fade (in or out) must not paint over it.
             int generation = ++_generation;
+            // A toast that arrives while one is already up only swaps content and restarts the clock:
+            // blanking to 0 + re-Show + fade-in flashed black/white on every burst copy and re-ran the
+            // first-composite cost while the UI thread was already busy.
+            bool alreadyUp = IsVisible;
             Root.BeginAnimation(OpacityProperty, null);
-            // Blank the content before the window is repositioned: a toast that arrives while the previous
-            // one is still fading must never flash its predecessor's pixels at the new location.
-            Root.Opacity = 0;
+            if (!alreadyUp)
+            {
+                // Blank the content before the window is repositioned: a toast that arrives while the previous
+                // one is still fading must never flash its predecessor's pixels at the new location.
+                Root.Opacity = 0;
+            }
+            else
+            {
+                // Cancel a fade-out (or fade-in) in flight: the new content is already the truth on screen.
+                Root.Opacity = 1;
+            }
             var n = _cfg.Notification;
             // Â§3.2: content decides both dimensions, the configured values cap them. A one-word copy
             // gets a narrow toast; a long paragraph stops at the maximum width and wraps until the
@@ -318,10 +367,11 @@ namespace Clip.UI
 
             Show();
 
-            if (!Motion.On)
+            if (!Motion.On || alreadyUp)
             {
                 // Windows "Animation effects" is off: land on the final value with no animation clock
                 // held on Opacity, so the subtree renders ClearType for the toast's whole life.
+                // Same landing for a content swap on a toast that is already up: no re-fade, no flash.
                 Root.Opacity = 1;
             }
             else

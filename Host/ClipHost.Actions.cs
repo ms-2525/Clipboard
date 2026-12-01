@@ -193,7 +193,7 @@ namespace Clip.Host
 
         /// <summary>
         /// Global Ctrl+Shift+V: paste what is on the clipboard NOW as plain text into the app that already
-        /// has focus, without ever showing the shell. Images and empty bodies do nothing by design.
+        /// has focus, without ever showing the shell. Copied files paste their paths; images and empty bodies do nothing.
         /// Not the newest history row: a copy that was not saved (too large, within the capture debounce)
         /// would paste an older clip and overwrite the user's live copy.
         /// </summary>
@@ -205,6 +205,9 @@ namespace Clip.Host
                 // Over the history text limit: refuse before GetText copies hundreds of MB from Excel.
                 if (LargeClipPolicy.IsTooLargePeek(ClipboardFormats.PeekUnicodeTextBytes(), _cfg.MaxTextBytes)) return;
                 string text = System.Windows.Clipboard.GetText();
+                // A file copied in Explorer has no text: paste its path(s), same join as the stored "files" row.
+                if (string.IsNullOrEmpty(text) && System.Windows.Clipboard.ContainsFileDropList())
+                    text = string.Join(Environment.NewLine, System.Windows.Clipboard.GetFileDropList().Cast<string>());
                 if (string.IsNullOrEmpty(text)) return;
                 var recent = _store.GetRecent(1);
                 item = recent.Count > 0 ? ReadFullItem(_dbPath, recent[0].Id) : null;
@@ -251,15 +254,20 @@ namespace Clip.Host
             catch { } // intentional: a global hotkey never opens the shell to report
         }
 
-        /// <summary>Reusing a clip makes it the newest; the page moves the emitted row to the top.</summary>
+        /// <summary>
+        /// Reusing a clip makes it the newest; the page moves the emitted row to the top. The Touch write is
+        /// one indexed UPDATE on the UI thread; the DTO read runs on the reader thread so a paste never hitches input.
+        /// </summary>
         void TouchAndNotify(long id)
         {
             try { _store.Touch(id); }
             catch (Exception) { return; } // reorder is cosmetic; the clipboard write already succeeded
-            OnUi(() =>
+            string db = _dbPath;
+            long pinned = _pinnedTabId;
+            _reads.Post(() =>
             {
-                var dto = ReadDto(_dbPath, id, _pinnedTabId);
-                if (dto != null) Emit("captured", dto);
+                var dto = ReadDto(db, id, pinned);
+                if (dto != null) OnUi(() => Emit("captured", dto));
             });
         }
 
@@ -312,16 +320,19 @@ namespace Clip.Host
         // ---- captured event (plumbing for a future --v2 capture service) ------
 
         /// <summary>
-        /// The page's live "captured" feed. --v2 starts no CaptureService today, so nothing raises this; a host
-        /// that does run one calls it from its Captured handler and the DTO is read back exactly like a list row.
+        /// The page's live "captured" feed. The DTO read runs on the reader thread (its own connection), so a
+        /// burst of copies never queues SQLite work on the UI thread behind input; only the finished event posts back.
         /// </summary>
         public void EmitCaptured(ClipboardItem item)
         {
             if (item == null) return;
-            OnUi(() =>
+            long id = item.Id;
+            string db = _dbPath;
+            long pinned = _pinnedTabId;
+            _reads.Post(() =>
             {
-                var dto = ReadDto(_dbPath, item.Id, _pinnedTabId);
-                if (dto != null) Emit("captured", dto);
+                var dto = ReadDto(db, id, pinned);
+                if (dto != null) OnUi(() => Emit("captured", dto));
             });
         }
 

@@ -66,6 +66,15 @@ namespace Clip.Host
                 Pooling = false
             }.ToString());
             conn.Open();
+            // A fresh handle starts with a 2 MB page cache and no memory mapping, so the first
+            // list read after a cold start re-reads every index page from disk. Both settings are
+            // per-connection (no file-state change, nothing for the writer to disagree with) and a
+            // read-only handle can never dirty the mapping.
+            using (var pragma = conn.CreateCommand())
+            {
+                pragma.CommandText = "PRAGMA cache_size=-32000; PRAGMA mmap_size=268435456;";
+                pragma.ExecuteNonQuery();
+            }
             return conn;
         }
 
@@ -244,6 +253,56 @@ namespace Clip.Host
                 RemainingChars = (int)Math.Min(int.MaxValue, row.RemainingChars),
                 SizeBytes = row.SizeBytes
             };
+        }
+
+        // ---- single-row background reads ----------------------------------------------------
+
+        /// <summary>
+        /// One-row reads for getItem/getThumb/getImage/getItemPreview, on the read thread with their own
+        /// read-only connection. These used to run on the UI thread (blob load + base64 on every Images-tile
+        /// scroll), hitching input; now only the finished string posts back.
+        /// </summary>
+        internal static string ReadTextAt(string dbPath, long id)
+        {
+            using var conn = OpenRead(dbPath);
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT text FROM items WHERE id = $id";
+            cmd.Parameters.AddWithValue("$id", id);
+            return cmd.ExecuteScalar() as string;
+        }
+
+        internal static (string html, string rtf) ReadRichAt(string dbPath, long id)
+        {
+            using var conn = OpenRead(dbPath);
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT html, rtf FROM items WHERE id = $id";
+            cmd.Parameters.AddWithValue("$id", id);
+            using var r = cmd.ExecuteReader();
+            return r.Read()
+                ? (r.IsDBNull(0) ? null : r.GetString(0), r.IsDBNull(1) ? null : r.GetString(1))
+                : (null, null);
+        }
+
+        internal static byte[] ReadThumbAt(string dbPath, long id)
+        {
+            using var conn = OpenRead(dbPath);
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT thumb FROM items WHERE id = $id";
+            cmd.Parameters.AddWithValue("$id", id);
+            using var r = cmd.ExecuteReader();
+            return r.Read() && !r.IsDBNull(0) ? (byte[])r.GetValue(0) : null;
+        }
+
+        internal static (string kind, byte[] image) ReadImageAt(string dbPath, long id)
+        {
+            using var conn = OpenRead(dbPath);
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT kind, image FROM items WHERE id = $id";
+            cmd.Parameters.AddWithValue("$id", id);
+            using var r = cmd.ExecuteReader();
+            return r.Read()
+                ? (r.IsDBNull(0) ? null : r.GetString(0), r.IsDBNull(1) ? null : (byte[])r.GetValue(1))
+                : (null, null);
         }
 
         // ---- list metadata --------------------------------------------------------------------

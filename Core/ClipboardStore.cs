@@ -133,6 +133,8 @@ CREATE TABLE IF NOT EXISTS tabs (
             AddColumnIfMissing(conn, "rtf", "TEXT");
             AddColumnIfMissing(conn, "tab_id", "INTEGER");
             AddColumnIfMissing(conn, "image_hash", "TEXT");
+            // Text-dedupe key: without it every copy scans all main-history bodies on the UI thread.
+            AddColumnIfMissing(conn, "text_hash", "TEXT");
             AddColumnIfMissing(conn, "sort_seq", "INTEGER NOT NULL DEFAULT 0");
 
             using (var cmd = conn.CreateCommand())
@@ -150,6 +152,8 @@ CREATE INDEX IF NOT EXISTS ix_items_tab ON items(tab_id);
 CREATE INDEX IF NOT EXISTS ix_image_hash ON items(image_hash);
 -- Counts the tab strip needs, narrow enough to stay an index-only scan.
 CREATE INDEX IF NOT EXISTS ix_kind ON items(tab_id, kind);
+-- Text-dedupe key: an indexed hash lookup instead of a full body scan per copy.
+CREATE INDEX IF NOT EXISTS ix_text_hash ON items(text_hash);
 INSERT INTO tabs (name, kind, sort_order, created_at)
 SELECT 'Pinned', 'builtin', 0, strftime('%Y-%m-%dT%H:%M:%S','now','localtime')
 WHERE NOT EXISTS (SELECT 1 FROM tabs WHERE name = 'Pinned');

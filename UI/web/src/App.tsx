@@ -223,14 +223,15 @@ export default function App() {
       showToast('Could not refresh tabs', messageOf(error), true)
     }
     // Counts are live, not seeded once: the page mounts before the first capture, so a seeded All
-    // count would read 0 on a non-empty history forever. An empty query is the whole history.
+    // count would read 0 on a non-empty history forever. `counts` is index-only on the host; a
+    // search here would scan the whole history just to return two numbers.
     try {
-      const [all, images] = await Promise.all([
-        host.search({ query: '', tabId: null, offset: 0, limit: 1 }),
-        host.search({ query: 'tag:image', tabId: null, offset: 0, limit: 1 }),
-      ])
-      setAllCount(all.total)
-      setImageCount(images.total)
+      const result = await host.counts()
+      const clips = result.clips ?? 0
+      const images = result.images ?? 0
+      const all = typeof result.all === 'number' ? result.all : clips + images
+      setAllCount(all)
+      setImageCount(images)
     } catch {
       // A count is a hint; the list itself still works if this call fails.
     }
@@ -269,20 +270,17 @@ export default function App() {
             // init's first page is already on screen; the deeper read only extends history.
           })
 
-        // Warm the other tabs + Images so the first switch shows cached rows at once
-        // instead of flashing. Same limits as a real switch, so the cache matches it.
+        // Warm the other tabs so the first switch shows cached rows at once instead of
+        // flashing. First-screen depth only (200): the switch itself deepens to the full page.
+        // No Images prefetch: that search scans the whole history for rows the user may never open.
         window.setTimeout(() => {
           void (async () => {
             try {
               for (const entry of result.tabs ?? []) {
                 const key = cacheKeyOf(entry.id)
                 if (itemsCache.current.has(key)) continue
-                const rows = await host.getItems({ tabId: entry.id, offset: 0, limit: 1000 })
+                const rows = await host.getItems({ tabId: entry.id, offset: 0, limit: 200 })
                 if (rows.length > 0) itemsCache.current.set(key, rows)
-              }
-              if (!imagesFound.current) {
-                const found = await host.search({ query: 'tag:image', tabId: null, limit: 500 })
-                imagesFound.current = { query: 'tag:image', ...found }
               }
             } catch {
               // Warming fails silently: the switch just fetches as before.

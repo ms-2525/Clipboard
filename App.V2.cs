@@ -119,13 +119,20 @@ namespace Clip
             _capture.Captured += item =>
             {
                 _shell?.NotifyCaptured(item);
-                if (_cfg.Notification.Enabled) _notif?.ShowFor(item);
+                if (_cfg.Notification.Enabled)
+                    // The capture tick already paid for clipboard COM + the store write; layout, Show and
+                    // the fade run when the dispatcher is idle so keys and the popup move first and the
+                    // toast never hitches them. Data (NotifyCaptured) stays synchronous, chrome goes lazy.
+                    Dispatcher.BeginInvoke(new Action(() => _notif?.ShowFor(item)), DispatcherPriority.ApplicationIdle);
             };
             _capture.Skipped += reason =>
             {
                 _shell?.NotifySkipped(reason);
                 if (_cfg.Notification.Enabled)
-                    _notif?.ShowMessage((reason ?? "").Replace("Image skipped:", "Image not saved:"));
+                {
+                    string text = (reason ?? "").Replace("Image skipped:", "Image not saved:");
+                    Dispatcher.BeginInvoke(new Action(() => _notif?.ShowMessage(text)), DispatcherPriority.ApplicationIdle);
+                }
             };
             // A paste Clip injects is Clip's own clipboard write, not a new copy.
             ClipHost.SuppressCapture = seq => _capture?.Suppress(seq);

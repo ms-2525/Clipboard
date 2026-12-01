@@ -550,6 +550,11 @@ export function createMockHost(): Host {
       emit({ event: 'cleared', data: {} })
       return wait(undefined)
     },
+    // Same numbers as init's counts, without scanning the history.
+    counts: async () => wait({
+      clips: mainHistory().filter((clip) => clip.kind !== 'image').length,
+      images: mainHistory().filter((clip) => clip.kind === 'image').length,
+    }),
     // The mock has no files: a fixed plausible readout for the Settings preview.
     storageUsage: async () => wait({ bytes: 12582912, limit: 1073741824 }),
     onEvent: (listener) => {

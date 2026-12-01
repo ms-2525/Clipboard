@@ -63,6 +63,12 @@ interface Counts {
   today?: number
 }
 
+export interface HostCounts {
+  clips?: number
+  images?: number
+  all?: number
+}
+
 export type { HostConfig, HostSettings, SettingsPatch, SaveConfigResult } from './settings'
 export { toSettings } from './settings'
 
@@ -174,6 +180,8 @@ export interface Host {
   saveEditor(params: { id: number; html: string; text: string }): Promise<EditorSaveResult>
   reOcr(params: { id: number }): Promise<ReOcrResult>
   clearHistory(): Promise<void>
+  /** Index-only Inbox/Image totals for the tab strip; never scans the history like a search does. */
+  counts(): Promise<HostCounts>
   /** Current clip.db (+ WAL) bytes and the advisory limit, for the Settings readout. */
   storageUsage(): Promise<{ bytes: number; limit: number }>
   onEvent(listener: (event: HostEvent) => void): () => void
@@ -485,6 +493,11 @@ class WebViewHost implements Host {
 
   clearHistory = async () => {
     await this.send('clearHistory')
+  }
+
+  counts = async (): Promise<HostCounts> => {
+    const result = await this.send<HostCounts | null>('counts')
+    return { clips: result?.clips, images: result?.images, all: result?.all }
   }
 
   storageUsage = async (): Promise<{ bytes: number; limit: number }> => {
