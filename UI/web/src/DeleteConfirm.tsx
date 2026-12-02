@@ -57,7 +57,7 @@ export function DeleteConfirm({ clips, onCancel, onConfirm, returnFocus }: Props
                 {`Delete ${count} clips?`}
               </Dialog.Title>
               <Dialog.Description id="delete-desc" className="t-sec">
-                {`${count} clips will be deleted. Press Ctrl+Z to bring them back.`}
+                {`${count} clips will be deleted. Text clips can be brought back with Ctrl+Z.`}
               </Dialog.Description>
             </div>
           </div>

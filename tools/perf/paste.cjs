@@ -24,6 +24,7 @@ function pick(v, kind) {
   const best = (pred, cmp) => { const c = inbox.map((r, i) => ({ r, i })).filter(({ r }) => pred(r)); if (!c.length) return null; const p = cmp ? c.sort(cmp)[0] : c[rand(c.length)]; return at('Inbox', inbox, p.i); };
   switch (kind) {
     case 'random': return at('Inbox', inbox, rand(n));
+    case 'files': return best((r) => r.kind === 'files');
     case 'pos899': return at('Inbox', inbox, Math.min(898, n - 1));
     case 'last': return at('Inbox', inbox, n - 1);
     case 'largest': return best((r) => r.kind !== 'image', (a, b) => b.r.len - a.r.len);
@@ -63,7 +64,7 @@ async function navTo(c, want) {
 }
 
 async function paste(c) {
-  const kinds = ['random', 'pos899', 'last', 'largest', 'cols50', 'cols100', 'image', 'pinned'];
+  const kinds = ['random', 'pos899', 'last', 'largest', 'cols50', 'cols100', 'image', 'files', 'pinned'];
   const lat = [], results = [];
   for (let rep = 0; rep < c.reps; rep++) {
     for (const kind of kinds) {
@@ -78,7 +79,22 @@ async function paste(c) {
       if (navError) { results.push({ ...rec, correct: false, error: 'navigation: ' + navError }); await hideShell(c); continue; }
       const r = await c.py({ op: 'keys', seq: [{ k: 'enter' }] });
       const t0 = r.times[0];
-      if (want.row.kind === 'image' || want.row.img) {
+      if (want.row.kind === 'files') {
+        // A files row pastes as CF_HDROP, which a text target cannot show: comparing target
+        // text would fail even when the paste is right (same-length mismatch seen 2026-12-02).
+        // Poll the clipboard path list against the stored newline-joined paths instead.
+        // No latency sample: there is no target text arrival to time, only correctness.
+        let cf = null;
+        const end = Date.now() + 15000;
+        while (Date.now() < end) {
+          cf = await c.py({ op: 'clipfiles', id: want.row.id });
+          if (cf.match) break;
+          await sleep(100);
+        }
+        rec.correct = !!cf.match;
+        rec.ms = cf.t != null ? Math.round(cf.t - t0) : null;
+        rec.detail = `clipboard files ${JSON.stringify(cf.got)} vs stored ${JSON.stringify(cf.want)}`;
+      } else if (want.row.kind === 'image' || want.row.img) {
         await sleep(1500);
         const ci = await c.py({ op: 'clipimage', id: want.row.id });
         rec.correct = !!ci.got && !!ci.want && ci.got[0] === ci.want[0] && ci.got[1] === ci.want[1];

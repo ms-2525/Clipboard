@@ -88,7 +88,7 @@ namespace Clip.UI
             // While warming, the window is already "visible" at zero opacity: hiding it would look like a
             // dead hotkey. A demand show always ends the warm state first.
             if (_warming) { ShowShell(); return; }
-            if (IsVisible) Hide();
+            if (IsVisible) HideShell();
             else ShowShell();
         }
 
@@ -183,7 +183,7 @@ namespace Clip.UI
             // foreground (console-launched cold start), hand focus back where it was.
             IntPtr before = _foregroundBeforeWarm;
             _foregroundBeforeWarm = IntPtr.Zero;
-            Hide();
+            HideShell();
             Opacity = 1;
             ShowActivated = true;
             if (before != IntPtr.Zero && before != _shellHwnd &&
@@ -196,7 +196,7 @@ namespace Clip.UI
         {
             if (_allowClose) return;
             e.Cancel = true; // the shell hides; only the tray's Exit ends the process
-            Hide();
+            HideShell();
         }
 
         internal void AllowClose() => _allowClose = true;
@@ -275,7 +275,7 @@ namespace Clip.UI
                 var watch = Stopwatch.StartNew();
                 ShowShell();
                 await FirstFrameAsync();
-                Hide();
+                HideShell();
                 lines.Add($"{watch.Elapsed.TotalMilliseconds:0.0}");
                 await Task.Delay(150);
             }

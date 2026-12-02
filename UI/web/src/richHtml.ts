@@ -41,7 +41,19 @@ const PLACEHOLDER =
 
 let probe: CanvasRenderingContext2D | null = null
 
+/** Ink/fill colours repeat across every cell of a sheet; probe the canvas once per value. */
+const rgbCache = new Map<string, [number, number, number] | null>()
+
 function rgbOf(value: string): [number, number, number] | null {
+  const cached = rgbCache.get(value)
+  if (cached !== undefined) return cached
+  const resolved = rgbOfRaw(value)
+  if (rgbCache.size > 1024) rgbCache.clear()
+  rgbCache.set(value, resolved)
+  return resolved
+}
+
+function rgbOfRaw(value: string): [number, number, number] | null {
   if (typeof CSS !== 'undefined' && !CSS.supports('color', value)) return null
   probe ??= document.createElement('canvas').getContext('2d')
   if (!probe) return null
@@ -194,8 +206,12 @@ function fixTableLayout(doc: Document, grid: boolean): void {
 
 /** Row cap for a list row, in table rows: a row is 20px tall, so `lines + 2` always overfills its clamp. */
 export const previewRows = (lines: number) => lines + 2
-/** Column cap: a row is ~850px wide and a cell at least ~10px, so this always overfills the width. */
-export const PREVIEW_COLS = 20
+/**
+ * Column cap: 8 columns already overfill an ~850px row, and each cell is browser table
+ * layout + paint — a 20-column preview laid out 2.5x the cells (282 ms arrow p50 at 4x CPU
+ * throttle). The exact N x M totals ride in the row footer, so nothing is lost.
+ */
+export const PREVIEW_COLS = 8
 /** A non-table body is cut here (chars of HTML) before parsing; a row clamps to <= 20 lines anyway. */
 const MAX_FLOW_HTML = 400_000
 

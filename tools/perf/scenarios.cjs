@@ -4,21 +4,39 @@ const { sleep } = require('./lib.cjs');
 // A hidden popup can still own the foreground (seen after a hotkey toggle-close): open = ours AND visible.
 const shellUp = async (c) => { const f = await c.py({ op: 'fg' }); return f.pid === c.pid && f.visible; };
 
-/** Hotkey; the helper waits until the popup is the VISIBLE foreground, then taps Home once.
- * Latency = hotkey -> the page receives that Home (keys are live). Blind taps right after the hotkey closed the popup. */
+/** Hotkey, then Home through the checked keys channel. Latency = page-clock before-hotkey ->
+ * the page receiving that Home (keys are live). The Home goes through `keys` (which refuses
+ * to type into a foreign window) with one retry, so a Home lost while the page was still
+ * mounting reads as a slow open, never a blind-tap miss. A leftover open shell is hidden
+ * first: returning 0 for it would fake fast samples out of failed hides. */
 async function openShell(c) {
-  if (await shellUp(c)) return 0;
+  if (await shellUp(c)) {
+    await hideShell(c);
+    await c.py({ op: 'focus' });
+    for (let i = 0; i < 20 && (await shellUp(c)); i++) await sleep(100);
+    if (await shellUp(c)) return null;
+  }
+  const before = await c.P.now();
   const r = await c.py({ op: 'open' });
   if (!r.fg) return null;
-  const hit = await c.P.wait("s.ev==='key' && s.key==='Home'", r.hot, 3000);
-  return hit ? hit.t - r.hot : null;
+  const painted = await c.P.wait("s.ev==='paint'", before, 3000);
+  if (!painted) return null;
+  for (let a = 0; a < 2; a++) {
+    const k = await c.py({ op: 'keys', seq: [{ k: 'home' }] });
+    if (!k.times.length) return null;
+    const hit = await c.P.wait("s.ev==='key' && s.key==='Home'", painted.t, 3000);
+    if (hit) return hit.t - before;
+  }
+  return null;
 }
 
-/** Escape until the shell is gone (the first Escape may only clear the search), then our target gets focus back. */
+/** Escape until the shell is gone (the first Escape may only clear the search), then our target gets focus back.
+ * Each Escape is followed by a poll, not a fixed sleep, so a slow hide under load is waited out deterministically. */
 async function hideShell(c) {
   for (let i = 0; i < 4 && (await shellUp(c)); i++) {
     await c.py({ op: 'keys', seq: [{ k: 'esc' }] });
-    await sleep(250);
+    const t0 = Date.now();
+    while (Date.now() - t0 < 1000 && (await shellUp(c))) await sleep(50);
   }
   await c.py({ op: 'focus' });
 }
@@ -39,9 +57,16 @@ async function ensureTab(c, name) {
 async function quickOpen(c) {
   const out = [];
   for (let i = 0; i < c.reps; i++) {
+    // Under the 5 s reset: a plain reopen. No fixed sleep: wait until the target owns
+    // the foreground and the shell is down, so the hotkey is never sent into the wrong window.
+    await hideShell(c);
     await c.py({ op: 'focus' });
-    await sleep(1200); // under the 5 s reset: a plain reopen
-    out.push(await openShell(c));
+    let ready = false;
+    for (let w = 0; w < 40; w++) {
+      if (!(await shellUp(c)) && (await c.py({ op: 'fg' })).title === 'PerfTarget') { ready = true; break; }
+      await sleep(100);
+    }
+    out.push(ready ? await openShell(c) : null);
     await hideShell(c);
   }
   return { open: out };
@@ -86,12 +111,21 @@ async function arrows(c) {
       lat.push(hit ? hit.t - r.times[i] : null);
     }
     res[`arrow-${gap}ms`] = lat;
+    // Page from a known position: the downs above leave the cursor wherever the DB size
+    // dictates (at the last row when the history is short), where PageDown cannot move and
+    // every sample would read as a miss. Home first; a list that fits on one screen is skipped, not missed.
+    const sinceHome = await c.P.now();
+    r = await c.py({ op: 'keys', seq: [{ k: 'home' }] });
+    if (r.times.length) await c.P.wait('s.ev===\'paint\' && s.idx===0', sinceHome, 3000);
     const page = [];
     for (let i = 0; i < 3; i++) {
-      const prev = (await c.P.snap()).idx;
+      const s0 = await c.P.snap();
+      if (s0.idx >= s0.n - 1) { res.pageNotes = [`gap ${gap}ms: ${s0.n} rows fit without paging`]; break; }
+      const since = await c.P.now();
       r = await c.py({ op: 'keys', seq: [{ k: 'pgdn' }] });
-      const hit = await c.P.wait(`s.ev==='paint' && s.idx>${prev}`, r.times[0], 3000);
-      page.push(hit ? hit.t - r.times[0] : null);
+      if (!r.times.length) { page.push(null); continue; }
+      const hit = await c.P.wait(`s.ev==='paint' && s.idx>${s0.idx}`, since, 3000);
+      page.push(hit ? Math.round(hit.t - since) : null);
     }
     res.pagedown = (res.pagedown ?? []).concat(page);
     const jumps = [];
@@ -137,18 +171,41 @@ async function search(c) {
   await ensureTab(c, 'Inbox');
   for (const q of [c.word, 'tag:image']) {
     for (const gap of c.gaps) {
-      if ((await c.P.snap()).q) {
+      // Clear deterministically: Esc until the box is empty (an Esc on an empty box hides
+      // the popup instead, so reopen when that happens).
+      for (let e = 0; e < 3 && (await c.P.snap()).q; e++) {
         await c.py({ op: 'keys', seq: [{ k: 'esc' }] });
-        await sleep(400);
+        await sleep(200);
+        if (!(await shellUp(c))) await openShell(c);
       }
+      const sincePage = await c.P.now();
       const r = await c.py({ op: 'keys', seq: [...q].map((ch) => ({ k: ch, gap })) });
+      if (!r.times.length) {
+        for (let i = 0; i < q.length; i++) res['search-keystroke'].push(null);
+        res['search-results'].push(null);
+        continue;
+      }
       for (let i = 0; i < q.length; i++) {
         const hit = await c.P.wait(`s.ev==='paint' && s.q.startsWith(${JSON.stringify(q.slice(0, i + 1))})`, r.times[i], 3000);
         res['search-keystroke'].push(hit ? hit.t - r.times[i] : null);
       }
-      const tl = r.times[r.times.length - 1];
-      const last = await c.P.settle(tl, 400, 10000);
-      res['search-results'].push(last ? last.t - tl : null);
+      // Results are settled when the rows (not the paints) stop changing: thumbnail loads
+      // keep painting long after the list is correct, so a paint-quiet timer either fires
+      // early on a quiet gap or never fires at all. All page-clock, no send-time mixing.
+      const echo = await c.P.wait(`s.ev==='paint' && s.q===${JSON.stringify(q)}`, sincePage, 5000);
+      if (!echo) { res['search-results'].push(null); continue; }
+      let last = '', steady = 0, done = null;
+      for (let w = 0; w < 100; w++) {
+        const s = await c.P.snap();
+        if (s.q !== q) { last = ''; await sleep(100); continue; }
+        const key = JSON.stringify([s.rows, s.first, s.count]);
+        const t = await c.P.now();
+        if (key === last) {
+          if (t - steady >= 500) { done = t; break; }
+        } else { last = key; steady = t; }
+        await sleep(100);
+      }
+      res['search-results'].push(done != null ? Math.round(done - echo.t) : null);
     }
   }
   await hideShell(c);

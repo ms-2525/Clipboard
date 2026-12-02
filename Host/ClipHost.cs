@@ -12,8 +12,9 @@ namespace Clip.Host
 {
     /// <summary>
     /// The typed page&lt;-&gt;host bridge. The page sends {id, method, params}; every reply is
-    /// {id, ok:true, result} or {id, ok:false, error}. Protocol, clipboard commands and the store writer stay
-    /// on the UI thread; list reads run on <see cref="ReadQueue"/> and only their finished replies come back.
+    /// {id, ok:true, result} or {id, ok:false, error}. Protocol and the store writer stay
+    /// on the UI thread; list reads run on <see cref="ReadQueue"/>, copy/paste answer async,
+    /// and only their finished replies come back.
     /// </summary>
     internal sealed partial class ClipHost : IDisposable
     {
@@ -124,6 +125,13 @@ namespace Clip.Host
                     return;
                 }
 
+                // Copy hides first and answers when the write lands, so a busy clipboard never stalls input.
+                if (method == "copy")
+                {
+                    BeginCopy(id, p);
+                    return;
+                }
+
                 // OCR takes seconds on a big screenshot; run it on a worker and reply when it lands.
                 if (method == "reOcr")
                 {
@@ -152,21 +160,6 @@ namespace Clip.Host
                 case "getImage":
                 case "getImagePreview":
                     throw new InvalidOperationException(method + " must be queued, not invoked");
-
-                case "copy":
-                {
-                    long id = Long(p, "id");
-                    bool plain = Bool(p, "plain");
-                    // The page's paste fallback lands here too: name the real reason, not a clipboard error.
-                    if (plain && _store.GetImage(id) != null && string.IsNullOrEmpty(_store.GetText(id)))
-                        return new { copied = false, error = NoPlainTextError };
-                    // No reorder, no toast, no "copied": the page shows the failure instead of the user's
-                    // next Ctrl+V pasting whatever the clipboard held before.
-                    if (!CopyToClipboard(_store, id, plain))
-                        return new { copied = false, error = PasteInjector.ClipboardWriteError };
-                    TouchAndNotify(id);
-                    return new { copied = true };
-                }
 
                 case "export":
                     return Export(p);

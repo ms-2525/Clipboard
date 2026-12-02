@@ -138,6 +138,50 @@ export function loadRow(clip: ClipItem, lines: number, getItem: GetItem, getPrev
   return request
 }
 
+/**
+ * Pre-warm the rows around the cursor so arrows hit cache. Fires in one idle
+ * slot after the current paint, never blocking it; holding Down cancels the
+ * previous slot and only the resting position warms. Skips plain/files/image
+ * rows (synchronous text, no fetch) and already-cached rows. Returns cancel.
+ */
+export function warmNeighbors(
+  clips: ClipItem[],
+  index: number,
+  lines: number,
+  getItem: GetItem,
+  getPreview?: GetPreview,
+  ahead = 5,
+  behind = 2,
+): () => void {
+  const targets: ClipItem[] = []
+  for (let offset = 1; offset <= ahead; offset++) {
+    const clip = clips[index + offset]
+    if (clip && rowFetches(clip, !!getPreview) && !peekRow(clip.id, lines)) targets.push(clip)
+  }
+  for (let offset = 1; offset <= behind; offset++) {
+    const clip = clips[index - offset]
+    if (clip && rowFetches(clip, !!getPreview) && !peekRow(clip.id, lines)) targets.push(clip)
+  }
+  if (targets.length === 0) return () => {}
+  let cancelled = false
+  let handle = 0
+  let idle = 0
+  const run = () => {
+    if (cancelled) return
+    for (const clip of targets) void loadRow(clip, lines, getItem, getPreview)
+  };
+  if (typeof requestIdleCallback !== 'undefined') {
+    idle = requestIdleCallback(run, { timeout: 150 })
+  } else {
+    handle = window.setTimeout(run, 60)
+  }
+  return () => {
+    cancelled = true
+    if (idle && typeof cancelIdleCallback !== 'undefined') cancelIdleCallback(idle)
+    if (handle) window.clearTimeout(handle)
+  };
+}
+
 /** Case-insensitive highlight of every query word; the `tag:` prefix itself never highlights. */
 function highlightParts(text: string, terms: string[] | undefined): ReactNode {
   const words = (terms ?? []).map((word) => word.trim()).filter((word) => word.length > 0)
@@ -193,12 +237,14 @@ export function clearTitle(e: ReactMouseEvent<HTMLElement>): void {
 }
 
 /** The row body: rich HTML when the clip has a safe body, plain preview until it arrives. */
-export function RowBody({ clip, getItem, getItemPreview, highlight, maxLines }: { clip: ClipItem; getItem: GetItem; getItemPreview?: GetPreview; highlight?: string[]; maxLines?: number }) {
+export function RowBody({ clip, getItem, getItemPreview, highlight, maxLines, onSize }: { clip: ClipItem; getItem: GetItem; getItemPreview?: GetPreview; highlight?: string[]; maxLines?: number; onSize?: () => void }) {
   // 10 lines = 10 wrapped visual lines of this clip's body in its row (not 10 rows in the window).
   const lines = clampLines(maxLines)
   const fetches = rowFetches(clip, !!getItemPreview)
-  // Until the body arrives the row shows what the list already carries (the 1200-char preview).
-  const quick = useMemo(() => textView(clip.text || clip.title || '', lines), [clip.text, clip.title, lines])
+  // A fetching row paints ONE table: the cached view when warm, else a fixed-height skeleton
+  // until the loaded view arrives. Painting the list-text table first and swapping it for the
+  // loaded one laid the row out twice on every mount — the arrow-key hitch.
+  const quick = useMemo(() => (fetches ? null : textView(clip.text || clip.title || '', lines)), [clip.text, clip.title, lines, fetches])
   const [view, setView] = useState<RowView | undefined>(() => (fetches ? peekRow(clip.id, lines) : undefined))
   const [recall, setRecall] = useState(0)
 
@@ -232,7 +278,12 @@ export function RowBody({ clip, getItem, getItemPreview, highlight, maxLines }: 
   }, [clip, lines, fetches, getItem, getItemPreview, recall])
 
   const shown = view ?? quick
-  const title = shown.plain
+  // The skeleton reserved a fixed height; the loaded table is whatever it is — re-measure so the
+  // virtualizer does not keep the skeleton's height.
+  useEffect(() => {
+    if (view) onSize?.()
+  }, [view, onSize])
+  const title = shown?.plain ?? ''
 
   if (clip.kind === 'files') {
     const paths = pathsOf(clip.text)
@@ -267,6 +318,9 @@ export function RowBody({ clip, getItem, getItemPreview, highlight, maxLines }: 
     )
   }
 
+  if (!shown) {
+    return <div className="row-text" style={{ minHeight: lines * 20 }} aria-hidden="true" />
+  }
   if (shown.html) {
     return (
       <div

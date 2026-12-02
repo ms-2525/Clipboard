@@ -1,0 +1,172 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using Clip.Core;
+using Microsoft.Data.Sqlite;
+using Xunit;
+
+namespace Clip.Tests
+{
+    /// <summary>FTS word index: tail words found via the index, writes kept in step, exact-scan fallback.</summary>
+    public sealed class FtsTests : IDisposable
+    {
+        readonly string _dbPath = Path.Combine(Path.GetTempPath(), "clip-tests-" + Guid.NewGuid().ToString("N") + ".db");
+        readonly ClipboardStore _store;
+
+        public FtsTests() => _store = new ClipboardStore(_dbPath);
+
+        public void Dispose()
+        {
+            _store.Dispose();
+            SqliteConnection.ClearAllPools();
+            foreach (var suffix in new[] { "", "-wal", "-shm" })
+            {
+                try { File.Delete(_dbPath + suffix); } catch (IOException) { } // best-effort temp cleanup
+            }
+        }
+
+        static ClipboardItem Text(string body) => new ClipboardItem
+        {
+            Kind = "text", Text = body, CapturedAt = "2026-11-30T10:00:00.000", SizeBytes = body.Length,
+        };
+
+        SqliteConnection OpenRead()
+        {
+            var conn = new SqliteConnection($"Data Source={_dbPath}");
+            conn.Open();
+            return conn;
+        }
+
+        static HashSet<long> Fts(SqliteConnection conn, params string[] terms) =>
+            ClipboardStore.ReadFtsMatches(conn, new List<string>(terms), -1, null)[0];
+
+        [Fact]
+        public void TailWord_Found_ShortRow_NotMatched()
+        {
+            var shortRow = Text("alpha beta");
+            _store.Insert(shortRow);
+            var longRow = Text(new string('x', 2000) + " tailword");
+            _store.Insert(longRow);
+
+            using var conn = OpenRead();
+            using (var cmd = conn.CreateCommand())
+            {
+                cmd.CommandText = "SELECT COUNT(*) FROM items_fts";
+                Assert.Equal(2, Convert.ToInt64(cmd.ExecuteScalar())); // the index itself answers, not the fallback scan
+            }
+            Assert.Equal(new HashSet<long> { longRow.Id }, Fts(conn, "tailword"));
+            Assert.Equal(new HashSet<long> { shortRow.Id }, Fts(conn, "alpha"));
+            Assert.Empty(Fts(conn, "missingword"));
+        }
+
+        [Fact]
+        public void Prefix_Case_Phrase_AllMatch()
+        {
+            var row = Text(new string('y', 2000) + " Budget ledger quick brown fox");
+            _store.Insert(row);
+
+            using var conn = OpenRead();
+            Assert.Equal(new HashSet<long> { row.Id }, Fts(conn, "budg")); // prefix
+            Assert.Equal(new HashSet<long> { row.Id }, Fts(conn, "BUDGET")); // case-insensitive
+            Assert.Equal(new HashSet<long> { row.Id }, Fts(conn, "quick brown")); // phrase
+        }
+
+        [Fact]
+        public void SymbolTerm_FallsBackToExactScan()
+        {
+            var row = Text(new string('z', 2000) + " drive C: path");
+            _store.Insert(row);
+
+            using var conn = OpenRead();
+            Assert.Null(ClipSearch.ToFtsTerm("C:")); // no word for the index
+            Assert.Equal(new HashSet<long> { row.Id }, Fts(conn, "C:"));
+        }
+
+        [Fact]
+        public void Insert_Update_Delete_Restore_KeepIndexInStep()
+        {
+            var row = Text("original word here");
+            _store.Insert(row);
+            using var conn = OpenRead();
+            Assert.Equal(new HashSet<long> { row.Id }, Fts(conn, "original"));
+
+            row.Text = "edited entirely";
+            Assert.True(_store.Update(row));
+            Assert.Empty(Fts(conn, "original"));
+            Assert.Equal(new HashSet<long> { row.Id }, Fts(conn, "edited"));
+
+            _store.Delete(row.Id);
+            Assert.Empty(Fts(conn, "edited"));
+
+            _store.Restore(row);
+            Assert.Equal(new HashSet<long> { row.Id }, Fts(conn, "edited"));
+        }
+
+        [Fact]
+        public void OcrText_IsIndexed()
+        {
+            var image = new ClipboardItem
+            {
+                Kind = "image", Image = new byte[] { 1, 2, 3 }, Thumb = new byte[] { 4 },
+                CapturedAt = "2026-11-30T10:00:00.000", SizeBytes = 4,
+            };
+            _store.Insert(image);
+            Assert.True(_store.SetOcrText(image.Id, "scanned invoice words"));
+
+            using var conn = OpenRead();
+            Assert.Equal(new HashSet<long> { image.Id }, Fts(conn, "invoice"));
+            Assert.True(_store.OverwriteOcrText(image.Id, "different terms"));
+            Assert.Empty(Fts(conn, "invoice"));
+            Assert.Equal(new HashSet<long> { image.Id }, Fts(conn, "different"));
+        }
+
+        [Fact]
+        public void EmptyHtmlRtf_NormaliseToNull()
+        {
+            var row = Text("body");
+            row.Html = "";
+            row.Rtf = "";
+            _store.Insert(row);
+            var rich = _store.GetRich(row.Id);
+            Assert.Null(rich.Html);
+            Assert.Null(rich.Rtf);
+
+            row.Html = "";
+            row.Rtf = "";
+            Assert.True(_store.Update(row));
+            rich = _store.GetRich(row.Id);
+            Assert.Null(rich.Html);
+            Assert.Null(rich.Rtf);
+        }
+
+        [Fact]
+        public void MissingTable_FallsBackToExactScan()
+        {
+            var row = Text(new string('w', 2000) + " fallbackword");
+            _store.Insert(row);
+            using (var conn = OpenRead())
+            using (var cmd = conn.CreateCommand())
+            {
+                // An old database from before the index: triggers gone, table gone.
+                cmd.CommandText = "DROP TRIGGER IF EXISTS items_fts_ai; DROP TRIGGER IF EXISTS items_fts_ad; " +
+                                  "DROP TRIGGER IF EXISTS items_fts_au; DROP TABLE items_fts;";
+                cmd.ExecuteNonQuery();
+            }
+
+            using var read = OpenRead();
+            Assert.Equal(new HashSet<long> { row.Id }, Fts(read, "fallbackword"));
+        }
+
+        [Fact]
+        public void Reopen_KeepsIndex_MigrateIsIdempotent()
+        {
+            var row = Text(new string('v', 2000) + " reopenword");
+            _store.Insert(row);
+            _store.Dispose();
+
+            using var reopened = new ClipboardStore(_dbPath);
+            using var conn = OpenRead();
+            Assert.Equal(new HashSet<long> { row.Id }, Fts(conn, "reopenword"));
+        }
+    }
+}

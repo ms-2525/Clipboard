@@ -61,7 +61,7 @@ namespace Clip.UI
             {
                 if (_warming || _modals.Open) return;
                 if (IsVisible) DiagLog.Write("shell", "hidden: another window took focus");
-                Hide();
+                HideShell();
             };
             // Every hide (hotkey, Esc, click-away, paste) stamps the reset clock the next show reads.
             IsVisibleChanged += (s, e) =>
@@ -212,8 +212,22 @@ namespace Clip.UI
             return IntPtr.Zero;
         }
 
+        /// <summary>
+        /// The single hide path: every hide (hotkey, Esc, click-away, paste) funnels here so the keyboard
+        /// never stays trapped in the hidden WebView2. Hands the foreground back only when the shell owned
+        /// it; a click-away already moved the keys, and forcing a stale target would steal them.
+        /// </summary>
+        void HideShell()
+        {
+            IntPtr target = _returnTarget;
+            bool owned = _shellHwnd != IntPtr.Zero && NativeMethods.GetForegroundWindow() == _shellHwnd;
+            Hide();
+            if (owned && target != IntPtr.Zero && target != _shellHwnd && NativeMethods.IsWindow(target))
+                ForegroundApp.Force(target);
+        }
+
         /// <summary>Paste hides the window but keeps the WebView2 alive; the hotkey/show path brings it back.</summary>
-        internal void HideForPaste() => Hide();
+        internal void HideForPaste() => HideShell();
 
         internal void ShowAfterPaste()
         {
@@ -333,7 +347,7 @@ namespace Clip.UI
             // steps unreachable. A shell with no page bridge (a broken build) still gets a way out.
             if (e.Key == Key.Escape && _host == null)
             {
-                Hide();
+                HideShell();
                 e.Handled = true;
             }
         }

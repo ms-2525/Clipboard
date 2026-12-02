@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Threading;
 using Microsoft.Data.Sqlite;
 
 namespace Clip.Core
@@ -44,26 +46,33 @@ namespace Clip.Core
         }
 
         /// <summary>
-        /// Cheap gate on the UI thread (three PRAGMAs, no file rewrite): VACUUM is worth it only once a
+        /// Cheap gate (three PRAGMAs, no file rewrite): compaction is worth it only once a
         /// quarter of the file is free and at least 512 KB. Deleting a few KB of text never triggers it.
         /// Caller holds the store lock.
         /// </summary>
-        bool ShouldCompactBackground()
+        bool ShouldCompactBackground() => NeedsCompaction(_conn);
+
+        /// <summary>Freelist share on any connection; the worker below passes its own.</summary>
+        static bool NeedsCompaction(SqliteConnection conn)
         {
             try
             {
-                long freelist = ScalarLong(_conn, "PRAGMA freelist_count");
-                long pages = ScalarLong(_conn, "PRAGMA page_count");
+                long freelist = ScalarLong(conn, "PRAGMA freelist_count");
+                long pages = ScalarLong(conn, "PRAGMA page_count");
                 if (freelist * 4 < pages) return false;
-                return freelist * ScalarLong(_conn, "PRAGMA page_size") >= 512 * 1024;
+                long pageSize = ScalarLong(conn, "PRAGMA page_size");
+                return freelist * pageSize >= 512 * 1024;
             }
             catch { return false; } // advisory only: the rows are already gone
         }
 
         /// <summary>
-        /// VACUUM + truncating checkpoint on a worker with its own connection. The UI thread never waits:
-        /// a multi-hundred-MB rewrite used to freeze the popup for seconds with a disk-IO storm. Best-effort:
-        /// a busy database simply skips the shrink, rows are already gone.
+        /// Shrink in small idle pieces on a worker with its own connection. The UI thread never waits: each
+        /// step frees a few MB and holds the lock for milliseconds, with a breather between steps so captures
+        /// interleave. A step that finds the writer busy skips at once instead of queuing behind it — the
+        /// old full VACUUM held the write lock for seconds, and a copy landing mid-shrink waited on it. The
+        /// pass retries for a while because a busy checkpoint or a missed lock is transient; giving up leaves
+        /// rows already gone, just a larger file until the next Clear or delete re-triggers. Best-effort throughout.
         /// </summary>
         void CompactInBackground()
         {
@@ -72,27 +81,89 @@ namespace Clip.Core
             {
                 try
                 {
+                    if (_disposed) return;
                     using var conn = new SqliteConnection($"Data Source={path}");
                     conn.Open();
                     using (var pragma = conn.CreateCommand())
                     {
-                        pragma.CommandText = "PRAGMA busy_timeout=3000; PRAGMA temp_store=FILE;";
+                        pragma.CommandText = "PRAGMA busy_timeout=300; PRAGMA temp_store=FILE;";
                         pragma.ExecuteNonQuery();
                     }
-                    using (var vacuum = conn.CreateCommand())
+                    // Fresh databases run auto_vacuum=INCREMENTAL, so each step below returns pages to the
+                    // file. On an older database the steps are no-ops and the file simply does not shrink.
+                    for (int attempt = 0; attempt < 20 && !IsCompact(conn, path); attempt++)
                     {
-                        vacuum.CommandText = "VACUUM;";
-                        vacuum.CommandTimeout = 60;
-                        vacuum.ExecuteNonQuery();
-                    }
-                    using (var checkpoint = conn.CreateCommand())
-                    {
-                        checkpoint.CommandText = "PRAGMA wal_checkpoint(TRUNCATE)";
-                        checkpoint.ExecuteNonQuery();
+                        if (_disposed) return;
+                        if (attempt > 0) Thread.Sleep(500); // back off; captures and checkpoints interleave
+                        for (int i = 0; i < 20; i++)
+                        {
+                            if (_disposed) return;
+                            bool entered = false;
+                            try
+                            {
+                                entered = Monitor.TryEnter(_gate);
+                                if (!entered) break; // a capture is writing: never queue behind it, retry later
+                                using var vac = conn.CreateCommand();
+                                vac.CommandText = "PRAGMA incremental_vacuum(1000)";
+                                vac.CommandTimeout = 30;
+                                try { vac.ExecuteNonQuery(); }
+                                catch (SqliteException) { break; } // locked/busy: retry later
+                            }
+                            finally { if (entered) Monitor.Exit(_gate); }
+                            Thread.Sleep(50); // breather so captures interleave between pieces
+                            if (!NeedsCompaction(conn)) break;
+                        }
+                        TruncateWal(conn);
                     }
                 }
                 catch { } // advisory only
             });
+        }
+
+        /// <summary>
+        /// The meter counts db + WAL, and with autocheckpoint off the dead frames sit in the WAL: pages freed
+        /// above never reach the meter until a checkpoint truncates it. Truncate, but only a small live image
+        /// and only while no capture is writing — copying a gigabyte image would hold the lock for seconds,
+        /// the exact freeze this piece-work replaces. A big live image keeps its WAL (capped at 64 MB by
+        /// journal_size_limit) until the next Clear.
+        /// </summary>
+        void TruncateWal(SqliteConnection conn)
+        {
+            bool truncating = false;
+            try
+            {
+                truncating = Monitor.TryEnter(_gate);
+                if (truncating)
+                {
+                    long live = ScalarLong(conn, "PRAGMA page_count") - ScalarLong(conn, "PRAGMA freelist_count");
+                    if (live * ScalarLong(conn, "PRAGMA page_size") <= 128L * 1024 * 1024)
+                    {
+                        using var checkpoint = conn.CreateCommand();
+                        checkpoint.CommandText = "PRAGMA wal_checkpoint(TRUNCATE)";
+                        checkpoint.ExecuteNonQuery();
+                    }
+                }
+            }
+            catch (SqliteException) { } // a reader held on: back off, rows are already gone
+            finally { if (truncating) Monitor.Exit(_gate); }
+        }
+
+        /// <summary>Compact enough for the Settings meter: no freelist worth freeing and a small WAL.</summary>
+        static bool IsCompact(SqliteConnection conn, string path)
+        {
+            try
+            {
+                if (NeedsCompaction(conn)) return false;
+                long wal = 0;
+                try
+                {
+                    var info = new FileInfo(path + "-wal");
+                    if (info.Exists) wal = info.Length;
+                }
+                catch (IOException) { } // the file may vanish mid-check; treat as compact
+                return wal < 1024 * 1024;
+            }
+            catch { return true; } // unreadable state: stop retrying
         }
 
         /// <summary>"Clear History" means main history: Clipboard and Images. Pinned and tab items are kept.</summary>

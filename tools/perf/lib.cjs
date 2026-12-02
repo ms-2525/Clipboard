@@ -84,6 +84,7 @@ async function attach(port) {
   const P = {
     browser, page,
     snap: () => page.evaluate(() => window.__perf.snap()),
+    now: () => page.evaluate(() => window.__perf.now()),
     wait: (pred, since, timeout = 3000) => page.evaluate(([p, s, t]) => window.__perf.wait(p, s, t), [pred, since, timeout]),
     settle: (since, quiet = 300, timeout = 8000) => page.evaluate(([s, q, t]) => window.__perf.settle(s, q, t), [since, quiet, timeout]),
     longtasks: (from, to) => page.evaluate(([a, b]) => window.__perf.lt.filter((x) => x.t >= a && x.t <= b), [from, to]),

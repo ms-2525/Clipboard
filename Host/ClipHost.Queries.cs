@@ -1,17 +1,13 @@
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Linq;
-using System.Threading;
 using Clip.Core;
-using Clip.Interop;
 using Microsoft.Data.Sqlite;
 
 namespace Clip.Host
 {
     /// <summary>
-    /// Read queries and the copy command; protocol/dispatch lives in ClipHost.cs. Everything that can load a
+    /// Read queries; protocol/dispatch lives in ClipHost.cs. Everything that can load a
     /// list runs on <see cref="ReadQueue"/> with its own read-only connection, so ClipboardStore's connection
     /// never leaves the UI thread.
     /// </summary>
@@ -103,7 +99,9 @@ namespace Clip.Host
             var terms = TextTerms(q);
             if (terms.Count > 0 && all.Exists(r => r.IsTruncated))
             {
-                var ids = ClipboardStore.ReadTailMatches(conn, terms.ConvertAll(t => t.Text),
+                // Word terms come from the FTS index in ms; ReadFtsMatches falls back to the exact body
+                // scan only for symbol terms the index cannot express or databases without the table.
+                var ids = ClipboardStore.ReadFtsMatches(conn, terms.ConvertAll(t => t.Text),
                     tabId.HasValue ? -1 : ClipboardStore.MainHistoryLimit(maxItems), tabId);
                 for (int i = 0; i < terms.Count; i++) terms[i].Ids = ids[i];
             }
@@ -222,68 +220,6 @@ namespace Clip.Host
                 RemainingChars = (int)Math.Min(int.MaxValue, row.RemainingChars),
                 SizeBytes = row.SizeBytes
             };
-        }
-
-        // ---- copy (the existing list's Copy path) ----------------------------------------------
-
-        /// <summary>
-        /// Same restore ladder as App.OnCopyRequested, without paste/hide. False when the id does not
-        /// exist, nothing is stored to copy, or the write did not land, so a caller never claims a copy
-        /// that would leave the previous clipboard content in place. Internal static so a scratch
-        /// harness can exercise the exact path against a DB copy without a live WebView2.
-        /// </summary>
-        internal static bool CopyToClipboard(ClipboardStore store, long id, bool plain)
-        {
-            // GetImage returns a row for any kind: the existence check runs before any write, so a
-            // missing id never blanks the user's clipboard with an empty string.
-            var image = store.GetImage(id);
-            if (image == null) return false;
-
-            string text = store.GetText(id) ?? "";
-            bool wrote;
-            if (plain)
-            {
-                if (string.IsNullOrEmpty(text)) return false; // a plain copy carries only the text
-                wrote = ClipboardFormats.WriteText(text);
-            }
-            else
-            {
-                var formats = store.GetFormats(id);
-                var rich = store.GetRich(id);
-
-                if (image.Kind == "image" && image.Image != null)
-                {
-                    wrote = PasteInjector.SetImageClipboard(image.Image);
-                }
-                else if (formats.Count > 0)
-                {
-                    wrote = ClipboardFormats.Restore(formats);
-                }
-                else if (!string.IsNullOrEmpty(rich?.Rtf) || !string.IsNullOrEmpty(rich?.Html))
-                {
-                    var data = new System.Windows.DataObject();
-                    data.SetData(System.Windows.DataFormats.UnicodeText, text);
-                    if (!string.IsNullOrEmpty(rich.Rtf)) data.SetData(System.Windows.DataFormats.Rtf, rich.Rtf);
-                    if (!string.IsNullOrEmpty(rich.Html)) data.SetData(System.Windows.DataFormats.Html, rich.Html);
-                    ClipboardFormats.MarkPrivate(data);
-                    wrote = ClipboardFormats.Write(() => System.Windows.Clipboard.SetDataObject(data, true),
-                        System.Windows.DataFormats.UnicodeText);
-                }
-                else if (string.IsNullOrEmpty(text))
-                {
-                    return false; // text, image, formats, html and rtf are all empty: nothing to copy
-                }
-                else
-                {
-                    wrote = ClipboardFormats.WriteText(text);
-                }
-            }
-
-            // A copy is Clip's own write: suppress the capture it would otherwise trigger (toast, re-stamped
-            // provenance, and a duplicate row when the clip lives in a tab, which skips dedupe). Not on a
-            // failed write: the sequence number then still belongs to whatever the user copied last.
-            if (wrote) SuppressCapture?.Invoke(ClipboardFormats.SequenceNumber());
-            return wrote;
         }
 
         // ---- DTO ------------------------------------------------------------------------------

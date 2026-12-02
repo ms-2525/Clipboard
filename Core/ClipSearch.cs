@@ -111,6 +111,35 @@ namespace Clip.Core
         /// </summary>
         public static bool IsExcluded(string term) => term.Length > 1 && term[0] == '-' && !IsNumberAt(term, 1);
 
+        /// <summary>
+        /// One search term as an FTS5 MATCH expression over <c>items_fts</c>, or null when the term has no
+        /// word the index can express (pure symbols like "C:"), so the caller uses the exact body scan for
+        /// it. A single word becomes a prefix query ("budg"* finds "budget"); a phrase stays a quoted phrase.
+        /// Only letters and digits pass through: anything else (a hyphen, a dot, an apostrophe) changes
+        /// tokenisation, and the exact scan stays correct where the index would guess.
+        /// </summary>
+        public static string ToFtsTerm(string term)
+        {
+            if (string.IsNullOrWhiteSpace(term)) return null;
+            var words = new List<string>();
+            int i = 0;
+            while (i < term.Length)
+            {
+                while (i < term.Length && char.IsWhiteSpace(term[i])) i++;
+                if (i >= term.Length) break;
+                int start = i;
+                while (i < term.Length && !char.IsWhiteSpace(term[i]))
+                {
+                    if (!char.IsLetterOrDigit(term[i])) return null;
+                    i++;
+                }
+                words.Add(term.Substring(start, i - start));
+            }
+            if (words.Count == 0) return null;
+            string phrase = string.Join(" ", words); // quote-free: only letters and digits passed
+            return words.Count == 1 ? "\"" + phrase + "\"*" : "\"" + phrase + "\"";
+        }
+
         // ---- grammar ----------------------------------------------------------------------------
 
         /// <summary>A digit, or '.' then a digit, at <paramref name="i"/>: the start of an amount.</summary>

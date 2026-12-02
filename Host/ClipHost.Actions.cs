@@ -19,8 +19,8 @@ namespace Clip.Host
     /// </summary>
     internal sealed partial class ClipHost
     {
-        /// <summary>One-level session undo buffer per id: restore needs the full row the delete removed.</summary>
-        readonly Dictionary<long, ClipboardItem> _deleted = new Dictionary<long, ClipboardItem>();
+        /// <summary>Text-only undo: last 5 deletes; images are never buffered (multi-MB blobs).</summary>
+        readonly List<ClipboardItem> _deleted = new List<ClipboardItem>();
 
         /// <summary>
         /// Set by the v2 app: any clipboard write Clip performs (copy, paste) is its own, not a new capture.
@@ -59,15 +59,14 @@ namespace Clip.Host
 
             var delIds = found.Select(e => e.id).ToList();
             _store.DeleteMany(delIds);
-            // The page can undo only the latest batch; older snapshots would sit in RAM all day.
-            _deleted.Clear();
             foreach (var (id, item) in found)
             {
-                _deleted[id] = item;
+                if (item.Kind != "image") _deleted.Add(item);
                 // Queued so the reply lands first and the page has already dropped the row when the event arrives.
                 long emitId = id;
                 OnUi(() => Emit("deleted", new { id = emitId }));
             }
+            while (_deleted.Count > 5) _deleted.RemoveAt(0);
             return new { deleted = true, deletedIds = delIds };
         }
 
@@ -75,9 +74,11 @@ namespace Clip.Host
         {
             long id = Long(p, "id");
             // A deleted row is gone from the DB: only the session snapshot can bring it back.
-            if (!_deleted.TryGetValue(id, out var item))
+            int at = _deleted.FindIndex(i => i.Id == id);
+            if (at < 0)
                 throw new InvalidOperationException("no deleted clip with id " + id + " in this session");
-            _deleted.Remove(id);
+            var item = _deleted[at];
+            _deleted.RemoveAt(at);
 
             _store.Restore(item);
             var dto = ReadDto(_dbPath, id, _pinnedTabId);
@@ -236,6 +237,94 @@ namespace Clip.Host
                 }
                 if (attempt >= delays.Length) throw new InvalidOperationException(PasteInjector.ClipboardWriteError);
                 DiagLog.Write(area, $"clipboard retry {attempt + 1}/{delays.Length} in {delays[attempt]} ms: {why}");
+                await Task.Delay(delays[attempt]);
+            }
+        }
+
+        /// <summary>
+        /// Ctrl+C: read on a pool worker, write on the clipboard STA, reply async. Dispatch returns at once so the
+        /// page can hide immediately; a busy clipboard (~1.5 s of <see cref="CaptureRetry"/> backoff) never stalls
+        /// input. A failure re-shows the shell so the page's toast is seen. Separate from paste's helper on purpose:
+        /// paste's write stays on its proven path.
+        /// </summary>
+        void BeginCopy(string id, JsonElement p)
+        {
+            long clipId;
+            bool plain;
+            try
+            {
+                clipId = Long(p, "id");
+                plain = Bool(p, "plain");
+            }
+            catch (Exception ex)
+            {
+                Reply(Error(id, ex));
+                return;
+            }
+            long begun = Stopwatch.GetTimestamp();
+            DiagLog.Write("copy", $"start id {clipId}{(plain ? " (plain)" : "")}");
+            // Task.Run drops the UI SynchronizationContext, so every await below stays off the UI thread.
+            _ = Task.Run(() => CopyAsync(id, clipId, plain, _dbPath, begun));
+        }
+
+        async Task CopyAsync(string id, long clipId, bool plain, string db, long begun)
+        {
+            string failure = PasteInjector.ClipboardWriteError;
+            try
+            {
+                // Own read-only connection like every other bridge read: the store's writer never leaves the UI thread.
+                ClipboardItem item = ReadFullItem(db, clipId);
+                if (item == null) failure = "no clip with id " + clipId;
+                else if (plain && string.IsNullOrEmpty(item.Text)) failure = NoPlainTextError;
+                else if (string.IsNullOrEmpty(item.Text) && (item.Image == null || item.Image.Length == 0)
+                    && (item.Formats == null || item.Formats.Count == 0)
+                    && string.IsNullOrEmpty(item.Html) && string.IsNullOrEmpty(item.Rtf))
+                    failure = PasteInjector.ClipboardWriteError; // nothing stored to copy: never blank the clipboard
+                else
+                {
+                    // Decoded here (proven pool-safe by paste); the write itself needs the STA below.
+                    byte[] dib = item.Kind == "image" && !plain ? PasteInjector.BuildDib(item.Image) : null;
+                    uint seq = await WriteCopyAsync(item, plain, dib);
+                    SuppressCapture?.Invoke(seq);
+                    DiagLog.Write("copy", $"clipboard written (sequence {seq}) {DiagLog.Ms(begun)} ms since Ctrl+C");
+                    TouchAndNotify(item.Id);
+                    OnUi(() => Reply(Ok(id, new { copied = true })));
+                    return;
+                }
+            }
+            catch (Exception ex)
+            {
+                failure = ex is InvalidOperationException ? ex.Message : PasteInjector.ClipboardWriteError;
+            }
+            string reason = failure;
+            DiagLog.Write("copy", $"FAILED ({DiagLog.Ms(begun)} ms since Ctrl+C): {reason}");
+            OnUi(() =>
+            {
+                _show(); // the page hid already; bring it back so the failure toast is seen
+                Reply(Ok(id, new { copied = false, error = reason }));
+            });
+        }
+
+        /// <summary>
+        /// Same policy as paste's <see cref="WriteClipboardAsync"/> — probe first so WPF's own sleeping retry is never
+        /// entered — but the probe and the write both run on the writer STA while the waits stay on the pool worker.
+        /// The raw restore's own short retry covers a hold that starts mid-write; the budget is still ~1.5 s, then a
+        /// visible failure instead of a silent one.
+        /// </summary>
+        static async Task<uint> WriteCopyAsync(ClipboardItem item, bool plain, byte[] dib)
+        {
+            var delays = CaptureRetry.LockBackoffMs;
+            for (int attempt = 0; ; attempt++)
+            {
+                string why;
+                if (!await ClipboardFormats.OnWriterAsync(() => ClipboardFormats.IsFree())) why = "clipboard is held by another app";
+                else
+                {
+                    try { return await ClipboardFormats.OnWriterAsync(() => PasteInjector.WriteClipboard(item, plain, dib)); }
+                    catch (InvalidOperationException) { why = "write did not land"; }
+                }
+                if (attempt >= delays.Length) throw new InvalidOperationException(PasteInjector.ClipboardWriteError);
+                DiagLog.Write("copy", $"clipboard retry {attempt + 1}/{delays.Length} in {delays[attempt]} ms: {why}");
                 await Task.Delay(delays[attempt]);
             }
         }
@@ -522,8 +611,8 @@ namespace Clip.Host
             using (var cmd = conn.CreateCommand())
             {
                 cmd.CommandText = @"
-SELECT id, kind, text, html, rtf, image, thumb, uris, app_name, window_title, captured_at, size_bytes, tab_id
-FROM items WHERE id = $id";
+SELECT i.id, i.kind, b.text, b.html, b.rtf, b.image, i.thumb, i.uris, i.app_name, i.window_title, i.captured_at, i.size_bytes, i.tab_id
+FROM items i LEFT JOIN item_bodies b ON b.item_id = i.id WHERE i.id = $id";
                 cmd.Parameters.AddWithValue("$id", id);
                 using var r = cmd.ExecuteReader();
                 if (r.Read())
@@ -568,7 +657,7 @@ FROM items WHERE id = $id";
             using (var cmd = conn.CreateCommand())
             {
                 cmd.CommandText = @"
-SELECT id, kind, substr(text,1,1200), length(text), uris, app_name, window_title, captured_at, tab_id, size_bytes
+SELECT id, kind, preview, text_len, uris, app_name, window_title, captured_at, tab_id, size_bytes
 FROM items WHERE id = $id";
                 cmd.Parameters.AddWithValue("$id", id);
                 using var r = cmd.ExecuteReader();

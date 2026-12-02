@@ -6,8 +6,11 @@ using Microsoft.Data.Sqlite;
 namespace Clip.Core
 {
     /// <summary>
-    /// SQLite persistence for items / tabs / item_formats. This file owns the connection, schema, migrations and
+    /// SQLite persistence for items / tabs / item_formats. This file owns the connection, the schema and
     /// the PRAGMAs; the queries live in the partial files next to it (Items, Dedupe, Eviction, Tabs).
+    /// <para>
+    /// Fresh schema only: the owner deletes the data folder and starts over, so there are no upgrades —
+    /// <see cref="CreateSchema"/> is the whole schema and every statement in it is idempotent.
     /// <para>
     /// THREAD SAFETY: there is exactly ONE writer connection and every public member is safe to call from any
     /// thread. Each one takes the single private <c>_gate</c> lock around its database calls only (hashing and other
@@ -107,9 +110,13 @@ namespace Clip.Core
                 // wrote the same volume again. wal_autocheckpoint OFF: the default checkpoint (copy + fsync of a
                 // multi-GB file) ran inside the committing call, up to ~0.5 s measured; AfterWrite runs a PASSIVE
                 // one on a worker instead. journal_size_limit truncates the WAL back afterwards.
+                    // auto_vacuum INCREMENTAL takes effect only on a fresh database (a silent no-op on an old one),
+                // and only when set BEFORE journal_mode=WAL: once WAL is on, the flag is frozen at 0. Frees go
+                // to the freelist and CompactInBackground returns them in small idle pieces instead of one
+                // write-locking VACUUM rewrite.
                 using (var pragma = conn.CreateCommand())
                 {
-                    pragma.CommandText = "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; " +
+                    pragma.CommandText = "PRAGMA auto_vacuum=INCREMENTAL; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; " +
                                          "PRAGMA busy_timeout=3000; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-8000; " +
                                          "PRAGMA secure_delete=OFF; PRAGMA wal_autocheckpoint=0; PRAGMA journal_size_limit=67108864;";
                     pragma.ExecuteNonQuery();
@@ -124,80 +131,74 @@ namespace Clip.Core
             }
         }
 
+        /// <summary>
+        /// The whole schema in one place, every statement idempotent. Bodies (full text, HTML, RTF, full
+        /// image) live in <c>item_bodies</c>, one row per item; <c>items</c> carries only the small metadata
+        /// a list page, count or reorder needs (preview, lengths, thumb, hashes, sort key). Touch, pin, move
+        /// and dedupe-hit updates therefore rewrite bytes, never megabytes. The 1200 literal must stay
+        /// identical to <see cref="PreviewChars"/>: SQLite only uses an expression for an identical one, and
+        /// INSERT computes the preview with the same substr() the old covering index used, so the stored
+        /// preview is byte-identical to what Query used to cut. WHEN old.text IS NOT new.text keeps
+        /// metadata rewrites from re-indexing an unchanged body.
+        /// </summary>
         static void CreateSchema(SqliteConnection conn)
         {
             using var cmd = conn.CreateCommand();
             cmd.CommandText = @"
 CREATE TABLE IF NOT EXISTS items (
-  id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, text TEXT, html TEXT,
-  rtf TEXT, image BLOB, thumb BLOB, uris TEXT, app_name TEXT, window_title TEXT,
-  captured_at TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, size_bytes INTEGER,
-  tab_id INTEGER, image_hash TEXT, sort_seq INTEGER NOT NULL DEFAULT 0);
+  id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, preview TEXT,
+  text_len INTEGER NOT NULL DEFAULT 0, thumb BLOB, uris TEXT, app_name TEXT, window_title TEXT,
+  captured_at TEXT NOT NULL, size_bytes INTEGER,
+  tab_id INTEGER, image_hash TEXT, text_hash TEXT, sort_seq INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS item_bodies (
+  item_id INTEGER PRIMARY KEY, text TEXT, html TEXT, rtf TEXT, image BLOB);
 CREATE TABLE IF NOT EXISTS item_formats (
   id INTEGER PRIMARY KEY AUTOINCREMENT, item_id INTEGER NOT NULL, fmt TEXT NOT NULL, data BLOB NOT NULL);
 CREATE INDEX IF NOT EXISTS ix_fmt_item ON item_formats(item_id);
 CREATE TABLE IF NOT EXISTS tabs (
   id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL COLLATE NOCASE UNIQUE,
-  kind TEXT NOT NULL, sort_order INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);";
-            cmd.ExecuteNonQuery();
-        }
-
-        /// <summary>Schema upgrades for databases created by older builds. Runs on every open; every step is idempotent.</summary>
-        void Migrate(SqliteConnection conn)
-        {
-            AddColumnIfMissing(conn, "rtf", "TEXT");
-            AddColumnIfMissing(conn, "tab_id", "INTEGER");
-            AddColumnIfMissing(conn, "image_hash", "TEXT");
-            // Text-dedupe key: without it every copy scans all main-history bodies on the UI thread.
-            AddColumnIfMissing(conn, "text_hash", "TEXT");
-            AddColumnIfMissing(conn, "sort_seq", "INTEGER NOT NULL DEFAULT 0");
-
-            using (var cmd = conn.CreateCommand())
-            {
-                // pinned is retired: tab_id is the only pin state, so an item the user unpins stays unpinned on the
-                // next start instead of being re-adopted (A2-04). Adopt first, then clear the dead flag everywhere.
-                // sort_seq is the one monotonic sort key: insert and a dedupe hit take MAX+1, so a re-copied clip
-                // returns to the top while captured_at stays the display stamp. Backfilling from id preserves the
-                // order this database already had (552e648 ordered by id DESC) exactly, and is a no-op afterwards.
-                cmd.CommandText = @"
-UPDATE items SET sort_seq = id WHERE sort_seq = 0;
-DROP INDEX IF EXISTS ix_captured;
+  kind TEXT NOT NULL, sort_order INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS ix_sort_seq ON items(sort_seq DESC);
 CREATE INDEX IF NOT EXISTS ix_items_tab ON items(tab_id);
 CREATE INDEX IF NOT EXISTS ix_image_hash ON items(image_hash);
+CREATE INDEX IF NOT EXISTS ix_text_hash ON items(text_hash);
 -- Counts the tab strip needs, narrow enough to stay an index-only scan.
 CREATE INDEX IF NOT EXISTS ix_kind ON items(tab_id, kind);
--- Text-dedupe key: an indexed hash lookup instead of a full body scan per copy.
-CREATE INDEX IF NOT EXISTS ix_text_hash ON items(text_hash);
+-- One covering index answers the whole list, so opening the popup or switching tabs never reads
+-- a body row or a table row; captured_at stays a trailing column because Query returns it.
+CREATE INDEX IF NOT EXISTS ix_list ON items(tab_id, sort_seq DESC, id DESC, kind, app_name,
+  window_title, uris, preview, text_len, captured_at, size_bytes);
 INSERT INTO tabs (name, kind, sort_order, created_at)
 SELECT 'Pinned', 'builtin', 0, strftime('%Y-%m-%dT%H:%M:%S','now','localtime')
 WHERE NOT EXISTS (SELECT 1 FROM tabs WHERE name = 'Pinned');
-UPDATE items SET tab_id = (SELECT id FROM tabs WHERE name = 'Pinned') WHERE pinned = 1 AND tab_id IS NULL;
-UPDATE items SET pinned = 0 WHERE pinned = 1;
-DELETE FROM item_formats WHERE item_id NOT IN (SELECT id FROM items);
--- Deleting a row takes its format blobs with it, in the same statement: evict/clear/delete never sweep for orphans.
+-- Deleting a row takes its format blobs AND its body with it, in the same statement: evict/clear/delete
+-- never sweep for orphans.
 CREATE TRIGGER IF NOT EXISTS tr_items_formats AFTER DELETE ON items
-BEGIN DELETE FROM item_formats WHERE item_id = old.id; END";
-                cmd.ExecuteNonQuery();
-            }
+BEGIN DELETE FROM item_formats WHERE item_id = old.id; END;
+CREATE TRIGGER IF NOT EXISTS tr_items_bodies AFTER DELETE ON items
+BEGIN DELETE FROM item_bodies WHERE item_id = old.id; END;
+-- Word index over item bodies: one FTS lookup per search term instead of a full-body scan per term.
+-- One indexed column only: app/uris/title already ride in the list row, so only the body past
+-- PreviewChars needs an index. unicode61 defaults (diacritics significant) match the ordinal
+-- case-insensitive rule SearchService.Contains uses. Content lives in item_bodies now, so the
+-- triggers fire there; rowids are the item ids, so joins and ORDER BY sort_seq are unchanged.
+CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(text, content='item_bodies', content_rowid='item_id', tokenize='unicode61');
+CREATE TRIGGER IF NOT EXISTS items_fts_ai AFTER INSERT ON item_bodies BEGIN
+  INSERT INTO items_fts(rowid, text) VALUES (new.item_id, new.text);
+END;
+CREATE TRIGGER IF NOT EXISTS items_fts_ad AFTER DELETE ON item_bodies BEGIN
+  INSERT INTO items_fts(items_fts, rowid, text) VALUES ('delete', old.item_id, old.text);
+END;
+CREATE TRIGGER IF NOT EXISTS items_fts_au AFTER UPDATE ON item_bodies WHEN old.text IS NOT new.text BEGIN
+  INSERT INTO items_fts(items_fts, rowid, text) VALUES ('delete', old.item_id, old.text);
+  INSERT INTO items_fts(rowid, text) VALUES (new.item_id, new.text);
+END;";
+            cmd.ExecuteNonQuery();
+        }
 
-            // ix_list is the old clock-order definition on databases from before sort_seq. Its key order cannot
-            // provide ORDER BY sort_seq DESC, id DESC, so rebuild it once. One covering index answers the whole
-            // list (metadata + preview + body length + size), so opening the popup or switching tabs never reads
-            // a payload blob or a table row; captured_at stays a trailing column because Query returns it. The
-            // 1200 literal must stay identical to ClipboardStore.PreviewChars and the substr() in Query.
-            if (!IndexHasColumn(conn, "ix_list", "sort_seq") || !IndexHasColumn(conn, "ix_list", "size_bytes"))
-            {
-                using var cmd = conn.CreateCommand();
-                cmd.CommandText = @"
-DROP INDEX IF EXISTS ix_list;
-CREATE INDEX ix_list ON items(tab_id, sort_seq DESC, id DESC, kind, app_name,
-  window_title, uris, substr(text,1,1200), length(text), captured_at, size_bytes);";
-                cmd.ExecuteNonQuery();
-            }
-
-            BackfillHashes(conn); // one-time: rows from older builds get their dedupe hash (see ClipboardStore.Dedupe.cs)
-
+        /// <summary>Fresh-schema only (no upgrades): resolves the built-in Pinned tab. Runs on every open.</summary>
+        void Migrate(SqliteConnection conn)
+        {
             using (var cmd = conn.CreateCommand())
             {
                 cmd.CommandText = "SELECT id FROM tabs WHERE name = 'Pinned' LIMIT 1";
@@ -205,28 +206,6 @@ CREATE INDEX ix_list ON items(tab_id, sort_seq DESC, id DESC, kind, app_name,
                 if (id == null) throw new InvalidOperationException("Clip database is missing the built-in Pinned tab.");
                 PinnedTabId = (long)id;
             }
-        }
-
-        /// <summary>A column ADD guarded by the real schema, not by matching an English error message (A2-13).</summary>
-        static void AddColumnIfMissing(SqliteConnection conn, string name, string type)
-        {
-            using (var info = conn.CreateCommand())
-            {
-                info.CommandText = "SELECT 1 FROM pragma_table_info('items') WHERE name = $n";
-                info.Parameters.AddWithValue("$n", name);
-                if (info.ExecuteScalar() != null) return;
-            }
-            using var cmd = conn.CreateCommand();
-            cmd.CommandText = $"ALTER TABLE items ADD COLUMN {name} {type}"; // name/type are compile-time constants
-            cmd.ExecuteNonQuery();
-        }
-
-        /// <summary>True when the index exists and lists the column among its keys. Both names are compile-time constants.</summary>
-        static bool IndexHasColumn(SqliteConnection conn, string index, string column)
-        {
-            using var cmd = conn.CreateCommand();
-            cmd.CommandText = $"SELECT 1 FROM pragma_index_info('{index}') WHERE name = '{column}'";
-            return cmd.ExecuteScalar() != null;
         }
 
         // Only a genuinely unreadable file is moved aside; a busy or locked one is somebody else's session and is

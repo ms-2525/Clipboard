@@ -969,19 +969,18 @@ export default function App() {
     }
   }, [host, showToast])
 
-  /** Ctrl+C: the clip is now the live clipboard content; hide so a manual Ctrl+V just works. */
+  /** Ctrl+C: hide at once so a manual Ctrl+V just works; the copy lands async and only a failure toasts. */
   const copyAndHide = useCallback(
-    async (clip: ClipItem) => {
+    (clip: ClipItem) => {
       const t0 = performance.now()
-      try {
-        await host.copy({ id: clip.id, plain: false })
-        diag('copy', `Ctrl+C id=${clip.id} kind=${clip.kind} ok ${elapsed(t0)}ms`)
-      } catch (error) {
-        diag('copy', `Ctrl+C id=${clip.id} failed ${elapsed(t0)}ms: ${messageOf(error).slice(0, 80)}`)
-        showToast('Copy failed', messageOf(error), true)
-        return
-      }
-      await hideWindow()
+      void hideWindow() // never wait for the clipboard write: a busy clipboard must not stall the hide
+      host
+        .copy({ id: clip.id, plain: false })
+        .then(() => diag('copy', `Ctrl+C id=${clip.id} kind=${clip.kind} ok ${elapsed(t0)}ms`))
+        .catch((error: unknown) => {
+          diag('copy', `Ctrl+C id=${clip.id} failed ${elapsed(t0)}ms: ${messageOf(error).slice(0, 80)}`)
+          showToast('Copy failed — press Ctrl+C again', messageOf(error), true)
+        })
     },
     [host, hideWindow, showToast],
   )
@@ -1114,13 +1113,16 @@ export default function App() {
       diag('delete', `id=${clips[0].id} n=${clips.length} ok=${deleted.length} ${elapsed(t0)}ms`)
       // The host also emits `deleted`; removing here keeps the rows gone even when it does not.
       // The count is owned by that event (it also covers a delete the page did not start).
-      lastDeleted.current = deleted.map(undoEntry)
+      // Only text is undoable (the host never buffers images); an image-only delete leaves nothing to undo.
+      lastDeleted.current = deleted.filter((clip) => clip.kind !== 'image').map(undoEntry)
+      if (lastDeleted.current.length === 0) lastDeleted.current = null
       drop(deleted)
-      showToast(deleted.length === 1 ? 'Deleted' : `Deleted ${deleted.length} clips`, 'Press Ctrl+Z to bring it back')
+      showToast(deleted.length === 1 ? 'Deleted' : `Deleted ${deleted.length} clips`, lastDeleted.current ? 'Press Ctrl+Z to bring it back' : 'Images cannot be brought back')
     } catch (error) {
       diag('delete', `id=${clips[0].id} n=${clips.length} failed ${elapsed(t0)}ms`)
       if (deleted.length > 0) {
-        lastDeleted.current = deleted.map(undoEntry)
+        lastDeleted.current = deleted.filter((clip) => clip.kind !== 'image').map(undoEntry)
+        if (lastDeleted.current.length === 0) lastDeleted.current = null
         drop(deleted)
         showToast(
           `Deleted ${deleted.length} of ${clips.length}`,

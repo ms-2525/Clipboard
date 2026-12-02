@@ -8,6 +8,7 @@ from ctypes import wintypes as W
 u = ctypes.WinDLL('user32', use_last_error=True)
 k32 = ctypes.WinDLL('kernel32', use_last_error=True)
 g32 = ctypes.WinDLL('gdi32')
+sh = ctypes.WinDLL('shell32')
 u.GetClipboardData.restype = W.HANDLE
 u.SetClipboardData.restype = W.HANDLE
 u.SetClipboardData.argtypes = [W.UINT, W.HANDLE]
@@ -265,13 +266,13 @@ def serve(db):
                 else: send([('u', ch, up) for ch in k for up in (False, True)])
                 idle(item.get('gap') or 0)
             return {'times': times}
-        if op == 'open':  # hotkey, wait until the popup is the VISIBLE foreground, then one Home to prove keys land
+        if op == 'open':  # hotkey, wait until the popup is the VISIBLE foreground; the driver then proves keys land with its own Home
             if not ours(): return {'aborted': fg_info()['title']}
             t_hot = now(); hotkey(); end = t_hot + c.get('timeout', 3000)
             while now() < end:
                 f = fg_info()
                 if f['pid'] == state['app'] and f['visible']:
-                    t_fg = now(); tap('home'); return {'hot': t_hot, 'fg': t_fg}
+                    return {'hot': t_hot, 'fg': now()}
                 idle(2)
             return {'hot': t_hot, 'fg': None, 'last': fg_info()}
         if op == 'focus': return focus()
@@ -305,6 +306,23 @@ def serve(db):
             png = row[0] if row and row[0] else b''
             want = list(struct.unpack('>II', png[16:24])) if len(png) >= 24 else None
             return {'got': clip_image_size(), 'want': want}
+        if op == 'clipfiles':  # files rows paste as CF_HDROP: compare the clipboard path list, not target text
+            row = con.execute('select text from items where id=?', (c['id'],)).fetchone()
+            want = [os.path.normcase(p.strip()) for p in norm(row[0] if row and row[0] else '').split('\n') if p.strip()]
+            got = []
+            if _open():
+                try:
+                    h = u.GetClipboardData(15)
+                    if h:
+                        n = sh.DragQueryFileW(h, 0xFFFFFFFF, None, 0)
+                        for i in range(n):
+                            ln = sh.DragQueryFileW(h, i, None, 0)
+                            buf = ctypes.create_unicode_buffer(ln + 1)
+                            sh.DragQueryFileW(h, i, buf, ln + 1)
+                            got.append(os.path.normcase(buf.value.strip()))
+                finally:
+                    u.CloseClipboard()
+            return {'t': now(), 'got': got, 'want': want, 'match': got == want}
         if op == 'setclip':
             kind, tag = c['kind'], c['tag']
             if kind == 'text': parts = [(CF_UNICODETEXT, (f'perf text {tag} ' + 'lorem ipsum ' * 20 + '\0').encode('utf-16-le'))]

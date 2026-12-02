@@ -20,7 +20,7 @@ namespace Clip.Host
         {
             using var conn = OpenRead(dbPath);
             using var cmd = conn.CreateCommand();
-            cmd.CommandText = "SELECT text FROM items WHERE id = $id";
+            cmd.CommandText = "SELECT text FROM item_bodies WHERE item_id = $id";
             cmd.Parameters.AddWithValue("$id", id);
             return cmd.ExecuteScalar() as string;
         }
@@ -29,7 +29,7 @@ namespace Clip.Host
         {
             using var conn = OpenRead(dbPath);
             using var cmd = conn.CreateCommand();
-            cmd.CommandText = "SELECT html, rtf FROM items WHERE id = $id";
+            cmd.CommandText = "SELECT html, rtf FROM item_bodies WHERE item_id = $id";
             cmd.Parameters.AddWithValue("$id", id);
             using var r = cmd.ExecuteReader();
             return r.Read()
@@ -87,7 +87,7 @@ namespace Clip.Host
         {
             using var conn = OpenRead(dbPath);
             using var cmd = conn.CreateCommand();
-            cmd.CommandText = "SELECT kind, image FROM items WHERE id = $id";
+            cmd.CommandText = "SELECT i.kind, b.image FROM items i LEFT JOIN item_bodies b ON b.item_id = i.id WHERE i.id = $id";
             cmd.Parameters.AddWithValue("$id", id);
             using var r = cmd.ExecuteReader();
             return r.Read()
@@ -115,8 +115,9 @@ namespace Clip.Host
         /// <summary>
         /// Format names and presences without Core changes or payload blobs. typeof() is answered from the row
         /// header, so a page never reads an html/rtf body (a comparison with '' or IS NOT NULL does, and 1000 Excel
-        /// tables meant hundreds of MB per page). An empty-string body would count as present; capture stores
-        /// null for a missing format. A failed chunk logs once and returns
+        /// tables meant hundreds of MB per page). Bodies live in item_bodies now; the LEFT JOIN reads only that
+        /// row's header, never its blobs. An empty-string body would count as present; capture stores null
+        /// for a missing format. A failed chunk logs once and returns
         /// the rows already loaded: one bad chunk must not erase every badge on the page (AUDIT).
         /// </summary>
         internal static Dictionary<long, ItemMeta> ReadMeta(SqliteConnection conn, List<long> ids)
@@ -135,10 +136,10 @@ namespace Clip.Host
                     }
                     cmd.CommandText = $@"
 SELECT i.id,
-       CASE WHEN typeof(i.html) = 'text' THEN 1 ELSE 0 END,
-       CASE WHEN typeof(i.rtf) = 'text' THEN 1 ELSE 0 END,
+       CASE WHEN typeof(b.html) = 'text' THEN 1 ELSE 0 END,
+       CASE WHEN typeof(b.rtf) = 'text' THEN 1 ELSE 0 END,
        (SELECT group_concat(f.fmt, char(31)) FROM item_formats f WHERE f.item_id = i.id)
-FROM items i WHERE i.id IN ({string.Join(",", names)})";
+FROM items i LEFT JOIN item_bodies b ON b.item_id = i.id WHERE i.id IN ({string.Join(",", names)})";
                     using var r = cmd.ExecuteReader();
                     while (r.Read())
                     {

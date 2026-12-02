@@ -211,8 +211,11 @@ export function tsvTableHtml(text: string): string | null {
  */
 export function tsvPreviewHtml(text: string, maxRows: number, maxCols: number): { html: string; cut: boolean } | null {
   const top = takeTopTableRows(text, maxRows)
-  if (!isTableText(top)) return null
-  const rows = rowsOf(top)!
+  // One parse shared by the grid test and the build: `isTableText` + `rowsOf` parsed the same
+  // head twice, doubling the per-mount cost of every wide table row. Same rule as `isTableText`
+  // (two rows, one holding two non-empty cells); tabless text parses to single-cell rows and fails it.
+  const rows = parseTableRows(top)
+  if (rows.length < 2 || !rows.some((row) => row.filter((cell) => cell.length > 0).length >= 2)) return null
   const table = document.createElement('table')
   table.className = 'rich-grid'
   const body = document.createElement('tbody')

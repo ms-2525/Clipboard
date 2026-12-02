@@ -48,7 +48,7 @@ export function shortcutSections(openHotkey: string, plainHotkey: string): Short
       entries: [
         { combo: 'F2', label: 'Open the editor' },
         { combo: 'Del', label: 'Delete the selected clips' },
-        { combo: 'Ctrl+Z', label: 'Undo the delete' },
+        { combo: 'Ctrl+Z', label: 'Undo text delete' },
         { combo: 'Ctrl+P', label: 'Pin or unpin' },
         { combo: 'Ctrl+M', label: 'Move to a tab' },
         { combo: 'Ctrl+T', label: 'Filter by tag' },

@@ -3,6 +3,9 @@ using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Threading;
 using Clip.Core;
 
 namespace Clip.Interop
@@ -340,6 +343,60 @@ namespace Clip.Interop
             try { set(); }
             catch (COMException) { return false; } // still owned by another process after WPF's own retries
             return IsPresent(expectedFormat);
+        }
+
+        // ---- background clipboard writes --------------------------------------------
+
+        /// <summary>
+        /// Dedicated STA thread with its own message loop for clipboard WRITES. WPF's SetDataObject requires STA,
+        /// and both it and the raw Win32 session can block for ~2 s while another app holds the clipboard, so no
+        /// write may run on the UI thread (Ctrl+C froze the popup for up to 500 ms). Callers read the DB on a worker,
+        /// await <see cref="OnWriterAsync{T}"/> for the write, and marshal the reply back with OnUi.
+        /// </summary>
+        static Dispatcher _writer;
+
+        static readonly object WriterGate = new object();
+
+        static Dispatcher Writer
+        {
+            get
+            {
+                var ready = Volatile.Read(ref _writer);
+                if (ready != null) return ready;
+                lock (WriterGate)
+                {
+                    if (_writer != null) return _writer;
+                    using var started = new ManualResetEventSlim(false);
+                    Dispatcher disp = null;
+                    var thread = new Thread(() =>
+                    {
+                        disp = Dispatcher.CurrentDispatcher;
+                        started.Set();
+                        Dispatcher.Run();
+                    })
+                    { IsBackground = true, Name = "Clip clipboard writes" };
+                    thread.SetApartmentState(ApartmentState.STA);
+                    thread.Start();
+                    started.Wait(); // the worker never takes WriterGate, so this cannot deadlock
+                    return _writer = disp;
+                }
+            }
+        }
+
+        /// <summary>Runs a clipboard write on the writer STA and returns its result; never touches the UI thread.</summary>
+        internal static Task<T> OnWriterAsync<T>(Func<T> work)
+        {
+            var done = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+            try
+            {
+                Writer.BeginInvoke(new Action(() =>
+                {
+                    try { done.SetResult(work()); }
+                    catch (Exception ex) { done.SetException(ex); }
+                }));
+            }
+            catch (Exception ex) { done.SetException(ex); } // shutting down: the caller reports the failure
+            return done.Task;
         }
 
         /// <summary>The clipboard's change counter: lets the capture hook prove a write was Clip's own.</summary>

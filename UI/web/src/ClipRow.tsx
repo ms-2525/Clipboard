@@ -241,7 +241,7 @@ const ClipRow = memo(function ClipRow({ clip, index, count, selected, cursor, ta
           {clip.hasImage ? (
             <RowImage key={clip.id} id={clip.id} title={clip.title || 'Image'} getThumb={getThumb} onSizeChange={onSize} />
           ) : (
-            <RowBody clip={clip} getItem={getItem} getItemPreview={getItemPreview} highlight={highlight} maxLines={maxLines} />
+            <RowBody clip={clip} getItem={getItem} getItemPreview={getItemPreview} highlight={highlight} maxLines={maxLines} onSize={onSize} />
           )}
         </div>
         <div className="row-prov">
@@ -339,7 +339,10 @@ export const ClipItemView = memo(function ClipItemView({ start, sepLabel, sepCou
       data-id={clip.id}
       ref={setEl}
       className="vitem"
-      style={{ transform: `translateY(${Math.round(start)}px)` }}
+      // Isolate one row's table layout/paint from the rest of the list: an arrow press then
+      // repaints 2-3 rows, not the viewport. `content`, not `strict` — size containment would
+      // collapse the slot the virtualizer measures.
+      style={{ transform: `translateY(${Math.round(start)}px)`, contain: 'content' }}
     >
       {sepLabel && (
         <div className="date-sep" aria-hidden="true">

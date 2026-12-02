@@ -3,7 +3,7 @@ import { useVirtualizer } from '@tanstack/react-virtual'
 import type { ClipBody, ClipItem, ItemPreview } from './host'
 import { dateBucket, type TimeFormat } from './format'
 import { IconEmptyStack } from './icons'
-import { clampLines, loadRow, rowFetches } from './rich'
+import { clampLines, loadRow, rowFetches, warmNeighbors } from './rich'
 import { ClipItemView, type RowContext } from './ClipRow'
 
 interface Props {
@@ -134,9 +134,14 @@ export const ClipList = forwardRef<ClipListHandle, Props>(function ClipList(
 
   // The selected row is fetched even before the virtualizer measures it, so selection never
   // shows a plain preview that an on-screen row would already have replaced.
+  // Neighbors pre-warm in one idle slot so arrows hit cache; holding Down cancels
+  // the previous slot and only the resting position warms.
   useEffect(() => {
-    const clip = clips.find((entry) => entry.id === selectedId)
+    const idx = clips.findIndex((entry) => entry.id === selectedId)
+    if (idx < 0) return
+    const clip = clips[idx]
     if (clip && rowFetches(clip, !!getItemPreview)) void loadRow(clip, clampLines(maxLines), getItem, getItemPreview)
+    return warmNeighbors(clips, idx, clampLines(maxLines), getItem, getItemPreview)
   }, [clips, selectedId, getItem, getItemPreview, maxLines])
 
   // hadFocus = "the focused element is inside the list". Read from focusin rather than

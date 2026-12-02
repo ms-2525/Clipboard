@@ -38,15 +38,15 @@ namespace Clip.Core
         {
             using var cmd = _conn.CreateCommand();
             cmd.Transaction = tx;
+            // The preview is cut by SQLite itself with the same substr() the list index covers, so the stored
+            // preview is byte-identical to what the old Query used to cut per read. Bodies go to item_bodies
+            // in the same transaction; FTS and the cascade trigger fire from there.
             cmd.CommandText = @"
-INSERT INTO items (kind, text, html, rtf, image, thumb, uris, app_name, window_title, captured_at, size_bytes, image_hash, text_hash, sort_seq)
-VALUES ($kind, $text, $html, $rtf, $image, $thumb, $uris, $app, $title, $at, $size, $hash, $thash,
+INSERT INTO items (kind, preview, text_len, thumb, uris, app_name, window_title, captured_at, size_bytes, image_hash, text_hash, sort_seq)
+VALUES ($kind, substr($text,1,1200), COALESCE(length($text),0), $thumb, $uris, $app, $title, $at, $size, $hash, $thash,
   (SELECT COALESCE(MAX(sort_seq),0)+1 FROM items))";
             cmd.Parameters.AddWithValue("$kind", it.Kind);
             cmd.Parameters.AddWithValue("$text", (object)it.Text ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("$html", (object)it.Html ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("$rtf", (object)it.Rtf ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("$image", (object)it.Image ?? DBNull.Value);
             cmd.Parameters.AddWithValue("$thumb", (object)it.Thumb ?? DBNull.Value);
             cmd.Parameters.AddWithValue("$uris", (object)it.Uris ?? DBNull.Value);
             cmd.Parameters.AddWithValue("$app", (object)it.AppName ?? DBNull.Value);
@@ -61,6 +61,23 @@ VALUES ($kind, $text, $html, $rtf, $image, $thumb, $uris, $app, $title, $at, $si
             id.Transaction = tx;
             id.CommandText = "SELECT last_insert_rowid()";
             it.Id = (long)id.ExecuteScalar();
+
+            InsertBody(it, tx);
+        }
+
+        /// <summary>One body row per item row, same transaction: a body never exists without its item.</summary>
+        void InsertBody(ClipboardItem it, SqliteTransaction tx)
+        {
+            using var cmd = _conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = @"
+INSERT INTO item_bodies (item_id, text, html, rtf, image) VALUES ($id, $text, $html, $rtf, $image)";
+            cmd.Parameters.AddWithValue("$id", it.Id);
+            cmd.Parameters.AddWithValue("$text", (object)it.Text ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$html", NullIfEmpty(it.Html));
+            cmd.Parameters.AddWithValue("$rtf", NullIfEmpty(it.Rtf));
+            cmd.Parameters.AddWithValue("$image", (object)it.Image ?? DBNull.Value);
+            cmd.ExecuteNonQuery();
         }
 
         /// <summary>
@@ -89,15 +106,12 @@ VALUES ($kind, $text, $html, $rtf, $image, $thumb, $uris, $app, $title, $at, $si
             {
                 cmd.Transaction = tx;
                 cmd.CommandText = @"
-INSERT INTO items (id, kind, text, html, rtf, image, thumb, uris, app_name, window_title, captured_at, size_bytes, tab_id, image_hash, text_hash, sort_seq)
-VALUES ($id, $kind, $text, $html, $rtf, $image, $thumb, $uris, $app, $title, $at, $size, $tab, $hash, $thash,
+INSERT INTO items (id, kind, preview, text_len, thumb, uris, app_name, window_title, captured_at, size_bytes, tab_id, image_hash, text_hash, sort_seq)
+VALUES ($id, $kind, substr($text,1,1200), COALESCE(length($text),0), $thumb, $uris, $app, $title, $at, $size, $tab, $hash, $thash,
   (SELECT COALESCE(MAX(sort_seq),0)+1 FROM items))";
                 cmd.Parameters.AddWithValue("$id", it.Id);
                 cmd.Parameters.AddWithValue("$kind", it.Kind);
                 cmd.Parameters.AddWithValue("$text", (object)it.Text ?? DBNull.Value);
-                cmd.Parameters.AddWithValue("$html", (object)it.Html ?? DBNull.Value);
-                cmd.Parameters.AddWithValue("$rtf", (object)it.Rtf ?? DBNull.Value);
-                cmd.Parameters.AddWithValue("$image", (object)it.Image ?? DBNull.Value);
                 cmd.Parameters.AddWithValue("$thumb", (object)it.Thumb ?? DBNull.Value);
                 cmd.Parameters.AddWithValue("$uris", (object)it.Uris ?? DBNull.Value);
                 cmd.Parameters.AddWithValue("$app", (object)it.AppName ?? DBNull.Value);
@@ -109,6 +123,7 @@ VALUES ($id, $kind, $text, $html, $rtf, $image, $thumb, $uris, $app, $title, $at
                 cmd.Parameters.AddWithValue("$thash", (object)textHash ?? DBNull.Value);
                 cmd.ExecuteNonQuery();
             }
+            InsertBody(it, tx);
             InsertFormatsCore(it.Id, it.Formats, tx);
             tx.Commit();
             return it.Id;
@@ -133,11 +148,12 @@ VALUES ($id, $kind, $text, $html, $rtf, $image, $thumb, $uris, $app, $title, $at
                 // The old format blobs no longer match the edited body, so drop them rather than paste stale content.
                 // A files row becomes text: FileDrop is gone, so the row must stop claiming file paste.
                 cmd.CommandText = @"
-UPDATE items SET text = $text, html = $html, rtf = $rtf, kind = $kind, text_hash = $thash, captured_at = $at WHERE id = $id;
+UPDATE item_bodies SET text = $text, html = $html, rtf = $rtf WHERE item_id = $id;
+UPDATE items SET preview = substr($text,1,1200), text_len = COALESCE(length($text),0), kind = $kind, text_hash = $thash, captured_at = $at WHERE id = $id;
 DELETE FROM item_formats WHERE item_id = $id";
                 cmd.Parameters.AddWithValue("$text", (object)it.Text ?? DBNull.Value);
-                cmd.Parameters.AddWithValue("$html", (object)it.Html ?? DBNull.Value);
-                cmd.Parameters.AddWithValue("$rtf", (object)it.Rtf ?? DBNull.Value);
+                cmd.Parameters.AddWithValue("$html", NullIfEmpty(it.Html));
+                cmd.Parameters.AddWithValue("$rtf", NullIfEmpty(it.Rtf));
                 cmd.Parameters.AddWithValue("$kind", (object)it.Kind ?? DBNull.Value);
                 cmd.Parameters.AddWithValue("$thash", (object)thash ?? DBNull.Value);
                 cmd.Parameters.AddWithValue("$at", now);
@@ -161,11 +177,22 @@ DELETE FROM item_formats WHERE item_id = $id";
             lock (_gate)
             {
                 if (string.IsNullOrWhiteSpace(text)) return false;
+                using var tx = _conn.BeginTransaction();
                 using var cmd = _conn.CreateCommand();
-                cmd.CommandText = "UPDATE items SET text = $text, html = NULL, rtf = NULL WHERE id = $id AND kind = 'image'";
+                cmd.Transaction = tx;
+                cmd.CommandText = @"UPDATE item_bodies SET text = $text, html = NULL, rtf = NULL WHERE item_id = $id AND
+  EXISTS (SELECT 1 FROM items WHERE id = $id AND kind = 'image')";
                 cmd.Parameters.AddWithValue("$text", text);
                 cmd.Parameters.AddWithValue("$id", id);
-                return cmd.ExecuteNonQuery() == 1;
+                if (cmd.ExecuteNonQuery() != 1) return false;
+                using var meta = _conn.CreateCommand();
+                meta.Transaction = tx;
+                meta.CommandText = "UPDATE items SET preview = substr($text,1,1200), text_len = COALESCE(length($text),0) WHERE id = $id";
+                meta.Parameters.AddWithValue("$text", text);
+                meta.Parameters.AddWithValue("$id", id);
+                meta.ExecuteNonQuery();
+                tx.Commit(); // the FTS trigger re-indexes from the bodies row in the same commit
+                return true;
             }
         }
         /// <summary>
@@ -183,11 +210,22 @@ DELETE FROM item_formats WHERE item_id = $id";
             lock (_gate)
             {
                 if (string.IsNullOrWhiteSpace(text)) return false;
+                using var tx = _conn.BeginTransaction();
                 using var cmd = _conn.CreateCommand();
-                cmd.CommandText = "UPDATE items SET text = $text WHERE id = $id AND kind = 'image' AND text IS NULL";
+                cmd.Transaction = tx;
+                cmd.CommandText = @"UPDATE item_bodies SET text = $text WHERE item_id = $id AND text IS NULL AND
+  EXISTS (SELECT 1 FROM items WHERE id = $id AND kind = 'image')";
                 cmd.Parameters.AddWithValue("$text", text);
                 cmd.Parameters.AddWithValue("$id", id);
-                return cmd.ExecuteNonQuery() == 1;
+                if (cmd.ExecuteNonQuery() != 1) return false;
+                using var meta = _conn.CreateCommand();
+                meta.Transaction = tx;
+                meta.CommandText = "UPDATE items SET preview = substr($text,1,1200), text_len = COALESCE(length($text),0) WHERE id = $id";
+                meta.Parameters.AddWithValue("$text", text);
+                meta.Parameters.AddWithValue("$id", id);
+                meta.ExecuteNonQuery();
+                tx.Commit(); // the FTS trigger indexes the recognised words in the same commit
+                return true;
             }
         }
 
@@ -196,7 +234,7 @@ DELETE FROM item_formats WHERE item_id = $id";
         /// <summary>
         /// How many characters of a body a list row carries. The page's row preview draws far fewer,
         /// so anything past this is never shown. Keep the literal in sync with
-        /// ix_list in <see cref="Migrate"/>: SQLite only uses an expression index for an identical expression.
+        /// ix_list in <see cref="CreateSchema"/>: SQLite only uses an expression index for an identical expression.
         /// </summary>
         public const int PreviewChars = 1200;
 
@@ -207,6 +245,8 @@ DELETE FROM item_formats WHERE item_id = $id";
         /// for one row (a Word table's CF_HTML is 50-200 KB, and a 10 k-row history would load gigabytes).
         /// Newest first means highest sort_seq, never the wall-clock string: a DST fall-back made a new clip sort
         /// below older ones, and id alone left a re-copied clip in place (AUDIT P1).
+        /// The preview and length are stored columns (cut by the same substr() at write time), so the list is one
+        /// covering-index scan that never touches a body row.
         /// </summary>
         public List<ClipboardItem> GetRecent(int max, string kind)
         {
@@ -240,7 +280,7 @@ DELETE FROM item_formats WHERE item_id = $id";
             var list = new List<ClipboardItem>();
             using var cmd = conn.CreateCommand();
             cmd.CommandText = @"
-SELECT id, kind, substr(text,1,1200), length(text), uris, app_name, window_title, captured_at, tab_id, size_bytes
+SELECT id, kind, preview, text_len, uris, app_name, window_title, captured_at, tab_id, size_bytes
 FROM items WHERE " + (tabId.HasValue ? "tab_id = $tab" : "tab_id IS NULL")
                 + (kind == null ? "" : " AND kind = $kind") + @"
 ORDER BY sort_seq DESC, id DESC LIMIT $m";
@@ -273,7 +313,7 @@ ORDER BY sort_seq DESC, id DESC LIMIT $m";
             lock (_gate)
             {
                 using var cmd = _conn.CreateCommand();
-                cmd.CommandText = "SELECT text FROM items WHERE id = $id";
+                cmd.CommandText = "SELECT text FROM item_bodies WHERE item_id = $id";
                 cmd.Parameters.AddWithValue("$id", id);
                 using var r = cmd.ExecuteReader();
                 return r.Read() && !r.IsDBNull(0) ? r.GetString(0) : null;
@@ -286,7 +326,7 @@ ORDER BY sort_seq DESC, id DESC LIMIT $m";
             lock (_gate)
             {
                 using var cmd = _conn.CreateCommand();
-                cmd.CommandText = "SELECT length(text) FROM items WHERE id = $id";
+                cmd.CommandText = "SELECT text_len FROM items WHERE id = $id";
                 cmd.Parameters.AddWithValue("$id", id);
                 using var r = cmd.ExecuteReader();
                 return r.Read() && !r.IsDBNull(0) ? r.GetInt64(0) : 0;
@@ -361,9 +401,9 @@ ORDER BY sort_seq DESC, id DESC LIMIT $m";
                 var ids = new HashSet<long>();
                 using var cmd = conn.CreateCommand();
                 cmd.CommandText = @"
-SELECT id FROM items WHERE " + (tabId.HasValue ? "tab_id = $tab" : "tab_id IS NULL") + @"
-  AND length(text) > $preview AND clip_search_match(text, $q) = 1
-ORDER BY sort_seq DESC, id DESC LIMIT $m";
+SELECT b.item_id FROM item_bodies b JOIN items i ON i.id = b.item_id WHERE " + (tabId.HasValue ? "i.tab_id = $tab" : "i.tab_id IS NULL") + @"
+  AND length(b.text) > $preview AND clip_search_match(b.text, $q) = 1
+ORDER BY i.sort_seq DESC, i.id DESC LIMIT $m";
                 if (tabId.HasValue) cmd.Parameters.AddWithValue("$tab", tabId.Value);
                 cmd.Parameters.AddWithValue("$preview", PreviewChars);
                 cmd.Parameters.AddWithValue("$q", term);
@@ -375,13 +415,67 @@ ORDER BY sort_seq DESC, id DESC LIMIT $m";
             return sets;
         }
 
+        /// <summary>Empty rich bodies store as NULL: ReadMeta's typeof() counts '' as present (pending small bug).</summary>
+        static object NullIfEmpty(string s) => string.IsNullOrEmpty(s) ? DBNull.Value : (object)s;
+
+        /// <summary>
+        /// FTS fast path for <see cref="ReadTailMatches"/> (pending item #3 in the perf handoff): one index
+        /// lookup per term instead of a full-body scan per term (~0.5 s at stress scale). Each set holds the
+        /// ids whose FULL body carries the term; the caller reuses the same preview/tag/order logic, so
+        /// answers are unchanged. Terms the index cannot express (symbols, e.g. "C:") and databases without
+        /// the table fall back to the exact scan for those terms only. Tab scope is enforced in SQL via the
+        /// join, so a bounded LIMIT can never cut an in-tab hit.
+        /// shortcut: a mid-word substring ("udget" in "budget") is a token miss in the index and stays one
+        /// only when the term reaches the exact-scan fallback; add trigram if users ever search that way.
+        /// </summary>
+        internal static List<HashSet<long>> ReadFtsMatches(SqliteConnection conn, List<string> terms,
+            int max, long? tabId)
+        {
+            var sets = new List<HashSet<long>>(terms.Count);
+            for (int i = 0; i < terms.Count; i++) sets.Add(null);
+            var missing = new List<int>();
+            string scope = tabId.HasValue ? "items.tab_id = $tab" : "items.tab_id IS NULL";
+            for (int i = 0; i < terms.Count; i++)
+            {
+                string match = ClipSearch.ToFtsTerm(terms[i]);
+                if (match == null) { missing.Add(i); continue; } // symbols: the exact scan below
+                try
+                {
+                    var ids = new HashSet<long>();
+                    using var cmd = conn.CreateCommand();
+                    cmd.CommandText = @"
+SELECT fts.rowid FROM items_fts AS fts JOIN items ON items.id = fts.rowid
+WHERE items_fts MATCH $q AND " + scope + @"
+ORDER BY items.sort_seq DESC, items.id DESC LIMIT $m";
+                    cmd.Parameters.AddWithValue("$q", match);
+                    if (tabId.HasValue) cmd.Parameters.AddWithValue("$tab", tabId.Value);
+                    cmd.Parameters.AddWithValue("$m", max);
+                    using var r = cmd.ExecuteReader();
+                    while (r.Read()) ids.Add(r.GetInt64(0));
+                    sets[i] = ids;
+                }
+                catch (SqliteException)
+                {
+                    missing.Add(i); // no FTS table on an old database, or a term the index rejects
+                }
+            }
+            if (missing.Count > 0)
+            {
+                var words = new List<string>(missing.Count);
+                foreach (int i in missing) words.Add(terms[i]);
+                var scanned = ReadTailMatches(conn, words, max, tabId);
+                for (int k = 0; k < missing.Count; k++) sets[missing[k]] = scanned[k];
+            }
+            return sets;
+        }
+
         /// <summary>Rich bodies for one row, loaded when the card or the paste path actually needs them.</summary>
         public ClipboardItem GetRich(long id)
         {
             lock (_gate)
             {
                 using var cmd = _conn.CreateCommand();
-                cmd.CommandText = "SELECT html, rtf FROM items WHERE id = $id";
+                cmd.CommandText = "SELECT html, rtf FROM item_bodies WHERE item_id = $id";
                 cmd.Parameters.AddWithValue("$id", id);
                 using var r = cmd.ExecuteReader();
                 if (!r.Read()) return null;
@@ -400,7 +494,7 @@ ORDER BY sort_seq DESC, id DESC LIMIT $m";
             lock (_gate)
             {
                 using var cmd = _conn.CreateCommand();
-                cmd.CommandText = "SELECT kind, image, tab_id FROM items WHERE id = $id";
+                cmd.CommandText = "SELECT i.kind, b.image, i.tab_id FROM items i LEFT JOIN item_bodies b ON b.item_id = i.id WHERE i.id = $id";
                 cmd.Parameters.AddWithValue("$id", id);
                 using var r = cmd.ExecuteReader();
                 if (!r.Read()) return null;
