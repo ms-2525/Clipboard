@@ -21,6 +21,8 @@ interface Props {
   onZoom: (zoom: number) => void
   onSave: (patch: SettingsPatch) => Promise<SaveConfigResult>
   onClearHistory: () => void
+  /** Shows %APPDATA%\Clip (database, config, logs) in Explorer — same folder as the tray menu. */
+  onOpenDataFolder: () => void
   /** Fresh clip.db usage for the Clear row; advisory, so a failure simply shows no readout. */
   onStorageUsage: () => Promise<{ bytes: number; limit: number }>
   /**
@@ -99,7 +101,7 @@ const SECTIONS: { id: Section; label: string; icon: React.ComponentType }[] = [
   { id: 'about', label: 'About', icon: IconInfo },
 ]
 
-export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, onZoom, onSave, onClearHistory, onPreviewToast, onStorageUsage, onReadSettings, returnFocus }: Props) {
+export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, onZoom, onSave, onClearHistory, onOpenDataFolder, onPreviewToast, onStorageUsage, onReadSettings, returnFocus }: Props) {
   const [autostart, setAutostart] = useState(settings.startOnLogin)
   const [diagnosticLogs, setDiagnosticLogs] = useState(settings.diagnosticLogs)
   const [cap, setCap] = useState(settings.maxItems)
@@ -695,6 +697,15 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
                             </div>
                           </div>
                         )}
+                        <div className="set-row">
+                          <div className="grow">
+                            <div className="label">Data folder</div>
+                            <div className="t-sec">Database, settings and logs live here.</div>
+                          </div>
+                          <button className="btn sm" onClick={onOpenDataFolder}>
+                            Open…
+                          </button>
+                        </div>
                         {confirmClear ? (
                           <div className="set-row">
                             <div className="grow">

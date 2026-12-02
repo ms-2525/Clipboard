@@ -1076,6 +1076,14 @@ export default function App() {
     }
   }, [host, showToast])
 
+  const openDataFolder = useCallback(async () => {
+    try {
+      await host.openDataFolder()
+    } catch (error) {
+      showToast('Could not open the data folder', messageOf(error), true)
+    }
+  }, [host, showToast])
+
   const deleteClips = useCallback(async (clips: ClipItem[]) => {
     if (clips.length === 0) return
     setConfirm(null)
@@ -1756,6 +1764,7 @@ export default function App() {
         onSave={saveSettings}
         onClearHistory={() => void clearHistory()}
         onStorageUsage={host.storageUsage}
+        onOpenDataFolder={() => void openDataFolder()}
         onReadSettings={host.getConfig}
         onPreviewToast={() => {
           host.previewNotification().catch((error) => showToast('Preview failed', messageOf(error), true))

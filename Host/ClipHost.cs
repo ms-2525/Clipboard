@@ -179,6 +179,9 @@ namespace Clip.Host
                 case "storageUsage":
                     return StorageUsage(p);
 
+                case "openDataFolder":
+                    return OpenDataFolder(p);
+
                 case "counts":
                     return Counts();
 

@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Reflection;
 using System.Text.Json;
@@ -426,6 +427,18 @@ namespace Clip.Host
             }
             catch (IOException) { return 0; } // mid-copy or locked: never block on an advisory number
             catch (UnauthorizedAccessException) { return 0; }
+        }
+
+        /// <summary>Bridge method "openDataFolder": shows %APPDATA%\Clip (database, config, logs) in Explorer.</summary>
+        object OpenDataFolder(JsonElement p)
+        {
+            try
+            {
+                Directory.CreateDirectory(Config.DataDir);
+                Process.Start(new ProcessStartInfo(Config.DataDir) { UseShellExecute = true });
+            }
+            catch (Exception) { throw new InvalidOperationException("Could not open the data folder."); }
+            return new { };
         }
 
         // ---- patch readers --------------------------------------------------------------------

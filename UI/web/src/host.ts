@@ -187,6 +187,8 @@ export interface Host {
   counts(): Promise<HostCounts>
   /** Current clip.db (+ WAL) bytes and the advisory limit, for the Settings readout. */
   storageUsage(): Promise<{ bytes: number; limit: number }>
+  /** Shows %APPDATA%\Clip (database, config, logs) in Explorer. */
+  openDataFolder(): Promise<void>
   /** Diagnostic lines for logs\diag.log; fire-and-forget, never carries clip text. */
   log(params: { lines: string[] }): Promise<void>
   onEvent(listener: (event: HostEvent) => void): () => void
@@ -523,6 +525,10 @@ class WebViewHost implements Host {
   storageUsage = async (): Promise<{ bytes: number; limit: number }> => {
     const result = await this.send<{ bytes?: number; limit?: number }>('storageUsage')
     return { bytes: Math.max(0, result?.bytes ?? 0), limit: Math.max(1, result?.limit ?? 0) }
+  }
+
+  openDataFolder = async (): Promise<void> => {
+    await this.send('openDataFolder')
   }
 
   log = async (params: { lines: string[] }) => {
