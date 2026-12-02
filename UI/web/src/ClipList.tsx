@@ -1,100 +1,10 @@
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
-import clsx from 'clsx'
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, type CSSProperties } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import type { ClipBody, ClipItem, ItemPreview } from './host'
-import { formatStamp, dateBucket, type TimeFormat } from './format'
-import { IconEmptyStack, IconImage, IconPin } from './icons'
-import { isRich, isClipped, loadBody, loadPreview, overflowTitle, clearTitle, RowBody, pathsOf } from './rich'
-import { isTableText, tableShape } from './tsvTable'
-
-/**
- * Exact line / grid totals after the character count, in orange — shown ONLY while the row
- * body is cut off, i.e. there is more to see in the editor. Non-truncated rows read their own
- * text (exact); truncated rows read the cached preview head (exact totals, no full body).
- */
-function FooterCounts({ clip, getItemPreview }: { clip: ClipItem; getItemPreview?: (id: number, maxRows?: number) => Promise<ItemPreview | null> }) {
-  const selfRef = useRef<HTMLSpanElement>(null)
-  const [clipped, setClipped] = useState(false)
-  useLayoutEffect(() => {
-    const body = selfRef.current?.closest('.row-content')?.querySelector<HTMLElement>('.row-body')
-    if (!body) return
-    // The body swaps plain → rich and re-wraps on window resize: re-measure whenever it changes size.
-    const check = () => {
-      const text = body.querySelector<HTMLElement>('.row-text')
-      setClipped(!!text && isClipped(text))
-    }
-    check()
-    const observer = new ResizeObserver(check)
-    observer.observe(body)
-    return () => observer.disconnect()
-  }, [clip.id])
-  return <span ref={selfRef}>{clipped && <FooterTotals clip={clip} getItemPreview={getItemPreview} />}</span>
-}
-
-function FooterTotals({ clip, getItemPreview }: { clip: ClipItem; getItemPreview?: (id: number, maxRows?: number) => Promise<ItemPreview | null> }) {
-  const [head, setHead] = useState<ItemPreview | null>(null)
-  const truncated = clip.truncated && !clip.hasImage && clip.kind !== 'files' && !!clip.text
-  useEffect(() => {
-    if (!truncated || !getItemPreview) return
-    let alive = true
-    loadPreview(clip.id, getItemPreview, 50)
-      .then((preview) => {
-        if (alive && preview) setHead(preview)
-      })
-      .catch(() => {})
-    return () => {
-      alive = false
-    }
-  }, [clip.id, truncated, getItemPreview])
-  if (clip.hasImage || clip.kind === 'files' || !clip.text) return null
-  if (!clip.truncated) {
-    const text = clip.text ?? ''
-    if (!text) return null
-    if (isTableText(text)) {
-      const { rows, cols } = tableShape(text)
-      if (rows <= 1) return null
-      return (
-        <span className="prov-count-strong">
-          {' '}· {rows.toLocaleString()} rows × {cols.toLocaleString()} columns
-        </span>
-      )
-    }
-    const { rows } = tableShape(text)
-    if (rows <= 1) return null
-    return (
-      <span className="prov-count-strong">
-        {' '}· {rows.toLocaleString()} {rows === 1 ? 'line' : 'lines'}
-      </span>
-    )
-  }
-  if (!getItemPreview || !head) return null
-  if (head.totalCols > 1 && isTableText(head.text ?? '')) {
-    if (head.totalRows <= 1) return null
-    return (
-      <span className="prov-count-strong">
-        {' '}· {head.totalRows.toLocaleString()} rows × {head.totalCols.toLocaleString()} columns
-      </span>
-    )
-  }
-  if (head.totalRows <= 1) return null
-  return (
-    <span className="prov-count-strong">
-      {' '}· {head.totalRows.toLocaleString()} {head.totalRows === 1 ? 'line' : 'lines'}
-    </span>
-  )
-}
-
-const imageCache = new Map<number, string | null>()
-const IMAGE_MAX = 50
-
-/** Same FIFO cap as the body cache: scrolling history must not pin every full image. */
-const cacheImage = (id: number, url: string | null) => {
-  if (imageCache.size >= IMAGE_MAX) imageCache.delete(imageCache.keys().next().value!)
-  imageCache.set(id, url)
-}
-
-const compact = (value: number) =>
-  value >= 1000 ? `${(value / 1000).toFixed(value >= 10000 ? 0 : 1).replace(/\.0$/, '')}k` : String(value)
+import { dateBucket, type TimeFormat } from './format'
+import { IconEmptyStack } from './icons'
+import { clampLines, loadRow, rowFetches } from './rich'
+import { ClipItemView, type RowContext } from './ClipRow'
 
 interface Props {
   clips: ClipItem[]
@@ -111,7 +21,7 @@ interface Props {
   onContextMenu: (clip: ClipItem, x: number, y: number) => void
   onTag: (id: string) => void
   getThumb: (id: number) => Promise<string | null>
-  /** Full-resolution image; falls back to the thumbnail when the host predates it. */
+  /** Unused by rows (they show the stored thumbnail); kept so the page can hand one bridge to list and editor. */
   getImage?: (id: number) => Promise<string | null>
   getItem: (id: number) => Promise<ClipBody | null>
   /** Power Query head for large rows: exact totals without the full body. */
@@ -133,92 +43,13 @@ export interface ClipListHandle {
   focusSelected: () => void
 }
 
-/** Image rows show the picture only; the OCR text lives in the F2 editor, not the row. */
-/** Natural-size cap: the frame hugs the fitted picture (see onLoad below). */
-const IMG_FIT_H = 260
-
-function FullImage({
-  id,
-  title,
-  getImage,
-  getThumb,
-  onSizeChange,
-}: {
-  id: number
-  title: string
-  getImage?: (id: number) => Promise<string | null>
-  getThumb: (id: number) => Promise<string | null>
-  /** The picture arrived after measure: the row must be re-measured or it overflows. */
-  onSizeChange?: () => void
-}) {
-  const [src, setSrc] = useState<string | null>(() => imageCache.get(id) ?? null)
-  /** Explicit fitted size: max-width/max-height alone would clamp one axis and leave
-      the border wrapping empty letterbox space instead of the picture. */
-  const [fit, setFit] = useState<{ w: number; h: number } | null>(null)
-
-  useEffect(() => {
-    if (imageCache.has(id)) {
-      setSrc(imageCache.get(id) ?? null)
-      return
-    }
-    let alive = true
-    const load = getImage ?? getThumb
-    load(id)
-      .then((url) => {
-        // A host without full images answers null: fall back to the thumbnail once.
-        if (!url && getImage) return getThumb(id)
-        return url
-      })
-      .then((url) => {
-        cacheImage(id, url)
-        if (alive) setSrc(url)
-      })
-      .catch(() => {
-        cacheImage(id, null)
-      })
-    return () => {
-      alive = false
-    }
-  }, [id, getImage, getThumb])
-
-  if (!src) {
-    return (
-      <div className="img-empty" aria-hidden="true">
-        <IconImage size={22} />
-      </div>
-    )
-  }
-  return (
-    <img
-      className="img-full"
-      src={src}
-      alt=""
-      data-full={title}
-      onMouseEnter={overflowTitle}
-      onMouseLeave={clearTitle}
-      draggable={false}
-      style={fit ? { width: fit.w, height: fit.h } : undefined}
-      onLoad={(event) => {
-        const el = event.currentTarget
-        if (el.naturalWidth > 0 && el.naturalHeight > 0) {
-          const maxW = el.parentElement?.clientWidth || el.naturalWidth
-          const scale = Math.min(1, maxW / el.naturalWidth, IMG_FIT_H / el.naturalHeight)
-          setFit({ w: Math.max(1, Math.round(el.naturalWidth * scale)), h: Math.max(1, Math.round(el.naturalHeight * scale)) })
-        }
-        onSizeChange?.()
-      }}
-    />
-  )
-}
-
 export const ClipList = forwardRef<ClipListHandle, Props>(function ClipList(
-  { clips, selectedId, selectedIds, timeFormat, hidePins, showGroups, onSelect, onCopy, onContextMenu, onTag, getThumb, getImage, getItem, getItemPreview, emptyTitle, emptySub, highlight, maxLines },
+  { clips, selectedId, selectedIds, timeFormat, hidePins, showGroups, onSelect, onCopy, onContextMenu, onTag, getThumb, getItem, getItemPreview, emptyTitle, emptySub, highlight, maxLines },
   ref,
 ) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const wrapRef = useRef<HTMLDivElement>(null)
   const rowEls = useRef(new Map<number, HTMLDivElement | null>())
-  const vitemEls = useRef(new Map<number, HTMLDivElement | null>())
   const hadFocus = useRef(false)
   const anchor = useRef<{ id: number; offset: number } | null>(null)
   const previous = useRef<{ first: number | null; length: number }>({ first: null, length: 0 })
@@ -305,8 +136,8 @@ export const ClipList = forwardRef<ClipListHandle, Props>(function ClipList(
   // shows a plain preview that an on-screen row would already have replaced.
   useEffect(() => {
     const clip = clips.find((entry) => entry.id === selectedId)
-    if (clip && isRich(clip)) void loadBody(clip.id, getItem)
-  }, [clips, selectedId, getItem])
+    if (clip && rowFetches(clip, !!getItemPreview)) void loadRow(clip, clampLines(maxLines), getItem, getItemPreview)
+  }, [clips, selectedId, getItem, getItemPreview, maxLines])
 
   // hadFocus = "the focused element is inside the list". Read from focusin rather than
   // focusout: a virtualized row can unmount and drop focus to <body> with a null
@@ -386,6 +217,34 @@ export const ClipList = forwardRef<ClipListHandle, Props>(function ClipList(
     return counts
   }, [buckets])
 
+  // Rows read everything that is not selection from one stable context: an arrow press re-renders
+  // only the rows whose `selected` / `cursor` flag flipped (the callbacks below never change identity).
+  const latest = useRef({ onSelect, onCopy, onContextMenu, onTag, getThumb, getItem, getItemPreview })
+  latest.current = { onSelect, onCopy, onContextMenu, onTag, getThumb, getItem, getItemPreview }
+  const hasPreview = !!getItemPreview
+  const stable = useMemo(
+    () => ({
+      rowEls: rowEls.current,
+      measure: virt.measureElement,
+      onSelect: (id: number) => latest.current.onSelect(id),
+      onCopy: (clip: ClipItem) => latest.current.onCopy(clip),
+      onContextMenu: (clip: ClipItem, x: number, y: number) => latest.current.onContextMenu(clip, x, y),
+      onTag: (id: string) => latest.current.onTag(id),
+      getThumb: (id: number) => latest.current.getThumb(id),
+      getItem: (id: number): Promise<ClipBody | null> => latest.current.getItem(id),
+      getItemPreview: hasPreview ? (id: number, rows?: number) => latest.current.getItemPreview!(id, rows) : undefined,
+    }),
+    [virt, hasPreview],
+  )
+  // The page may hand a fresh array every render; the row only cares about the words.
+  const wordsKey = highlight?.join('') ?? ''
+  const words = useMemo(() => (wordsKey ? wordsKey.split('') : undefined), [wordsKey])
+  const ctx = useMemo<RowContext>(
+    () => ({ ...stable, hidePins, timeFormat, highlight: words, maxLines }),
+    [stable, hidePins, timeFormat, words, maxLines],
+  )
+  const picked = useMemo(() => new Set(selectedIds ?? []), [selectedIds])
+
   return (
     <div className="list-wrap" ref={wrapRef}>
       <div
@@ -412,153 +271,22 @@ export const ClipList = forwardRef<ClipListHandle, Props>(function ClipList(
           <div style={{ height: virt.getTotalSize(), position: 'relative' }}>
             {virt.getVirtualItems().map((v) => {
               const clip = clips[v.index]
-              const selected = clip.id === selectedId || (selectedIds?.includes(clip.id) ?? false)
-              const tags = clip.tags
-              const richOnly = clip.hasRtf && !clip.hasHtml
-              // The row's tag slot keeps the 2-chip ceiling; the RTF marker takes one slot.
-              const shownTags = tags.slice(0, richOnly ? 1 : 2)
-              const hiddenTags = tags.length - shownTags.length
-              const extra = clip.truncated ? Math.max(0, clip.remainingChars) : 0
-              // Exact stored characters, sync and free: the list preview plus what it cut.
-              // Line / grid totals ride beside it in orange (FooterCounts); no top banner.
-              const totalChars = (clip.text?.length ?? 0) + extra
-              const showChars = clip.kind !== 'files' && !clip.hasImage && clip.text != null
-              // File rows show a full `linesCap` paths; the overflow count lives in the footer.
-              const linesCap = Math.min(20, Math.max(1, Math.round(maxLines ?? 10)))
-              const filePaths = clip.kind === 'files' && clip.text ? pathsOf(clip.text) : []
-              const hiddenFiles = Math.max(0, filePaths.length - linesCap)
               const bucket = buckets[v.index]
               const showSep = !!showGroups && !!bucket && (v.index === 0 || buckets[v.index - 1] !== bucket)
               return (
-                <div
+                <ClipItemView
                   key={v.key}
-                  data-index={v.index}
-                  data-id={clip.id}
-                  ref={(el) => {
-                    vitemEls.current.set(clip.id, el)
-                    if (el) virt.measureElement(el)
-                  }}
-                  className="vitem"
-                  style={{ transform: `translateY(${Math.round(v.start)}px)` }}
-                >
-                  {showSep && (
-                    <div className="date-sep" aria-hidden="true">
-                      <span className="date-sep-line" />
-                      <span className="date-sep-label">{bucket}</span>
-                      <span className="date-sep-count">{bucketCounts.get(bucket) ?? 0}</span>
-                      <span className="date-sep-line" />
-                    </div>
-                  )}
-                  <div
-                    ref={(el) => {
-                      rowEls.current.set(clip.id, el)
-                    }}
-                    role="option"
-                    data-index={v.index}
-                    data-id={clip.id}
-                    aria-selected={selected}
-                    aria-posinset={v.index + 1}
-                    aria-setsize={clips.length}
-                    tabIndex={clip.id === tabbableId ? 0 : -1}
-                    className={clsx('row vrow', selected && 'selected', v.index % 2 === 1 && 'alt')}
-                    onClick={() => onSelect(clip.id)}
-                    // Focusing the row that is already the cursor is a no-op: without this,
-                    // the focus-follows-selection effect would collapse a Shift+Up/Down range.
-                    onFocus={() => { if (clip.id !== selectedId) onSelect(clip.id) }}
-                    onDoubleClick={() => onCopy(clip)}
-                    onContextMenu={(event) => {
-                      event.preventDefault()
-                      onSelect(clip.id)
-                      onContextMenu(clip, event.clientX, event.clientY)
-                    }}
-                  >
-                  <div className="row-index">{String(v.index + 1).padStart(2, '0')}</div>
-                  <div className="row-content">
-                    <div className="row-body">
-                      {clip.hasImage ? (
-                        <FullImage
-                          key={clip.id}
-                          id={clip.id}
-                          title={clip.title || 'Image'}
-                          getImage={getImage}
-                          getThumb={getThumb}
-                          onSizeChange={() => {
-                            const v = vitemEls.current.get(clip.id)
-                            if (v) virt.measureElement(v)
-                          }}
-                        />
-                      ) : (
-                        <RowBody clip={clip} getItem={getItem} getItemPreview={getItemPreview} highlight={highlight} maxLines={maxLines} />
-                      )}
-                    </div>
-                    <div className="row-prov">
-                      <span className="prov-what">
-                        {clip.pinned && !hidePins && (
-                          <span className="pin" title="Pinned">
-                            <IconPin />
-                          </span>
-                        )}
-                        <span className="prov-app">{clip.app}</span> · {clip.title}
-                      </span>
-                      {showChars && (
-                        <span
-                          className="prov-count"
-                          title={`${totalChars.toLocaleString()} characters stored — paste pastes everything`}
-                        >
-                          {totalChars.toLocaleString()} chars
-                          <FooterCounts clip={clip} getItemPreview={getItemPreview} />
-                        </span>
-                      )}
-                      {richOnly && (
-                        <span className="chip" title="Rich text (RTF) — the list shows its plain text">
-                          Rich text
-                        </span>
-                      )}
-                      {shownTags.map((id) => (
-                        <button
-                          key={id}
-                          type="button"
-                          className="chip tag"
-                          tabIndex={-1}
-                          title={`Filter the list by ${id}`}
-                          onMouseDown={(event) => event.preventDefault()}
-                          onClick={(event) => {
-                            event.stopPropagation()
-                            onTag(id)
-                          }}
-                        >
-                          {id}
-                        </button>
-                      ))}
-                      {hiddenTags > 0 && (
-                        <span className="chip" title={`${hiddenTags} more ${hiddenTags === 1 ? 'tag' : 'tags'}: ${tags.slice(shownTags.length).join(', ')}`}>
-                          +{hiddenTags}
-                          <span className="chip-unit"> {hiddenTags === 1 ? 'tag' : 'tags'}</span>
-                        </span>
-                      )}
-                      {hiddenFiles > 0 && (
-                        <span className="chip" title={`${hiddenFiles} more ${hiddenFiles === 1 ? 'file' : 'files'}: ${filePaths.slice(linesCap).join('\n')}`}>
-                          +{hiddenFiles}
-                          <span className="chip-unit"> {hiddenFiles === 1 ? 'file' : 'files'}</span>
-                        </span>
-                      )}
-                      {extra > 0 &&
-                        // Truncated with exact footer totals above: no chip. No bridge (old host):
-                        // fall back to the old estimate chip, lies and all.
-                        !getItemPreview && (
-                          <span
-                            className="chip facts-chip"
-                            title={`${clip.remainingChars.toLocaleString()} more characters`}
-                          >
-                            +{compact(extra)}
-                            <span className="chip-unit"> chars</span>
-                          </span>
-                        )}
-                      <span className="prov-time">{formatStamp(clip.time, timeFormat)}</span>
-                    </div>
-                  </div>
-                  </div>
-                </div>
+                  clip={clip}
+                  index={v.index}
+                  start={v.start}
+                  count={clips.length}
+                  selected={clip.id === selectedId || picked.has(clip.id)}
+                  cursor={clip.id === selectedId}
+                  tabbable={clip.id === tabbableId}
+                  sepLabel={showSep ? bucket : null}
+                  sepCount={showSep ? bucketCounts.get(bucket) ?? 0 : 0}
+                  ctx={ctx}
+                />
               )
             })}
           </div>

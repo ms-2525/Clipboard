@@ -57,6 +57,7 @@ namespace Clip.Host
                 maxItems = _cfg.MaxItems,
                 previewLines = _cfg.PreviewLines,
                 showImagesInAll = _cfg.ShowImagesInAll,
+                diagnosticLogs = _cfg.DiagnosticLogs,
                 uiZoom = _zoom,
                 hotkey = _cfg.Hotkey,
                 hotkeyPlain = _cfg.HotkeyPlain,
@@ -100,6 +101,7 @@ namespace Clip.Host
             string hotkeyPlain = String(patch, "hotkeyPlain");
             bool? startOnLogin = BoolOrNull(patch, "startOnLogin");
             bool? showImagesInAll = BoolOrNull(patch, "showImagesInAll");
+            bool? diagnosticLogs = BoolOrNull(patch, "diagnosticLogs");
             if (maxItems.HasValue) maxItems = Math.Clamp(maxItems.Value, 20, Config.MaxItemsCap);
             if (previewLines.HasValue) previewLines = Math.Clamp(previewLines.Value, 1, 20);
             if (zoom.HasValue) zoom = Math.Clamp(zoom.Value, ZoomMin, ZoomMax);
@@ -127,6 +129,11 @@ namespace Clip.Host
             if (maxItems.HasValue) _cfg.MaxItems = maxItems.Value;
             if (previewLines.HasValue) _cfg.PreviewLines = previewLines.Value;
             if (showImagesInAll.HasValue) _cfg.ShowImagesInAll = showImagesInAll.Value;
+            if (diagnosticLogs.HasValue)
+            {
+                _cfg.DiagnosticLogs = diagnosticLogs.Value;
+                DiagLog.SetEnabled(diagnosticLogs.Value);
+            }
             if (timeFormat != null)
             {
                 _cfg.TimeFormat = timeFormat;

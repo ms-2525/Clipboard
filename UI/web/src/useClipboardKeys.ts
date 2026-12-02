@@ -1,5 +1,6 @@
 import { useEffect } from 'react'
 import type { ClipItem } from './host'
+import { afterPaint, diag, elapsed } from './diag'
 
 export interface KeyActions {
   /** False while an overlay owns the keyboard (editor, settings, delete confirm). */
@@ -22,6 +23,8 @@ export interface KeyActions {
   /** Left/Right and Ctrl+Tab / Ctrl+Shift+Tab: change tab. */
   onTab: (direction: 1 | -1) => void
   onPaste: (clip: ClipItem, plain: boolean) => void
+  /** Ctrl+C: copy the selected clip and hide, so it can be pasted manually with Ctrl+V. */
+  onCopyHide: (clip: ClipItem) => void
   onEdit: () => void
   onOpenDefault: () => void
   onInfo: () => void
@@ -45,7 +48,7 @@ export function useClipboardKeys(actions: KeyActions) {
   useEffect(() => {
     if (!enabled) return
 
-    const onKey = (event: KeyboardEvent) => {
+    const handle = (event: KeyboardEvent) => {
       // An IME owns the keystroke that is composing a character; never act on half of it.
       if (event.isComposing || event.keyCode === 229) return
 
@@ -130,6 +133,16 @@ export function useClipboardKeys(actions: KeyActions) {
           }
           return
         }
+        // Ctrl+C copies the selected clip and hides, so it can be pasted manually.
+        // Native copy wins while the search box holds text being copied.
+        if (lower === 'c' && !event.shiftKey) {
+          const copyingSearchText = typing && search.trim() !== ''
+          if (!copyingSearchText && selected) {
+            take()
+            actions.onCopyHide(selected)
+          }
+          return
+        }
         // Ctrl+Z belongs to the search field while it owns the caret: undo the typing, not a delete.
         if (lower === 'z' && !typing) {
           take()
@@ -150,7 +163,7 @@ export function useClipboardKeys(actions: KeyActions) {
           }
           return
         }
-        // Ctrl+A/C/X stay with the search field.
+        // Ctrl+A/X stay with the search field (Ctrl+C copies the clip, handled above).
         return
       }
 
@@ -252,6 +265,17 @@ export function useClipboardKeys(actions: KeyActions) {
       }
     }
 
+    // One diag line per handled key (preventDefault = we acted). Typed characters log as "char":
+    // the search text itself must never reach the log.
+    const onKey = (event: KeyboardEvent) => {
+      const t0 = performance.now()
+      handle(event)
+      if (!event.defaultPrevented) return
+      const typed = event.key.length === 1 && !event.ctrlKey && !event.metaKey
+      const label = `${event.ctrlKey || event.metaKey ? 'Ctrl+' : ''}${event.shiftKey ? 'Shift+' : ''}${typed ? 'char' : event.key}`
+      const sync = elapsed(t0)
+      afterPaint((ms) => diag('key', `${label} handled ${sync}ms painted ${ms}ms`))
+    }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [enabled, rows, selectedId, search, searchRef, actions])

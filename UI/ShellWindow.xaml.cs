@@ -57,9 +57,18 @@ namespace Clip.UI
             Closing += OnClosing;
             // Same popup rule as the old Alt+V list: losing activation hides it, never closes it — unless a
             // host dialog took the activation, which is not the user clicking away.
-            Deactivated += (s, e) => { if (!_warming && !_modals.Open) Hide(); };
+            Deactivated += (s, e) =>
+            {
+                if (_warming || _modals.Open) return;
+                if (IsVisible) DiagLog.Write("shell", "hidden: another window took focus");
+                Hide();
+            };
             // Every hide (hotkey, Esc, click-away, paste) stamps the reset clock the next show reads.
-            IsVisibleChanged += (s, e) => { if (!IsVisible) _lastHideUtc = DateTime.UtcNow; };
+            IsVisibleChanged += (s, e) =>
+            {
+                if (!IsVisible) { _lastHideUtc = DateTime.UtcNow; ArmHiddenReset(); }
+                DiagLog.Write("shell", IsVisible ? "visible" : "hidden");
+            };
         }
 
         async void OnLoaded(object sender, RoutedEventArgs e)

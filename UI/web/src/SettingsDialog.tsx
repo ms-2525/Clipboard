@@ -101,6 +101,7 @@ const SECTIONS: { id: Section; label: string; icon: React.ComponentType }[] = [
 
 export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, onZoom, onSave, onClearHistory, onPreviewToast, onStorageUsage, onReadSettings, returnFocus }: Props) {
   const [autostart, setAutostart] = useState(settings.startOnLogin)
+  const [diagnosticLogs, setDiagnosticLogs] = useState(settings.diagnosticLogs)
   const [cap, setCap] = useState(settings.maxItems)
   const [rowLines, setRowLines] = useState(settings.previewLines)
   const [showImagesInAll, setShowImagesInAll] = useState(settings.showImagesInAll)
@@ -141,6 +142,7 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
   useEffect(() => {
     if (open && !wasOpen.current) {
       setAutostart(settings.startOnLogin)
+      setDiagnosticLogs(settings.diagnosticLogs)
       setCap(settings.maxItems)
       setRowLines(settings.previewLines)
       setShowImagesInAll(settings.showImagesInAll)
@@ -174,7 +176,10 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
     let live = true
     void onReadSettings?.()
       .then((current) => {
-        if (live) setAutostart(current.startOnLogin)
+        if (!live) return
+        setAutostart(current.startOnLogin)
+        // The tray ticks this one too.
+        setDiagnosticLogs(current.diagnosticLogs)
       })
       .catch(() => {}) // advisory: keep the snapshot when the host cannot answer
     return () => {
@@ -261,6 +266,7 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
         hotkey,
         hotkeyPlain: plainHotkey,
         startOnLogin: autostart,
+        diagnosticLogs,
         notification: { durationSec: seconds, maxLines: lines, width: notifWidth, height: notifHeight, mainMonitorOnly },
       })
       if (result.hotkeyError) {
@@ -347,6 +353,15 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
                             <div className="t-sec">Capture clips as soon as Windows starts.</div>
                           </div>
                           <Switch.Root className="switch" checked={autostart} onCheckedChange={setAutostart} aria-label="Launch at login">
+                            <span className="thumbdot" />
+                          </Switch.Root>
+                        </div>
+                        <div className="set-row">
+                          <div className="grow">
+                            <div className="label">Diagnostic logs</div>
+                            <div className="t-sec">Records timings, freezes and paste results to help fix problems. Turn off to save resources.</div>
+                          </div>
+                          <Switch.Root className="switch" checked={diagnosticLogs} onCheckedChange={setDiagnosticLogs} aria-label="Diagnostic logs">
                             <span className="thumbdot" />
                           </Switch.Root>
                         </div>

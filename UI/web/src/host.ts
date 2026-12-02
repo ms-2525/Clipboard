@@ -7,6 +7,7 @@
  * All clipboard writes go through the host; the page never touches payload data.
  */
 import { createMockHost } from './mock'
+import { diag, elapsed, startDiag } from './diag'
 import { toSettings, type HostConfig, type HostSettings, type SaveConfigResult, type SettingsPatch } from './settings'
 
 export type ClipKind = 'text' | 'rich' | 'image' | 'files' | 'sheet'
@@ -157,6 +158,8 @@ export interface Host {
   getThumb(id: number): Promise<string | null>
   /** Full-resolution PNG for an image row and the F2 editor; absent on older hosts. */
   getImage?(id: number): Promise<string | null>
+  /** About 520 px copy for list rows (a full photo is megabytes of base64); absent on older hosts. */
+  getImagePreview?(id: number): Promise<string | null>
   copy(params: { id: number; plain?: boolean }): Promise<void>
   paste(params: { id: number; plain?: boolean }): Promise<PasteResult>
   delete(params: { id: number } | { ids: number[] }): Promise<{ deletedIds?: number[] } | void>
@@ -184,6 +187,8 @@ export interface Host {
   counts(): Promise<HostCounts>
   /** Current clip.db (+ WAL) bytes and the advisory limit, for the Settings readout. */
   storageUsage(): Promise<{ bytes: number; limit: number }>
+  /** Diagnostic lines for logs\diag.log; fire-and-forget, never carries clip text. */
+  log(params: { lines: string[] }): Promise<void>
   onEvent(listener: (event: HostEvent) => void): () => void
 }
 
@@ -208,13 +213,16 @@ interface Envelope {
   data?: unknown
 }
 
-/** Clip.Host caps a page at 500 rows; the client pages up to the requested limit. */
+/** Clip.Host answers a page in one round trip up to this many rows. */
 interface PageResult {
   total?: number
   items?: ClipItem[]
 }
 
-const MAX_PAGE = 500
+const MAX_PAGE = 1000
+/** The list has no pager: a caller asking for this many rows or more means every row of the view. */
+const LIST_ROWS = 500
+const wantedRows = (limit?: number) => (limit == null || limit >= LIST_ROWS ? Number.MAX_SAFE_INTEGER : limit)
 const REQUEST_TIMEOUT_MS = 15000
 
 /** The host's own message, or the transport's; shown verbatim where the host wrote it for a person. */
@@ -252,7 +260,7 @@ class WebViewHost implements Host {
   private seq = 0
   private pending = new Map<
     number,
-    { resolve: (value: unknown) => void; reject: (error: Error) => void; timer: number }
+    { resolve: (value: unknown) => void; reject: (error: Error) => void; timer: number; method: string; t0: number }
   >()
   private listeners = new Set<(event: HostEvent) => void>()
 
@@ -285,18 +293,25 @@ class WebViewHost implements Host {
     if (!waiting) return
     window.clearTimeout(waiting.timer)
     this.pending.delete(message.id)
+    const ms = elapsed(waiting.t0)
+    if (waiting.method !== 'log') {
+      if (message.ok === false) diag('bridge', `${waiting.method} failed ${ms}ms`)
+      else if (ms >= 150) diag('bridge', `${waiting.method} ${ms}ms`)
+    }
     if (message.ok === false) waiting.reject(new Error(message.error || 'Clip host request failed'))
     else waiting.resolve(message.result)
   }
 
   private send<T>(method: string, params: unknown = {}, timeoutMs = REQUEST_TIMEOUT_MS): Promise<T> {
     const id = ++this.seq
+    const t0 = performance.now()
     return new Promise<T>((resolve, reject) => {
       const timer = window.setTimeout(() => {
         this.pending.delete(id)
+        if (method !== 'log') diag('bridge', `${method} timeout ${timeoutMs}ms`)
         reject(new Error(`Clip host did not answer ${method}`))
       }, timeoutMs)
-      this.pending.set(id, { resolve: resolve as (value: unknown) => void, reject, timer })
+      this.pending.set(id, { resolve: resolve as (value: unknown) => void, reject, timer, method, t0 })
       this.bridge.postMessage({ id, method, params })
     })
   }
@@ -313,7 +328,7 @@ class WebViewHost implements Host {
 
   getItems = async (query: ItemsQuery = {}): Promise<ClipItem[]> => {
     const start = query.offset ?? 0
-    const limit = query.limit ?? 1000
+    const limit = wantedRows(query.limit)
     const rows: ClipItem[] = []
     while (rows.length < limit) {
       const take = Math.min(MAX_PAGE, limit - rows.length)
@@ -325,7 +340,8 @@ class WebViewHost implements Host {
       })
       const items = Array.isArray(page) ? page : page?.items ?? []
       rows.push(...items)
-      if (items.length < take) break
+      const total = Array.isArray(page) ? 0 : page?.total ?? 0
+      if (items.length < take || (total > 0 && start + rows.length >= total)) break
     }
     return rows.map(normalizeItem)
   }
@@ -346,21 +362,31 @@ class WebViewHost implements Host {
   }
 
   search = async (query: ItemsQuery & { query: string }): Promise<SearchResult> => {
-    const result = await this.send<{ total?: number; items?: ClipItem[]; unknownTags?: string[] }>('search', {
-      tabId: query.tabId ?? null,
-      offset: query.offset ?? 0,
-      limit: query.limit ?? 500,
-      query: query.query,
-    })
-    return {
-      total: result?.total ?? 0,
-      items: (result?.items ?? []).map(normalizeItem),
-      unknownTags: result?.unknownTags ?? [],
+    const start = query.offset ?? 0
+    const limit = wantedRows(query.limit)
+    const rows: ClipItem[] = []
+    let total = 0
+    let unknownTags: string[] = []
+    while (rows.length < limit) {
+      const take = Math.min(MAX_PAGE, limit - rows.length)
+      const result = await this.send<{ total?: number; items?: ClipItem[]; unknownTags?: string[] }>('search', {
+        tabId: query.tabId ?? null,
+        offset: start + rows.length,
+        limit: take,
+        query: query.query,
+      })
+      const items = result?.items ?? []
+      rows.push(...items)
+      total = result?.total ?? 0
+      unknownTags = result?.unknownTags ?? unknownTags
+      if (items.length < take || start + rows.length >= total) break
     }
+    return { total, items: rows.map(normalizeItem), unknownTags }
   }
 
-  getThumb = async (id: number): Promise<string | null> => {
-    const result = await this.send<unknown>('getThumb', { id })
+  /** An image reply is raw base64 (PNG) or a ready data URL (the preview may be a JPEG). */
+  private image = async (method: string, id: number): Promise<string | null> => {
+    const result = await this.send<unknown>(method, { id })
     const dataUrl =
       typeof result === 'string'
         ? result
@@ -371,17 +397,11 @@ class WebViewHost implements Host {
     return dataUrl.startsWith('data:') ? dataUrl : `data:image/png;base64,${dataUrl}`
   }
 
-  getImage = async (id: number): Promise<string | null> => {
-    const result = await this.send<unknown>('getImage', { id })
-    const dataUrl =
-      typeof result === 'string'
-        ? result
-        : result && typeof result === 'object'
-          ? (result as { dataUrl?: unknown }).dataUrl
-          : null
-    if (typeof dataUrl !== 'string' || !dataUrl) return null
-    return dataUrl.startsWith('data:') ? dataUrl : `data:image/png;base64,${dataUrl}`
-  }
+  getThumb = (id: number) => this.image('getThumb', id)
+
+  getImage = (id: number) => this.image('getImage', id)
+
+  getImagePreview = (id: number) => this.image('getImagePreview', id)
 
   copy = async (params: { id: number; plain?: boolean }) => {
     const result = await this.send<{ copied?: boolean; error?: string } | null>('copy', {
@@ -505,6 +525,10 @@ class WebViewHost implements Host {
     return { bytes: Math.max(0, result?.bytes ?? 0), limit: Math.max(1, result?.limit ?? 0) }
   }
 
+  log = async (params: { lines: string[] }) => {
+    await this.send('log', { lines: params.lines })
+  }
+
   onEvent = (listener: (event: HostEvent) => void) => {
     this.listeners.add(listener)
     return () => {
@@ -516,6 +540,10 @@ class WebViewHost implements Host {
 export function createHost(): Host {
   // Inside WebView2 the host is always authoritative: never mock a real user's history.
   const bridge = typeof window !== 'undefined' ? window.chrome?.webview : undefined
-  if (bridge) return new WebViewHost(bridge)
+  if (bridge) {
+    const host = new WebViewHost(bridge)
+    startDiag((lines) => host.log({ lines }))
+    return host
+  }
   return createMockHost()
 }

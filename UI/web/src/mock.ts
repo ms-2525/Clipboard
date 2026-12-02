@@ -557,6 +557,7 @@ export function createMockHost(): Host {
     }),
     // The mock has no files: a fixed plausible readout for the Settings preview.
     storageUsage: async () => wait({ bytes: 12582912, limit: 1073741824 }),
+    log: async () => {},
     onEvent: (listener) => {
       listeners.add(listener)
       return () => {

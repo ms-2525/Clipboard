@@ -22,6 +22,8 @@
     <Compile Remove="Ortu Reference\**" />
     <!-- The xUnit harness compiles prod files in directly (Link); it must never join the shipping build. -->
     <Compile Remove="tests\**" />
+    <!-- Dev tools (stress-DB generator) link prod files the same way; never part of the shipping build. -->
+    <Compile Remove="tools\**" />
     <Page Remove="Ortu Reference\**" />
     <None Remove="Ortu Reference\**" />
     <Resource Remove="Ortu Reference\**" />

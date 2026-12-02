@@ -20,40 +20,6 @@ namespace Clip.Host
         // ---- background reads -----------------------------------------------------------------
 
         /// <summary>
-        /// One FIFO thread for list reads. At most one bridge read connection exists at a time, so a burst of
-        /// searches cannot pile connections up and replies leave in request order. A job must never touch
-        /// ClipboardStore, the UI-thread <see cref="MetaReader"/> or any WPF object.
-        /// </summary>
-        internal sealed class ReadQueue : IDisposable
-        {
-            readonly BlockingCollection<Action> _jobs = new BlockingCollection<Action>();
-            readonly Thread _thread;
-
-            public ReadQueue()
-            {
-                _thread = new Thread(Run) { IsBackground = true, Name = "Clip bridge reads" };
-                _thread.Start();
-            }
-
-            public void Post(Action job)
-            {
-                try { _jobs.Add(job); }
-                catch (InvalidOperationException) { } // queue closed during shutdown: the browser has no reader left
-            }
-
-            public void Dispose() => _jobs.CompleteAdding();
-
-            void Run()
-            {
-                foreach (var job in _jobs.GetConsumingEnumerable())
-                {
-                    try { job(); }
-                    catch (Exception) { } // each job reports its own failure; the only reader thread must survive
-                }
-            }
-        }
-
-        /// <summary>
         /// Read-only and unpooled: WAL lets it run beside the store's writer, and a fresh handle can never point
         /// at a file that a corruption recovery has renamed aside.
         /// </summary>
@@ -78,16 +44,19 @@ namespace Clip.Host
             return conn;
         }
 
+        /// <summary>Rows one reply may carry; a longer list is read as consecutive offset pages (host.ts loops).</summary>
+        internal const int PageMax = 1000;
+
         /// <summary>
-        /// Rows + badges + tags for one page. Main history is the newest Config.MaxItems rows, the same scope
+        /// Rows + badges + tags for one page. Main history is the newest MainHistoryLimit(MaxItems) rows, the same scope
         /// <see cref="ReadSearch"/> searches; a tab is exempt from the cap and pages all of its items.
         /// </summary>
         internal static PageResult ReadPage(string dbPath, long pinnedTabId, int maxItems, long? tabId,
             int offset, int limit, string query, int total)
         {
             offset = Math.Max(0, offset);
-            limit = Math.Clamp(limit, 1, 500);
-            int cap = Math.Max(1, maxItems);
+            limit = Math.Clamp(limit, 1, PageMax);
+            int cap = ClipboardStore.MainHistoryLimit(maxItems);
 
             using var conn = OpenRead(dbPath);
             List<ClipboardItem> rows;
@@ -117,14 +86,14 @@ namespace Clip.Host
             int offset, int limit, string query)
         {
             offset = Math.Max(0, offset);
-            limit = Math.Clamp(limit, 1, 500);
+            limit = Math.Clamp(limit, 1, PageMax);
 
             var q = ClipSearch.Parse(query);
             using var conn = OpenRead(dbPath);
             // Tabs are exempt from the history cap, so a container searches all of its items.
             var all = tabId.HasValue
                 ? ClipboardStore.ReadTabItems(conn, -1, tabId.Value)
-                : ClipboardStore.ReadRecent(conn, Math.Max(1, maxItems));
+                : ClipboardStore.ReadRecent(conn, ClipboardStore.MainHistoryLimit(maxItems));
 
             bool byTag = q.Include.Length > 0 || q.Exclude.Length > 0;
             var meta = byTag ? ReadMeta(conn, all.Select(r => r.Id).ToList()) : null;
@@ -135,7 +104,7 @@ namespace Clip.Host
             if (terms.Count > 0 && all.Exists(r => r.IsTruncated))
             {
                 var ids = ClipboardStore.ReadTailMatches(conn, terms.ConvertAll(t => t.Text),
-                    tabId.HasValue ? -1 : Math.Max(1, maxItems), tabId);
+                    tabId.HasValue ? -1 : ClipboardStore.MainHistoryLimit(maxItems), tabId);
                 for (int i = 0; i < terms.Count; i++) terms[i].Ids = ids[i];
             }
             // The tag half of the query, with no terms, so it reuses ClipSearch's tag rules alone. Unknown
@@ -253,142 +222,6 @@ namespace Clip.Host
                 RemainingChars = (int)Math.Min(int.MaxValue, row.RemainingChars),
                 SizeBytes = row.SizeBytes
             };
-        }
-
-        // ---- single-row background reads ----------------------------------------------------
-
-        /// <summary>
-        /// One-row reads for getItem/getThumb/getImage/getItemPreview, on the read thread with their own
-        /// read-only connection. These used to run on the UI thread (blob load + base64 on every Images-tile
-        /// scroll), hitching input; now only the finished string posts back.
-        /// </summary>
-        internal static string ReadTextAt(string dbPath, long id)
-        {
-            using var conn = OpenRead(dbPath);
-            using var cmd = conn.CreateCommand();
-            cmd.CommandText = "SELECT text FROM items WHERE id = $id";
-            cmd.Parameters.AddWithValue("$id", id);
-            return cmd.ExecuteScalar() as string;
-        }
-
-        internal static (string html, string rtf) ReadRichAt(string dbPath, long id)
-        {
-            using var conn = OpenRead(dbPath);
-            using var cmd = conn.CreateCommand();
-            cmd.CommandText = "SELECT html, rtf FROM items WHERE id = $id";
-            cmd.Parameters.AddWithValue("$id", id);
-            using var r = cmd.ExecuteReader();
-            return r.Read()
-                ? (r.IsDBNull(0) ? null : r.GetString(0), r.IsDBNull(1) ? null : r.GetString(1))
-                : (null, null);
-        }
-
-        internal static byte[] ReadThumbAt(string dbPath, long id)
-        {
-            using var conn = OpenRead(dbPath);
-            using var cmd = conn.CreateCommand();
-            cmd.CommandText = "SELECT thumb FROM items WHERE id = $id";
-            cmd.Parameters.AddWithValue("$id", id);
-            using var r = cmd.ExecuteReader();
-            return r.Read() && !r.IsDBNull(0) ? (byte[])r.GetValue(0) : null;
-        }
-
-        internal static (string kind, byte[] image) ReadImageAt(string dbPath, long id)
-        {
-            using var conn = OpenRead(dbPath);
-            using var cmd = conn.CreateCommand();
-            cmd.CommandText = "SELECT kind, image FROM items WHERE id = $id";
-            cmd.Parameters.AddWithValue("$id", id);
-            using var r = cmd.ExecuteReader();
-            return r.Read()
-                ? (r.IsDBNull(0) ? null : r.GetString(0), r.IsDBNull(1) ? null : (byte[])r.GetValue(1))
-                : (null, null);
-        }
-
-        // ---- list metadata --------------------------------------------------------------------
-
-        internal sealed class ItemMeta
-        {
-            public bool HasHtml;
-            public bool HasRtf;
-            public List<string> Formats;
-        }
-
-        /// <summary>
-        /// SQLite allows 32 766 bound variables per statement, so ids are asked for in chunks; 500 measured
-        /// 47.5 ms for 10 000 ids against 206 ms in one statement, and never trips the limit.
-        /// </summary>
-        const int MetaChunk = 500;
-
-        static bool _metaFailureLogged;
-
-        /// <summary>
-        /// Format names and presences without Core changes or payload blobs. A failed chunk logs once and returns
-        /// the rows already loaded: one bad chunk must not erase every badge on the page (AUDIT).
-        /// </summary>
-        internal static Dictionary<long, ItemMeta> ReadMeta(SqliteConnection conn, List<long> ids)
-        {
-            var map = new Dictionary<long, ItemMeta>();
-            for (int start = 0; start < ids.Count; start += MetaChunk)
-            {
-                try
-                {
-                    using var cmd = conn.CreateCommand();
-                    var names = new List<string>(Math.Min(MetaChunk, ids.Count - start));
-                    for (int i = start; i < ids.Count && i < start + MetaChunk; i++)
-                    {
-                        names.Add("$p" + i);
-                        cmd.Parameters.AddWithValue(names[names.Count - 1], ids[i]);
-                    }
-                    cmd.CommandText = $@"
-SELECT i.id,
-       CASE WHEN i.html IS NOT NULL AND i.html <> '' THEN 1 ELSE 0 END,
-       CASE WHEN i.rtf IS NOT NULL AND i.rtf <> '' THEN 1 ELSE 0 END,
-       (SELECT group_concat(f.fmt, char(31)) FROM item_formats f WHERE f.item_id = i.id)
-FROM items i WHERE i.id IN ({string.Join(",", names)})";
-                    using var r = cmd.ExecuteReader();
-                    while (r.Read())
-                    {
-                        map[r.GetInt64(0)] = new ItemMeta
-                        {
-                            HasHtml = r.GetInt32(1) != 0,
-                            HasRtf = r.GetInt32(2) != 0,
-                            Formats = r.IsDBNull(3)
-                                ? new List<string>()
-                                : r.GetString(3).Split('\u001f', StringSplitOptions.RemoveEmptyEntries).ToList()
-                        };
-                    }
-                }
-                catch (Exception ex)
-                {
-                    if (!_metaFailureLogged)
-                    {
-                        _metaFailureLogged = true;
-                        Trace.WriteLine("Clip: item metadata failed; badges are partial for this reply. " + ex.Message);
-                    }
-                    return map;
-                }
-            }
-            return map;
-        }
-
-        /// <summary>
-        /// Metadata for the single-row getItem call, on a connection that is opened and closed inside the call.
-        /// A persistent read-only handle would block ClipboardStore's recovery rename on Windows (File.Move fails
-        /// while SQLite holds the file), and would then point at the renamed file. With no handle held between
-        /// calls, the next call always opens whatever file is current (AUDIT P1).
-        /// </summary>
-        internal static Dictionary<long, ItemMeta> ReadMetaAt(string dbPath, List<long> ids)
-        {
-            try
-            {
-                using var conn = OpenRead(dbPath);
-                return ReadMeta(conn, ids);
-            }
-            catch (Exception)
-            {
-                return new Dictionary<long, ItemMeta>(); // badges are cosmetic; getItem still returns the body
-            }
         }
 
         // ---- copy (the existing list's Copy path) ----------------------------------------------

@@ -26,7 +26,7 @@ namespace Clip.UI
         const double EdgeGap = 12;
         // The narrowest a short toast can get; content decides between this and the configured cap.
         const double ToastMinWidth = 240;
-        // Image-toast decode cap, in pixels: the 2.5x box is ~1050 DIP wide, so 1600 stays sharp to
+        // Image-toast decode cap, in pixels: the 1.5x box is ~630 DIP wide, so 1600 stays sharp to
         // 150 % DPI while a 4K screenshot decodes ~6x fewer pixels. Full-res decode + GPU upload on
         // the UI thread froze the toast (black flash, late dismiss) on every screenshot copy.
         const int ToastImageDecodePx = 1600;
@@ -88,7 +88,8 @@ namespace Clip.UI
             }
         }
 
-        public void ShowFor(ClipboardItem item)
+        /// <param name="preview">Image copies: a frozen bitmap already at toast size, prepared off the UI thread.</param>
+        public void ShowFor(ClipboardItem item, BitmapSource preview = null)
         {
             if (SwallowBurstEcho(SignatureOf(item))) return;
             var n = _cfg.Notification;
@@ -114,15 +115,23 @@ namespace Clip.UI
             bool image = item.Kind == "image";
             // The toast shows the full image, not the 96px list thumbnail, so a screenshot
             // renders sharp at the toast's ~230 DIP height instead of a tiny 96px stamp.
-            byte[] preview = item.Image ?? item.Thumb;
-            bool hasThumb = image && preview != null && preview.Length > 0;
+            byte[] bytes = item.Image ?? item.Thumb;
+            bool hasThumb = image && ((preview != null) || (bytes != null && bytes.Length > 0));
 
             if (hasThumb)
             {
                 try
                 {
+                    if (preview != null)
+                    {
+                        ThumbImg.Source = preview;
+                        ThumbImg.Visibility = Visibility.Visible;
+                        Body.Visibility = Visibility.Collapsed;
+                        Present();
+                        return;
+                    }
                     var thumb = new BitmapImage();
-                    using (var ms = new MemoryStream(preview))
+                    using (var ms = new MemoryStream(bytes))
                     {
                         thumb.BeginInit();
                         thumb.CacheOption = BitmapCacheOption.OnLoad;
@@ -317,7 +326,7 @@ namespace Clip.UI
 
             double capW = Math.Min(n.Width, target.DipWidth - EdgeGap * 2);
             double capH = Math.Min(n.Height, target.DipHeight - EdgeGap * 2);
-            // Image toasts get the 2.5x box; the window itself must use the image
+            // Image toasts get the 1.5x box; the window itself must use the image
             // caps too, or the enlarged MaxWidth/MaxHeight below would be clipped
             // back to the text size by the Height/Width math underneath.
             double boxW = capW, boxH = capH;

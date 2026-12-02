@@ -1,0 +1,164 @@
+using System;
+using System.IO;
+using System.Security.Cryptography;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using Clip.Interop;
+
+namespace Clip.Core
+{
+    internal sealed partial class CaptureService
+    {
+        // Research: reject before decoding anything a bomb could allocate. Format name lives with
+        // the clipboard code that reads and writes it (ClipboardFormats.PngFormat).
+        const long MaxPixels = 50_000_000;
+        const int MaxDimension = 16384;
+        const int ThumbMaxPx = 96;
+        // Toast preview size, larger side in pixels: the image toast box is ~630 DIP, so 1600 stays sharp to 150 % DPI.
+        const int ToastMaxPx = 1600;
+
+        /// <summary>
+        /// Inside the open clipboard session: the PNG (preferred) or the DIB as a .bmp image, copied out and nothing else.
+        /// Refusals are decided from declared sizes and the DIB header, before any pixel is touched. Null = nothing to store.
+        /// </summary>
+        byte[] ReadImageBytes()
+        {
+            long png = ClipboardFormats.SizeOpen(ClipboardFormats.PngId());
+            if (png > 0)
+            {
+                if (png > _cfg.MaxImageBytes)
+                {
+                    Skipped?.Invoke($"Image skipped: {Megabytes(png)} MB over the {Megabytes(_cfg.MaxImageBytes)} MB limit");
+                    return null;
+                }
+                var bytes = ClipboardFormats.ReadOpen(ClipboardFormats.PngId());
+                if (HasPngSignature(bytes)) return bytes;
+            }
+            if (ClipboardFormats.SizeOpen(ClipboardFormats.DibId) <= 0) return null; // intentional: the clipboard holds no image
+            var dib = ClipboardFormats.ReadOpen(ClipboardFormats.DibId);
+            if (!DibFile.TryDimensions(dib, out int w, out int h)) { Skipped?.Invoke("Image skipped: unreadable image"); return null; }
+            if (w > MaxDimension || h > MaxDimension || (long)w * h > MaxPixels) { Skipped?.Invoke("Image skipped: too large"); return null; }
+            var bmp = DibFile.ToBmp(dib);
+            if (bmp == null) Skipped?.Invoke("Image skipped: unreadable image");
+            return bmp;
+        }
+
+        /// <summary>
+        /// Off the clipboard: decode once, then PNG (for a DIB), 96 px thumb, SHA-256 and the frozen toast bitmap at toast size.
+        /// The toast never decodes a full-size PNG on the UI thread. Null when the image is refused (the reason is raised).
+        /// </summary>
+        ClipboardItem BuildImage(byte[] raw, out BitmapSource toast)
+        {
+            toast = null;
+            long start = System.Diagnostics.Stopwatch.GetTimestamp();
+            byte[] png = raw;
+            if (HasPngSignature(raw) && HeaderTooLarge(raw, out var reason)) { Skipped?.Invoke(reason); return null; }
+            var src = DecodePng(raw);
+            if (src == null) { Skipped?.Invoke("Image skipped: unreadable image"); return null; }
+            if (!HasPngSignature(raw))
+            {
+                png = EncodePng(src);
+                if (!WithinLimit(png, _cfg.MaxImageBytes))
+                {
+                    Skipped?.Invoke($"Image skipped: {Megabytes(png?.Length ?? 0)} MB over the {Megabytes(_cfg.MaxImageBytes)} MB limit");
+                    return null;
+                }
+            }
+            var (app, title) = ForegroundApp.Get();
+            var item = new ClipboardItem
+            {
+                Kind = "image",
+                Image = png,
+                Thumb = EncodePng(Thumbnail(src, ThumbMaxPx)) ?? png,
+                ImageHash = Convert.ToHexString(SHA256.HashData(png)),
+                AppName = app,
+                WindowTitle = title,
+                CapturedAt = ClipboardItem.Stamp(),
+                SizeBytes = png.Length
+            };
+            toast = ToastBitmap(src);
+            DiagLog.Write("capture", $"image build (decode/encode/thumb/hash/toast bitmap) in {DiagLog.Ms(start)} ms");
+            return item;
+        }
+
+        /// <summary>Pixels cached at toast size and frozen: the lazy scale would otherwise decode the full image on the UI thread at render.</summary>
+        static BitmapSource ToastBitmap(BitmapSource src)
+        {
+            var small = Thumbnail(src, ToastMaxPx);
+            if (small == null) return null;
+            var cached = new CachedBitmap(small, BitmapCreateOptions.None, BitmapCacheOption.OnLoad);
+            cached.Freeze();
+            return cached;
+        }
+
+        internal static bool WithinLimit(byte[] png, long maxBytes) => png != null && png.Length <= maxBytes;
+
+        /// <summary>Header check only: BitmapDecoder with no caching reads the frame size without decoding pixels.</summary>
+        internal static bool HeaderTooLarge(byte[] png, out string reason)
+        {
+            reason = null;
+            try
+            {
+                using var ms = new MemoryStream(png);
+                var decoder = BitmapDecoder.Create(ms, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None);
+                var frame = decoder.Frames[0];
+                if (frame.PixelWidth > MaxDimension || frame.PixelHeight > MaxDimension ||
+                    (long)frame.PixelWidth * frame.PixelHeight > MaxPixels)
+                {
+                    reason = "Image skipped: too large";
+                    return true;
+                }
+            }
+            catch
+            {
+                reason = "Image skipped: unreadable image";
+                return true;
+            }
+            return false;
+        }
+
+        static bool HasPngSignature(byte[] bytes) =>
+            bytes != null && bytes.Length >= 8 &&
+            bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47;
+
+        /// <summary>Decodes PNG or BMP bytes to a frozen bitmap; null when they are not an image.</summary>
+        static BitmapSource DecodePng(byte[] bytes)
+        {
+            try
+            {
+                using var ms = new MemoryStream(bytes);
+                var bmp = new BitmapImage();
+                bmp.BeginInit();
+                bmp.CacheOption = BitmapCacheOption.OnLoad;
+                bmp.StreamSource = ms;
+                bmp.EndInit();
+                bmp.Freeze();
+                return bmp;
+            }
+            catch { return null; } // not a decodable image; the caller treats it as "no image"
+        }
+
+        internal static byte[] EncodePng(BitmapSource src)
+        {
+            if (src == null) return null;
+            var enc = new PngBitmapEncoder();
+            enc.Frames.Add(BitmapFrame.Create(src));
+            using var ms = new MemoryStream();
+            enc.Save(ms);
+            return ms.ToArray();
+        }
+
+        /// <summary>Aspect-preserving downscale so the LARGER dimension fits max; never upscales.</summary>
+        internal static BitmapSource Thumbnail(BitmapSource src, int max)
+        {
+            if (src == null || src.PixelWidth <= 0 || src.PixelHeight <= 0) return null;
+            if (src.CanFreeze) src.Freeze();
+            int larger = Math.Max(src.PixelWidth, src.PixelHeight);
+            if (larger <= max) return src;
+            double scale = (double)max / larger;
+            var scaled = new TransformedBitmap(src, new ScaleTransform(scale, scale));
+            scaled.Freeze();
+            return scaled;
+        }
+    }
+}

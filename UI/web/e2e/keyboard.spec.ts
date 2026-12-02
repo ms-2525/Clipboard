@@ -171,6 +171,25 @@ test('Ctrl+1..Ctrl+9 paste the visible row; a bare digit is search text', async 
   await expect(toast(page)).toContainText('Copied instead')
 })
 
+test('Ctrl+C copies the selected clip and hides for a manual paste; search text keeps native copy', async ({
+  page,
+}) => {
+  // The list owns the keys: Ctrl+C on a row copies it and hides, so Ctrl+V pastes it by hand.
+  await selectedRow(page).focus()
+  const hides = () => page.evaluate(() => (window as unknown as { __mockHideCalls?: number }).__mockHideCalls ?? 0)
+  const before = await hides()
+  await page.keyboard.press('Control+c')
+  await expect.poll(hides).toBe(before + 1)
+
+  // Typing a query puts the caret in the search box: there Ctrl+C stays a native text copy.
+  await page.keyboard.type('stripe', { delay: 40 })
+  await expect(search(page)).toHaveValue('stripe')
+  const during = await hides()
+  await page.keyboard.press('Control+c')
+  await page.waitForTimeout(300)
+  expect(await hides()).toBe(during)
+})
+
 test('F2 opens and closes a clean editor without a prompt', async ({ page }) => {
   await page.keyboard.press('F2')
   await expect(page.locator('.editor-overlay')).toBeVisible()

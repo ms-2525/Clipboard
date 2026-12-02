@@ -11,7 +11,7 @@ namespace Clip.Interop
     /// Snapshots every HGLOBAL clipboard format so a paste can hand the target app exactly what it
     /// originally got (Excel Biff12, Word RTF/HTML, browser HTML, ...). No per-app special cases.
     /// </summary>
-    internal static class ClipboardFormats
+    internal static partial class ClipboardFormats
     {
         // Standard, pre-registered ids that carry real data. Names follow Ditto's format list. The names
         // matter twice: a known id is read, and a budget/read refusal can name what was not kept instead of
@@ -41,12 +41,16 @@ namespace Clip.Interop
 
         internal const string PngFormat = "PNG";
 
-        // One home for the clipboard-busy retry budget, shared by both loops below.
-        // No Thread.Sleep: every caller here runs on the UI thread, and sleeping it 150 ms per call is
-        // exactly the hitch a copy burst shows as a frozen popup. Retries are immediate; a clipboard that
-        // stays locked across the whole window falls back to the capture's debounce retry (100 ms later on
-        // a fresh tick) or the paste path's explicit error, neither of which blocks input.
+        // The read side (capture snapshot) retries immediately and never sleeps: it runs on the UI thread and
+        // falls back to the capture's own debounce retry.
         const int RetryAttempts = 5;
+
+        /// <summary>
+        /// The write side's waits between attempts: short first (a competing reader usually lets go within a few
+        /// ms), 500 ms in total. Our own capture snapshot can hold the clipboard open while Excel renders, so five
+        /// immediate retries (a few microseconds) used to lose a paste that a wait of 100 ms would have saved.
+        /// </summary>
+        internal static readonly int[] RetryDelaysMs = { 5, 10, 20, 40, 80, 120, 225 };
 
         /// <summary>
         /// OLE plumbing that no read of ours consumes, and which is expensive to ask for: a producer
@@ -110,9 +114,15 @@ namespace Clip.Interop
         /// </summary>
         public static List<(string fmt, byte[] bytes)> Snapshot(long maxBytes, List<string> dropped = null, IEnumerable<string> ignored = null)
         {
-            var result = new List<(string fmt, byte[] bytes)>();
             if (!OpenWithRetry()) return null; // clipboard stayed locked for the whole window
-            try
+            try { return SnapshotOpen(maxBytes, dropped, ignored); }
+            finally { CloseClipboard(); }
+        }
+
+        /// <summary>The snapshot body for a caller that already holds the clipboard open (the capture thread's one session).</summary>
+        internal static List<(string fmt, byte[] bytes)> SnapshotOpen(long maxBytes, List<string> dropped, IEnumerable<string> ignored)
+        {
+            var result = new List<(string fmt, byte[] bytes)>();
             {
                 long total = 0;
                 var skip = ignored != null
@@ -147,7 +157,6 @@ namespace Clip.Interop
                     result.Add((name, bytes));
                 }
             }
-            finally { CloseClipboard(); }
             return result;
         }
 
@@ -219,9 +228,23 @@ namespace Clip.Interop
                 }))
                 return false;
 
-            // Prove the write landed where the caller expects it.
-            try { return System.Windows.Clipboard.ContainsData(expected) || IsFormatOnClipboard(expected); }
-            catch (COMException) { return true; } // another app took the clipboard right after our write
+            // Prove the write landed where the caller expects it. No clipboard open and no OLE call: neither can sleep or fail.
+            return IsPresent(expected);
+        }
+
+        /// <summary>Is the named format on the clipboard right now? A pure availability query: no open, no wait.</summary>
+        static bool IsPresent(string fmt)
+        {
+            uint id = FormatId(fmt);
+            return id != 0 && IsClipboardFormatAvailable(id);
+        }
+
+        /// <summary>One open/close probe, no waiting: false while another process owns the clipboard.</summary>
+        internal static bool IsFree()
+        {
+            if (!OpenClipboard(IntPtr.Zero)) return false;
+            CloseClipboard();
+            return true;
         }
 
         /// <summary>
@@ -283,32 +306,27 @@ namespace Clip.Interop
             return NativeMethods.RegisterClipboardFormat(name);
         }
 
-        /// <summary>Is a format currently on the clipboard? Used to confirm a raw write landed.</summary>
-        static bool IsFormatOnClipboard(string fmt)
-        {
-            uint id = FormatId(fmt);
-            if (id == 0) return false;
-            if (!OpenWithRetry()) return false;
-            try { return GetClipboardData(id) != IntPtr.Zero; }
-            finally { CloseClipboard(); }
-        }
-
         /// <summary>
         /// The one home for the clipboard-busy policy: another process owning the clipboard rejects a write for a few
-        /// ms. False after the window, leaving the previous clipboard content in place.
+        /// ms. Waits <see cref="RetryDelaysMs"/> between attempts (500 ms in all) and logs each retry; false after the
+        /// window, leaving the previous clipboard content in place. Async callers probe with <see cref="IsFree"/> first.
         /// </summary>
         internal static bool WithClipboardRetry(Action set)
         {
-            for (int attempt = 0; attempt < RetryAttempts; attempt++)
+            for (int attempt = 0; ; attempt++)
             {
                 try
                 {
                     set();
                     return true;
                 }
-                catch (COMException) { } // still owned by another process: the next immediate attempt, then give up
+                catch (COMException ex)
+                {
+                    if (attempt >= RetryDelaysMs.Length) return false;
+                    DiagLog.Write("clipboard", $"write retry {attempt + 1}/{RetryDelaysMs.Length} in {RetryDelaysMs[attempt]} ms: {ex.Message}");
+                    System.Threading.Thread.Sleep(RetryDelaysMs[attempt]);
+                }
             }
-            return false;
         }
 
         /// <summary>
@@ -321,14 +339,7 @@ namespace Clip.Interop
             // in our own 5x loop could freeze the UI thread for ~10 s while another app holds the clipboard.
             try { set(); }
             catch (COMException) { return false; } // still owned by another process after WPF's own retries
-            try
-            {
-                return System.Windows.Clipboard.ContainsData(expectedFormat);
-            }
-            catch (COMException)
-            {
-                return true; // another app took the clipboard right after our successful write: the write itself landed
-            }
+            return IsPresent(expectedFormat);
         }
 
         /// <summary>The clipboard's change counter: lets the capture hook prove a write was Clip's own.</summary>

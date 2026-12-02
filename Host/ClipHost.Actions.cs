@@ -1,9 +1,11 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
+using System.Threading.Tasks;
 using System.Windows.Threading;
 using Clip.Core;
 using Clip.Interop;
@@ -111,83 +113,172 @@ namespace Clip.Host
 
         // ---- paste ------------------------------------------------------------
 
+        /// <summary>The reply's tail for every failure after the clip reached the clipboard: the owner can finish by hand.</summary>
+        const string OnClipboardNote = " The clip is on the clipboard: press Ctrl+V in that app.";
+
+        const int FocusBudgetMs = 1500;
+        const int ModifierReleaseBudgetMs = 1000;
+
         /// <summary>
-        /// Hides the shell, waits for the window that had focus before Clip to own it again, then restores the
-        /// clip and injects Ctrl+V. The wait is a DispatcherTimer, so the page keeps painting while it runs.
+        /// Paste, in the only order that survives a slow machine: (1) read the clip off the UI thread, (2) put it on
+        /// the clipboard while Clip still owns focus, fully committed, (3) hide the shell, (4) wait until the old app is
+        /// in front with a focus window and no modifier is held, (5) send Ctrl+V. After step 3 there is no clipboard
+        /// work left, so nothing between the hide and the chord can fail on a locked clipboard. A failure at any step
+        /// leaves the clip on the clipboard when step 2 had passed, brings the shell back and replies with the reason,
+        /// which the page shows as a toast (the shell is visible again, so the owner sees it).
         /// </summary>
         void BeginPaste(string id, JsonElement p)
         {
-            ClipboardItem item;
+            long begun = Stopwatch.GetTimestamp();
+            long clipId;
             bool plain;
             try
             {
-                long clipId = Long(p, "id");
+                clipId = Long(p, "id");
                 plain = Bool(p, "plain");
-                item = ReadFullItem(_dbPath, clipId);
-                if (item == null) throw new ArgumentException("no clip with id " + clipId);
-                // Refused while the shell is still visible: a plain paste of an empty body would paste nothing.
-                if (plain && string.IsNullOrEmpty(item.Text))
-                    throw new InvalidOperationException(NoPlainTextError);
             }
             catch (Exception ex)
             {
+                DiagLog.Write("paste", "REFUSED before focus change: " + ex.Message);
                 Reply(Ok(id, new { pasted = false, error = ex.Message }));
                 return;
             }
-
-            IntPtr target = _returnTarget();
-            if (target == IntPtr.Zero || !IsWindow(target))
+            // A second Enter while the first paste is still being prepared would hide, focus and send twice.
+            if (_pasteBusy)
             {
-                Reply(Ok(id, new { pasted = false, error = "No target app to paste into. Open Clip over the app first." }));
+                DiagLog.Write("paste", "REFUSED: the previous paste is still running");
+                Reply(Ok(id, new { pasted = false, error = "The previous paste is still running." }));
                 return;
             }
-
-            if (BlockedByElevation(target))
-            {
-                _show(); // the shell is still open; bring it back rather than leaving the user in a dead app
-                Reply(Ok(id, new { pasted = false, error = ElevatedPasteError }));
-                return;
-            }
-
-            _hide();
-            int tries = 0;
-            var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
-            timer.Tick += (s, e) =>
-            {
-                if (Foreground(target))
-                {
-                    timer.Stop();
-                    PasteNow(id, item, plain);
-                    return;
-                }
-                if (++tries >= 3)
-                {
-                    timer.Stop();
-                    _show();
-                    Reply(Ok(id, new { pasted = false, error = FocusError(target) }));
-                }
-            };
-            timer.Start();
+            _pasteBusy = true;
+            // Sampled now, while the shell still owns the foreground: this is the app Enter pastes into.
+            _ = PasteAsync(id, clipId, plain, _returnTarget(), _dbPath, begun);
         }
 
-        /// <summary>The clipboard write that injects the paste; the old app's one call, no reimplementation.</summary>
-        void PasteNow(string id, ClipboardItem item, bool plain)
+        /// <summary>UI thread only: true from the Enter until the paste has been sent or has failed.</summary>
+        bool _pasteBusy;
+
+        async Task PasteAsync(string id, long clipId, bool plain, IntPtr target, string db, long begun)
         {
+            bool hidden = false;
+            bool onClipboard = false;
+            void Fail(string message)
+            {
+                DiagLog.Write("paste", $"FAILED ({DiagLog.Ms(begun)} ms since Enter): {message}");
+                if (hidden) _show(); // a toast on a hidden page is invisible
+                Reply(Ok(id, new { pasted = false, error = message }));
+            }
+
             try
             {
-                uint seq = plain ? PasteInjector.CopyAndPastePlain(item) : PasteInjector.CopyAndPaste(item);
+                // The read (and an image's DIB decode) of a 25,000-row table or a photo runs off the UI thread.
+                var (item, dib) = await Task.Run(() =>
+                {
+                    var row = ReadFullItem(db, clipId);
+                    return (row, row?.Kind == "image" && !plain ? PasteInjector.BuildDib(row.Image) : null);
+                });
+                if (item == null) { Fail("no clip with id " + clipId); return; }
+                // Refused while the shell is still visible: a plain paste of an empty body would paste nothing.
+                if (plain && string.IsNullOrEmpty(item.Text)) { Fail(NoPlainTextError); return; }
+                DiagLog.Write("paste", $"start id {item.Id} {item.Kind}{(plain ? " (plain)" : "")}, {item.SizeBytes:N0} bytes, " +
+                    $"{item.Formats?.Count ?? 0} formats -> target {Describe(target)}; read {DiagLog.Ms(begun)} ms");
+
+                uint seq = await WriteClipboardAsync(item, plain, dib, "paste");
+                onClipboard = true;
                 SuppressCapture?.Invoke(seq);
+                DiagLog.Write("paste", $"clipboard written (sequence {seq}) {DiagLog.Ms(begun)} ms since Enter");
+
+                if (target == IntPtr.Zero || !IsWindow(target)) { Fail("No target app to paste into." + OnClipboardNote); return; }
+                if (BlockedByElevation(target)) { Fail(ElevatedPasteError); return; }
+
+                _hide();
+                hidden = true;
+                if (!await ModifiersReleasedAsync(ModifierReleaseBudgetMs))
+                    DiagLog.Write("paste", "a modifier is still held after " + ModifierReleaseBudgetMs + " ms: its key-up goes with the chord");
+                if (!await FocusReadyAsync(target, FocusBudgetMs))
+                {
+                    Fail(FocusError(target) + OnClipboardNote + " Foreground is " + Describe(NativeMethods.GetForegroundWindow()) + ".");
+                    return;
+                }
+
+                PasteInjector.SendPaste();
+                DiagLog.Write("paste", $"Ctrl+V sent: {DiagLog.Ms(begun)} ms since Enter");
                 TouchAndNotify(item.Id);
                 Reply(Ok(id, new { pasted = true }));
+                CheckPasteLanded(target, seq);
             }
             catch (Exception ex)
             {
-                _show(); // the page's toast is invisible while the shell is hidden
-                // SendInput's own refusal carries a precise message; anything else is the clipboard write.
-                string message = ex is InvalidOperationException && ex.Message == PasteInjector.PasteBlockedError
-                    ? ex.Message
-                    : PasteInjector.ClipboardWriteError;
-                Reply(Ok(id, new { pasted = false, error = message }));
+                // SendInput's own refusal carries a precise message; anything else is named by its type in the log.
+                DiagLog.Write("paste", $"EXCEPTION {ex.GetType().Name}: {ex.Message}");
+                Fail(ex is InvalidOperationException ? ex.Message + (onClipboard ? OnClipboardNote : "") : PasteInjector.ClipboardWriteError);
+            }
+            finally { _pasteBusy = false; }
+        }
+
+        /// <summary>
+        /// Writes the clip, waiting out a busy clipboard instead of failing on it (Excel renders for a while with our
+        /// own capture snapshot holding it open). Probes first so WPF's own 1 s sleeping retry is never entered; waits
+        /// <see cref="ClipboardFormats.RetryDelaysMs"/> (500 ms in all) without blocking the UI thread; logs every retry.
+        /// Throws <see cref="PasteInjector.ClipboardWriteError"/> when the window is spent.
+        /// </summary>
+        static async Task<uint> WriteClipboardAsync(ClipboardItem item, bool plain, byte[] dib, string area)
+        {
+            var delays = ClipboardFormats.RetryDelaysMs;
+            for (int attempt = 0; ; attempt++)
+            {
+                string why;
+                if (!ClipboardFormats.IsFree()) why = "clipboard is held by another app";
+                else
+                {
+                    try { return PasteInjector.WriteClipboard(item, plain, dib); }
+                    catch (InvalidOperationException ex) when (ex.Message == PasteInjector.ClipboardWriteError) { why = "write did not land"; }
+                }
+                if (attempt >= delays.Length) throw new InvalidOperationException(PasteInjector.ClipboardWriteError);
+                DiagLog.Write(area, $"clipboard retry {attempt + 1}/{delays.Length} in {delays[attempt]} ms: {why}");
+                await Task.Delay(delays[attempt]);
+            }
+        }
+
+        /// <summary>Alt (or Ctrl/Shift) from the hotkey can still be physically down: wait for the release, never fake it.</summary>
+        static async Task<bool> ModifiersReleasedAsync(int budgetMs)
+        {
+            long start = Stopwatch.GetTimestamp();
+            while (PasteInjector.ModifiersHeld())
+            {
+                if (DiagLog.Ms(start) >= budgetMs) return false;
+                await Task.Delay(10);
+            }
+            return true;
+        }
+
+        /// <summary>
+        /// True once the target is in front and its thread has a focus window (a deterministic check, not a settle
+        /// guess). An app that is in front but reports no focus window (a frame host whose control lives on another
+        /// thread) gets the chord after a short grace instead of the full budget.
+        /// </summary>
+        static async Task<bool> FocusReadyAsync(IntPtr target, int budgetMs)
+        {
+            const int NoFocusWindowGraceMs = 150;
+            long start = Stopwatch.GetTimestamp();
+            long frontSince = 0;
+            for (int polls = 1; ; polls++)
+            {
+                bool inFront = ForegroundApp.Force(target);
+                if (!inFront) frontSince = 0;
+                else if (frontSince == 0) frontSince = Stopwatch.GetTimestamp();
+                bool focused = inFront && ForegroundApp.HasFocusWindow(target);
+                if (focused || (inFront && DiagLog.Ms(frontSince) >= NoFocusWindowGraceMs))
+                {
+                    DiagLog.Write("paste", $"target ready after {polls} poll(s), {DiagLog.Ms(start)} ms{(focused ? "" : " (in front, no focus window reported)")}");
+                    return true;
+                }
+                if (DiagLog.Ms(start) >= budgetMs)
+                {
+                    DiagLog.Write("paste", $"target never took focus after {polls} polls, {DiagLog.Ms(start)} ms");
+                    return false;
+                }
+                await Task.Delay(10);
             }
         }
 
@@ -199,22 +290,32 @@ namespace Clip.Host
         /// </summary>
         public void PasteLatestPlain()
         {
-            ClipboardItem item;
+            using var step = DiagLog.Step("plainhotkey", "global plain-text paste", 0);
+            DiagLog.Write("plainhotkey", $"{_cfg.HotkeyPlain} pressed");
+            string text;
+            long newestId = 0;
             try
             {
                 // Over the history text limit: refuse before GetText copies hundreds of MB from Excel.
-                if (LargeClipPolicy.IsTooLargePeek(ClipboardFormats.PeekUnicodeTextBytes(), _cfg.MaxTextBytes)) return;
-                string text = System.Windows.Clipboard.GetText();
+                if (LargeClipPolicy.IsTooLargePeek(ClipboardFormats.PeekUnicodeTextBytes(), _cfg.MaxTextBytes))
+                {
+                    DiagLog.Write("plainhotkey", "NOT pasted: clipboard text over the size limit");
+                    return;
+                }
+                text = System.Windows.Clipboard.GetText();
                 // A file copied in Explorer has no text: paste its path(s), same join as the stored "files" row.
                 if (string.IsNullOrEmpty(text) && System.Windows.Clipboard.ContainsFileDropList())
                     text = string.Join(Environment.NewLine, System.Windows.Clipboard.GetFileDropList().Cast<string>());
-                if (string.IsNullOrEmpty(text)) return;
-                var recent = _store.GetRecent(1);
-                item = recent.Count > 0 ? ReadFullItem(_dbPath, recent[0].Id) : null;
-                // The newest row is this same copy: reuse it so it is touched to the top; otherwise paste the text alone.
-                if (item == null || item.Text != text) item = new ClipboardItem { Kind = "text", Text = text };
+                if (string.IsNullOrEmpty(text)) { DiagLog.Write("plainhotkey", "NOT pasted: clipboard holds no text or files"); return; }
+                var recent = _store.GetRecent(1); // list metadata only; the full-body comparison runs off-thread below
+                if (recent.Count > 0) newestId = recent[0].Id;
             }
-            catch { return; } // clipboard locked or store busy: a hotkey must never throw
+            catch (Exception ex)
+            {
+                // clipboard locked or store busy: a hotkey must never throw
+                DiagLog.Write("plainhotkey", $"NOT pasted: {ex.GetType().Name}: {ex.Message}");
+                return;
+            }
 
             IntPtr fg;
             try { fg = NativeMethods.GetForegroundWindow(); }
@@ -228,6 +329,7 @@ namespace Clip.Host
             {
                 // The popup already owns the keys: its own Ctrl+Shift+V pastes the selected
                 // row as plain text. A global latest-paste here would double-paste over it.
+                DiagLog.Write("plainhotkey", "ignored: Clip's own window is in front (the popup handles it)");
                 return;
             }
 
@@ -236,22 +338,53 @@ namespace Clip.Host
             {
                 var fallback = _returnTarget?.Invoke() ?? IntPtr.Zero;
                 if (fallback != IntPtr.Zero && IsWindow(fallback)) direct = fallback;
-                else return;
+                else { DiagLog.Write("plainhotkey", "NOT pasted: no target window"); return; }
             }
-            if (BlockedByElevation(direct)) return;
-            PasteLatestPlainNow(item);
+            if (BlockedByElevation(direct)) { DiagLog.Write("plainhotkey", "NOT pasted: target runs as administrator"); return; }
+            DiagLog.Write("plainhotkey", $"pasting {text.Length:N0} chars -> {Describe(direct)}");
+            _ = PasteLatestPlainNow(text, newestId);
         }
 
-        /// <summary>Direct plain-text write + Ctrl+V for the global hotkey: no reply, no shell, never throws.</summary>
-        void PasteLatestPlainNow(ClipboardItem item)
+        /// <summary>
+        /// Direct plain-text write + Ctrl+V for the global hotkey: no reply, no shell, never throws. The hotkey's own
+        /// Ctrl+Shift is usually still down, so the chord waits for the release instead of faking key-ups.
+        /// </summary>
+        async Task PasteLatestPlainNow(string text, long newestId)
         {
             try
             {
-                uint seq = PasteInjector.CopyAndPastePlain(item);
+                var item = new ClipboardItem { Kind = "text", Text = text };
+                uint seq = await WriteClipboardAsync(item, true, null, "plainhotkey");
                 SuppressCapture?.Invoke(seq);
-                if (item.Id > 0) TouchAndNotify(item.Id);
+                if (!await ModifiersReleasedAsync(ModifierReleaseBudgetMs))
+                    DiagLog.Write("plainhotkey", "a modifier is still held: its key-up goes with the chord");
+                PasteInjector.SendPaste();
+                DiagLog.Write("plainhotkey", "clipboard written + Ctrl+V sent");
+                if (newestId > 0) TouchIfSame(newestId, text);
             }
-            catch { } // intentional: a global hotkey never opens the shell to report
+            catch (Exception ex)
+            {
+                // intentional: a global hotkey never opens the shell to report; the log is the record
+                DiagLog.Write("plainhotkey", $"FAILED: {ex.GetType().Name}: {ex.Message}");
+            }
+        }
+
+        /// <summary>The newest row is this same copy: move it to the top. The full-body compare runs on a worker.</summary>
+        void TouchIfSame(long id, string text)
+        {
+            string db = _dbPath;
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    var row = ReadFullItem(db, id);
+                    if (row != null && row.Text == text) OnUi(() => TouchAndNotify(id));
+                }
+                catch (Exception ex)
+                {
+                    DiagLog.Write("plainhotkey", $"touch skipped: {ex.GetType().Name}: {ex.Message}"); // reorder is cosmetic
+                }
+            });
         }
 
         /// <summary>
@@ -277,7 +410,7 @@ namespace Clip.Host
         const string NoPlainTextError = "This clip has no plain text. Paste it normally instead.";
 
         const string ElevatedPasteError =
-            "That app is running as administrator \u2014 Windows blocks paste into it. Copy the clip instead.";
+            "That app is running as administrator \u2014 Windows blocks paste into it. The clip is on the clipboard: press Ctrl+V in that app yourself.";
 
         const uint ProcessQueryLimitedInformation = 0x1000;
         const uint TokenQuery = 0x0008;
@@ -341,8 +474,34 @@ namespace Clip.Host
 
         // ---- focus guard ------------------------------------------------------
 
-        /// <summary>True when the target owns the foreground (one attach attempt; see ForegroundApp.Force).</summary>
-        static bool Foreground(IntPtr target) => ForegroundApp.Force(target);
+        /// <summary>
+        /// 300 ms after Ctrl+V: is the target still in front and is our clip still on the clipboard? Either "no" means
+        /// the keys may have gone elsewhere or a later copy replaced the clip before the app read it.
+        /// </summary>
+        static void CheckPasteLanded(IntPtr target, uint seq)
+        {
+            var later = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300) };
+            later.Tick += (s, e) =>
+            {
+                later.Stop();
+                IntPtr fg = NativeMethods.GetForegroundWindow();
+                uint now = NativeMethods.GetClipboardSequenceNumber();
+                DiagLog.Write("paste", $"check +300 ms: target in front {(fg == target ? "yes" : "NO (" + Describe(fg) + ")")}, " +
+                    $"clipboard still ours {(now == seq ? "yes" : "NO (changed)")}");
+            };
+            later.Start();
+        }
+
+        /// <summary>"process: title" of a window, for the log only.</summary>
+        static string Describe(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return "(none)";
+            var sb = new StringBuilder(256);
+            NativeMethods.GetWindowText(hwnd, sb, sb.Capacity);
+            NativeMethods.GetWindowThreadProcessId(hwnd, out uint pid);
+            var (app, title) = ForegroundApp.Attribute(sb.ToString(), pid, Environment.ProcessId);
+            return $"{app}: {title}";
+        }
 
         static string FocusError(IntPtr target)
         {

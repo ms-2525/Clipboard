@@ -61,7 +61,37 @@ namespace Clip.Interop
         [return: MarshalAs(UnmanagedType.Bool)]
         static extern bool IsIconic(IntPtr hwnd);
 
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        static extern bool GetGUIThreadInfo(uint idThread, ref GuiThreadInfo info);
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct GuiThreadInfo
+        {
+            public int cbSize;
+            public uint flags;
+            public IntPtr hwndActive;
+            public IntPtr hwndFocus;
+            public IntPtr hwndCapture;
+            public IntPtr hwndMenuOwner;
+            public IntPtr hwndMoveSize;
+            public IntPtr hwndCaret;
+            public int left, top, right, bottom; // rcCaret
+        }
+
         const int SW_RESTORE = 9;
+
+        /// <summary>
+        /// True when the thread that owns <paramref name="hwnd"/> has a focus window: the app is not just
+        /// "in front", it has a control that will receive the next key. Together with a foreground check this is
+        /// the deterministic "ready for Ctrl+V" signal that replaced a fixed settle delay.
+        /// </summary>
+        internal static bool HasFocusWindow(IntPtr hwnd)
+        {
+            uint thread = NativeMethods.GetWindowThreadProcessId(hwnd, out _);
+            var info = new GuiThreadInfo { cbSize = Marshal.SizeOf<GuiThreadInfo>() };
+            return thread != 0 && GetGUIThreadInfo(thread, ref info) && info.hwndFocus != IntPtr.Zero;
+        }
 
         /// <summary>
         /// Forces <paramref name="hwnd"/> to the foreground. The attach is to the thread that owns the

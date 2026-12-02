@@ -22,6 +22,7 @@ export function shortcutSections(openHotkey: string, plainHotkey: string): Short
       title: 'List',
       entries: [
         { combo: 'Enter', label: 'Paste the selected clip' },
+        { combo: 'Ctrl+C', label: 'Copy the selected clip and hide (paste it yourself)' },
         { combo: 'Ctrl+Shift+V', label: 'Paste the selected clip as plain text' },
         { combo: 'Ctrl+1…Ctrl+9', label: 'Paste row 1 to 9' },
         { combo: '↑ / ↓', label: 'Move the selection' },

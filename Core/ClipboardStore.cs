@@ -7,11 +7,19 @@ namespace Clip.Core
 {
     /// <summary>
     /// SQLite persistence for items / tabs / item_formats. This file owns the connection, schema, migrations and
-    /// the PRAGMAs; the item and tab queries live in the two partial files next to it.
+    /// the PRAGMAs; the queries live in the partial files next to it (Items, Dedupe, Eviction, Tabs).
+    /// <para>
+    /// THREAD SAFETY: there is exactly ONE writer connection and every public member is safe to call from any
+    /// thread. Each one takes the single private <c>_gate</c> lock around its database calls only (hashing and other
+    /// CPU work happen before the lock is taken; events are raised after it is released), so the capture thread
+    /// and the UI thread serialise instead of racing on the connection. The lock is reentrant, so a public method
+    /// may call another. The static <c>Read*</c> helpers run on a caller-owned connection and need no lock.
+    /// </para>
     /// </summary>
     public sealed partial class ClipboardStore : IDisposable
     {
-        SqliteConnection _conn; // replaced in place by the corruption recovery
+        SqliteConnection _conn; // replaced in place by the corruption recovery; touch it only under _gate
+        readonly object _gate = new object();
         readonly string _path;
 
         /// <summary>Built-in Pinned container. Any item with a tab_id is exempt from cap eviction and Clear.</summary>
@@ -58,7 +66,7 @@ namespace Clip.Core
         {
             try
             {
-                write();
+                write(); // not under _gate: the write takes it per store call, and the caller may do CPU work too
             }
             catch (SqliteException ex) when (IsCorruption(ex))
             {
@@ -73,14 +81,17 @@ namespace Clip.Core
         /// </summary>
         void Recover()
         {
-            _conn?.Dispose();
-            SqliteConnection.ClearAllPools();
-            MoveAside(_path);
-            var conn = Open(_path);
-            Migrate(conn);
-            _conn = conn;
-            RecoveredFromCorruption = true;
-            CorruptionRecovered?.Invoke();
+            lock (_gate)
+            {
+                _conn?.Dispose();
+                SqliteConnection.ClearAllPools();
+                MoveAside(_path);
+                var conn = Open(_path);
+                Migrate(conn);
+                _conn = conn;
+                RecoveredFromCorruption = true;
+            }
+            CorruptionRecovered?.Invoke(); // outside the lock: a handler may call back into the store from any thread
         }
 
         static SqliteConnection Open(string dbPath)
@@ -92,11 +103,15 @@ namespace Clip.Core
                 // WAL + NORMAL: 100 autocommit inserts measured 444-465 ms before, 10-15 ms after.
                 // busy_timeout turns a locked database into a 3-second wait instead of the 30-second
                 // provider default, so one busy reader can never freeze the shell for half a minute.
+                // secure_delete OFF: ON zero-writes every deleted byte, so evicting or clearing multi-MB bodies
+                // wrote the same volume again. wal_autocheckpoint OFF: the default checkpoint (copy + fsync of a
+                // multi-GB file) ran inside the committing call, up to ~0.5 s measured; AfterWrite runs a PASSIVE
+                // one on a worker instead. journal_size_limit truncates the WAL back afterwards.
                 using (var pragma = conn.CreateCommand())
                 {
                     pragma.CommandText = "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; " +
                                          "PRAGMA busy_timeout=3000; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-8000; " +
-                                         "PRAGMA secure_delete=ON;";
+                                         "PRAGMA secure_delete=OFF; PRAGMA wal_autocheckpoint=0; PRAGMA journal_size_limit=67108864;";
                     pragma.ExecuteNonQuery();
                 }
                 CreateSchema(conn);
@@ -159,7 +174,10 @@ SELECT 'Pinned', 'builtin', 0, strftime('%Y-%m-%dT%H:%M:%S','now','localtime')
 WHERE NOT EXISTS (SELECT 1 FROM tabs WHERE name = 'Pinned');
 UPDATE items SET tab_id = (SELECT id FROM tabs WHERE name = 'Pinned') WHERE pinned = 1 AND tab_id IS NULL;
 UPDATE items SET pinned = 0 WHERE pinned = 1;
-DELETE FROM item_formats WHERE item_id NOT IN (SELECT id FROM items)";
+DELETE FROM item_formats WHERE item_id NOT IN (SELECT id FROM items);
+-- Deleting a row takes its format blobs with it, in the same statement: evict/clear/delete never sweep for orphans.
+CREATE TRIGGER IF NOT EXISTS tr_items_formats AFTER DELETE ON items
+BEGIN DELETE FROM item_formats WHERE item_id = old.id; END";
                 cmd.ExecuteNonQuery();
             }
 
@@ -177,6 +195,8 @@ CREATE INDEX ix_list ON items(tab_id, sort_seq DESC, id DESC, kind, app_name,
   window_title, uris, substr(text,1,1200), length(text), captured_at, size_bytes);";
                 cmd.ExecuteNonQuery();
             }
+
+            BackfillHashes(conn); // one-time: rows from older builds get their dedupe hash (see ClipboardStore.Dedupe.cs)
 
             using (var cmd = conn.CreateCommand())
             {
@@ -245,6 +265,43 @@ CREATE INDEX ix_list ON items(tab_id, sort_seq DESC, id DESC, kind, app_name,
             }
         }
 
-        public void Dispose() => _conn.Dispose();
+        const long CheckpointWalBytes = 16L * 1024 * 1024;
+        int _checkpointing;
+        volatile bool _disposed;
+
+        /// <summary>
+        /// Called after a capture write, outside the lock. Once the WAL passes 16 MB a PASSIVE checkpoint runs on a
+        /// worker with its own connection: it never blocks the writer or readers, so no capture or paste pays for the
+        /// copy + fsync. At most one runs at a time; failure is harmless (the WAL just stays until the next one).
+        /// </summary>
+        void AfterWrite()
+        {
+            try
+            {
+                if (new FileInfo(_path + "-wal").Length < CheckpointWalBytes) return;
+            }
+            catch (IOException) { return; } // no WAL file yet: nothing to checkpoint
+            if (Interlocked.Exchange(ref _checkpointing, 1) == 1) return;
+            System.Threading.Tasks.Task.Run(() =>
+            {
+                try
+                {
+                    if (_disposed) return;
+                    using var conn = new SqliteConnection($"Data Source={_path}");
+                    conn.Open();
+                    using var cmd = conn.CreateCommand();
+                    cmd.CommandText = "PRAGMA busy_timeout=3000; PRAGMA wal_checkpoint(PASSIVE)";
+                    cmd.ExecuteNonQuery();
+                }
+                catch { } // advisory only: the next write past the threshold tries again
+                finally { Volatile.Write(ref _checkpointing, 0); }
+            });
+        }
+
+        public void Dispose()
+        {
+            _disposed = true;
+            lock (_gate) _conn.Dispose();
+        }
     }
 }

@@ -6,6 +6,7 @@ using System.IO;
 using System.Text.Json;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Threading;
 using Clip.Core;
 using Clip.Host;
 using Clip.Interop;
@@ -33,6 +34,32 @@ namespace Clip.UI
         /// <summary>Last time the shell hid; a hidden-&gt;shown gap beyond <see cref="ResetIdleSeconds"/> resets the page to the 1st row.</summary>
         DateTime _lastHideUtc;
         const double ResetIdleSeconds = 5;
+        /// <summary>
+        /// Fires <see cref="ResetIdleSeconds"/> after a hide while the shell is still hidden, so the page is already on
+        /// Inbox row 1 when it is shown again. Resetting at show time painted the old tab first, then jumped.
+        /// </summary>
+        DispatcherTimer _resetWhileHidden;
+        bool _resetSentWhileHidden;
+
+        /// <summary>Called on every hide: arms the hidden-time reset.</summary>
+        void ArmHiddenReset()
+        {
+            _resetSentWhileHidden = false;
+            if (_resetWhileHidden == null)
+            {
+                _resetWhileHidden = new DispatcherTimer { Interval = TimeSpan.FromSeconds(ResetIdleSeconds) };
+                _resetWhileHidden.Tick += (s, e) =>
+                {
+                    _resetWhileHidden.Stop();
+                    if (IsVisible || _warming || !_pageReady) return;
+                    _resetSentWhileHidden = true;
+                    DiagLog.Write("shell", $"hidden {ResetIdleSeconds:0} s: reset to Inbox sent while hidden");
+                    Emit("reset", new { });
+                };
+            }
+            _resetWhileHidden.Stop();
+            _resetWhileHidden.Start();
+        }
         readonly List<string> _hotkeyFailures = new List<string>();
 
         /// <summary>
@@ -57,6 +84,7 @@ namespace Clip.UI
 
         internal void Toggle()
         {
+            DiagLog.Write("shell", $"open hotkey/tray: {(IsVisible && !_warming ? "close" : "open")}");
             // While warming, the window is already "visible" at zero opacity: hiding it would look like a
             // dead hotkey. A demand show always ends the warm state first.
             if (_warming) { ShowShell(); return; }
@@ -71,6 +99,8 @@ namespace Clip.UI
 
         void ShowShell(bool allowReset = true)
         {
+            using var step = DiagLog.Step("shell", "show", 0);
+            long shown = Stopwatch.GetTimestamp();
             // Only a real hidden->shown transition can reset; re-showing while already
             // visible must keep the list exactly where it is.
             // A parked warm window reports visible while sitting offscreen: a demand show
@@ -91,17 +121,25 @@ namespace Clip.UI
             if (wasHidden) Show();
             Activate();
             // Activate() alone is refused while another app owns the foreground, and the page then never sees
-            // a key. The explicit attach is what makes the first arrow, letter or Enter land.
-            ForegroundApp.Force(_shellHwnd);
+            // a key. The explicit attach is what makes the first arrow, letter or Enter land. One immediate
+            // second try: a first attach that races the old app's own activation is the miss that left the
+            // first keys going to the old app.
+            bool owned = ForegroundApp.Force(_shellHwnd) || ForegroundApp.Force(_shellHwnd);
             // A window activation does not hand the keyboard to the WebView; without this, the page's
             // key matrix (Enter to paste, typing to search) is dead until the user clicks inside.
             Web.Focus();
+            DiagLog.Write("shell", $"keyboard owned={owned} {DiagLog.Ms(shown)} ms after the show began");
 
             // A slow reopen lands back on the 1st row. The shell times this, not the page:
             // hiding the window does not reliably blur the page, so DOM focus timing misses hides.
-            if (allowReset && wasHidden && _pageReady && _lastHideUtc != default &&
+            _resetWhileHidden?.Stop();
+            // Fallback only: the hidden-time timer normally did this already, before the window was shown.
+            if (allowReset && wasHidden && _pageReady && !_resetSentWhileHidden && _lastHideUtc != default &&
                 (DateTime.UtcNow - _lastHideUtc).TotalSeconds > ResetIdleSeconds)
+            {
+                DiagLog.Write("shell", $"reopen after {(DateTime.UtcNow - _lastHideUtc).TotalSeconds:0.0} s hidden: reset to Inbox sent");
                 Emit("reset", new { });
+            }
 
             // Every open path lands here, so the advisory storage check has one home. The page shows the
             // dialog once per run; while it is ignored this only re-emits an event the page already muted.

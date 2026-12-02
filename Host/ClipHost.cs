@@ -103,12 +103,14 @@ namespace Clip.Host
                 if (!root.TryGetProperty("method", out var methodElement)) throw new ArgumentException("method required");
                 string method = methodElement.GetString();
                 var p = root.TryGetProperty("params", out var paramsElement) ? paramsElement : default;
+                using var step = DiagLog.Step("bridge", method, 30);
 
                 // These can load thousands of rows or multi-MB blobs; queueing returns from the UI thread
                 // immediately. Params are read inside Queue while the JsonDocument is still alive; the queued
                 // closure holds plain values.
                 if (method == "init" || method == "getItems" || method == "search"
-                    || method == "getItem" || method == "getItemPreview" || method == "getThumb" || method == "getImage")
+                    || method == "getItem" || method == "getItemPreview" || method == "getThumb" || method == "getImage"
+                    || method == "getImagePreview")
                 {
                     Queue(method, id, p);
                     return;
@@ -148,6 +150,7 @@ namespace Clip.Host
                 case "getItemPreview":
                 case "getThumb":
                 case "getImage":
+                case "getImagePreview":
                     throw new InvalidOperationException(method + " must be queued, not invoked");
 
                 case "copy":
@@ -221,6 +224,13 @@ namespace Clip.Host
                     _show();
                     return new { shown = true };
 
+                case "log":
+                    // The page's batched diagnostic lines (keys, tabs, search, paste timings) join the host log.
+                    if (TryParam(p, "lines", out var lines) && lines.ValueKind == JsonValueKind.Array)
+                        foreach (var line in lines.EnumerateArray())
+                            if (line.ValueKind == JsonValueKind.String) DiagLog.Write("page", line.GetString());
+                    return new { };
+
                 case "previewNotification":
                     // The owner sees the real toast, at the real coordinates, with his current settings.
                     _previewToast?.Invoke();
@@ -229,154 +239,6 @@ namespace Clip.Host
                 default:
                     throw new InvalidOperationException("unknown method: " + method);
             }
-        }
-
-        // ---- deferred reads -------------------------------------------------------------------
-
-        /// <summary>Reads params on the UI thread, then lets <see cref="_reads"/> do every row read and tag pass.</summary>
-        void Queue(string method, string id, JsonElement p)
-        {
-            int maxItems = _cfg.MaxItems;
-            switch (method)
-            {
-                case "init":
-                {
-                    // Counting and the tab strip are index-only and sub-millisecond; only the page is deferred.
-                    var counts = Counts();
-                    var tabs = Tabs();
-                    var config = ConfigDto();
-                    _reads.Post(() => Finish(id, () => new
-                    {
-                        counts,
-                        tabs,
-                        config,
-                        items = ReadPage(_dbPath, _pinnedTabId, maxItems, null, 0, 200, null, 0).Items
-                    }));
-                    return;
-                }
-
-                case "getItems":
-                {
-                    long? tabId = Tab(p);
-                    int offset = Int(p, "offset", 0);
-                    int limit = Int(p, "limit", 200);
-                    string query = String(p, "query");
-                    // A query's total comes from its hits on the worker; an unfiltered page needs one cheap count.
-                    int total = string.IsNullOrWhiteSpace(query) ? Total(tabId) : 0;
-                    _reads.Post(() => Finish(id, () =>
-                        ReadPage(_dbPath, _pinnedTabId, maxItems, tabId, offset, limit, query, total)));
-                    return;
-                }
-
-                case "search":
-                {
-                    long? tabId = Tab(p);
-                    int offset = Int(p, "offset", 0);
-                    int limit = Int(p, "limit", 200);
-                    string query = String(p, "query");
-                    _reads.Post(() => Finish(id, () =>
-                        ReadSearch(_dbPath, _pinnedTabId, maxItems, tabId, offset, limit, query)));
-                    return;
-                }
-
-                case "getItem":
-                {
-                    long itemId = Long(p, "id");
-                    string db = _dbPath;
-                    _reads.Post(() => Finish(id, () =>
-                    {
-                        string text = ReadTextAt(db, itemId);
-                        if (text == null)
-                        {
-                            // A null body with no rich/image row is a missing row; an image row legitimately
-                            // has null text, so confirm via the image read before refusing.
-                            var (kind, image) = ReadImageAt(db, itemId);
-                            if (kind == null && image == null)
-                            {
-                                var (h2, r2) = ReadRichAt(db, itemId);
-                                if (h2 == null && r2 == null) throw new ArgumentException("no clip with id " + itemId);
-                            }
-                        }
-                        var (html, rtf) = ReadRichAt(db, itemId);
-                        var meta = ReadMetaAt(db, new List<long> { itemId });
-                        meta.TryGetValue(itemId, out var info);
-                        return new
-                        {
-                            text,
-                            html,
-                            rtf,
-                            formats = info?.Formats ?? new List<string>()
-                        };
-                    }));
-                    return;
-                }
-
-                case "getItemPreview":
-                {
-                    // Power Query head: top N rows + exact totals, never the full multi-MB body over the bridge.
-                    long itemId = Long(p, "id");
-                    int maxRows = Int(p, "maxRows", LargeClipPolicy.PreviewRows);
-                    maxRows = Math.Clamp(maxRows, 50, 2000);
-                    string db = _dbPath;
-                    _reads.Post(() => Finish(id, () =>
-                    {
-                        string full = ReadTextAt(db, itemId);
-                        if (full == null) throw new ArgumentException("no clip with id " + itemId);
-                        var (rows, cols) = LargeClipPolicy.Shape(full);
-                        string preview = LargeClipPolicy.TakeTopRows(full, maxRows);
-                        var (previewRows, _) = LargeClipPolicy.Shape(preview);
-                        return new
-                        {
-                            text = preview,
-                            totalChars = full.Length,
-                            totalRows = rows,
-                            totalCols = cols,
-                            previewRows,
-                            truncated = full.Length > preview.Length
-                        };
-                    }));
-                    return;
-                }
-
-                case "getThumb":
-                {
-                    long itemId = Long(p, "id");
-                    string db = _dbPath;
-                    _reads.Post(() => Finish(id, () =>
-                    {
-                        byte[] thumb = ReadThumbAt(db, itemId);
-                        return thumb == null ? null : Convert.ToBase64String(thumb);
-                    }));
-                    return;
-                }
-
-                case "getImage":
-                {
-                    long itemId = Long(p, "id");
-                    string db = _dbPath;
-                    _reads.Post(() => Finish(id, () =>
-                    {
-                        var (_, image) = ReadImageAt(db, itemId);
-                        return image == null ? null : Convert.ToBase64String(image);
-                    }));
-                    return;
-                }
-            }
-        }
-
-        /// <summary>Runs on the read thread: read, classify and serialize there; only the finished string is posted back.</summary>
-        void Finish(string id, Func<object> read)
-        {
-            string json;
-            try
-            {
-                json = Ok(id, read());
-            }
-            catch (Exception ex)
-            {
-                json = Error(id, ex); // one reply per request, including a failed one
-            }
-            OnUi(() => Reply(json));
         }
 
         static string Ok(string id, object result) =>
@@ -401,8 +263,8 @@ namespace Clip.Host
             if (!tabId.HasValue)
             {
                 var (clips, images) = _store.Counts();
-                // The page and the search must agree on scope: main history is the newest Config.MaxItems rows.
-                return Math.Min(clips + images, Math.Max(1, _cfg.MaxItems));
+                // The page and the search must agree on scope: main history is the newest ClipboardStore.MainHistoryLimit(MaxItems) rows.
+                return Math.Min(clips + images, ClipboardStore.MainHistoryLimit(_cfg.MaxItems));
             }
             foreach (var tab in _store.ListTabs())
                 if (tab.id == tabId.Value) return tab.count;
@@ -412,8 +274,8 @@ namespace Clip.Host
         object Counts()
         {
             var (clips, images) = _store.Counts();
-            // `all` is what the list can show (the page caps at MaxItems); clips/images stay the raw DB counts.
-            return new { clips, images, all = Math.Min(clips + images, Math.Max(1, _cfg.MaxItems)) };
+            // `all` is what the list can show (MaxItems clips plus MaxItems images); clips/images stay the raw DB counts.
+            return new { clips, images, all = Math.Min(clips + images, ClipboardStore.MainHistoryLimit(_cfg.MaxItems)) };
         }
 
         object Tabs() => _store.ListTabs()

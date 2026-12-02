@@ -12,6 +12,7 @@ import { TagPicker, canonicalTag, clearTagTokens, tagToken, TAG_ALIASES, TAG_VOC
 import { TabStrip, type StripTab } from './TabStrip'
 import { createHost, messageOf, toSettings, type ClipItem, type HostConfig, type HostSettings, type HostTab, type InitResult, type SaveConfigResult, type SearchResult, type SettingsPatch } from './host'
 import { useClipboardKeys } from './useClipboardKeys'
+import { afterPaint, diag, elapsed, setDiagEnabled } from './diag'
 import { stopDialogEscape } from './useDialogBehaviour'
 import { forgetBody } from './rich'
 import { isTableText } from './tsvTable'
@@ -191,6 +192,8 @@ export default function App() {
   const selByTab = useRef(new Map<string, number>())
   /** Switch-time Images memory: `undefined` = no pending switch search, `null` = first visit (must land on the fresh 1st row), id = revisit memory. The cursor writer saves the stale instant pick while the search is in flight, so the reply must use this snapshot, not the map. */
   const imagesPending = useRef<number | null | undefined>(undefined)
+  /** A tab switch/reset already fetched this tab: the query effect must not fetch it twice. */
+  const servedTab = useRef<{ tab: number | null; seq: number } | null>(null)
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme
@@ -212,6 +215,7 @@ export default function App() {
   const applySettings = useCallback((next: HostSettings) => {
     setSettings(next)
     setTheme(next.theme)
+    setDiagEnabled(next.diagnosticLogs !== false)
   }, [])
 
   /** listTabs is the only live tab source: the host emits no tabs event. */
@@ -244,10 +248,13 @@ export default function App() {
     imagesFound.current = null
     setStatus('loading')
     setLoadError('')
+    const t0 = performance.now()
     host
       .init()
       .then((result) => {
         const rows = result.items ?? []
+        diag('load', `init rows=${rows.length} tabs=${(result.tabs ?? []).length} ${elapsed(t0)}ms`)
+        afterPaint((p) => diag('load', `init painted ${p}ms`))
         setInit(result)
         setTabRows(result.tabs ?? [])
         setAllCount(allCountOf(result))
@@ -262,6 +269,7 @@ export default function App() {
         host
           .getItems({ tabId: null, offset: 0, limit: 1000 })
           .then((all) => {
+            diag('load', `deepen rows=${all.length} ${elapsed(t0)}ms`)
             if (seq !== tabSeq.current || all.length === 0) return
             setItems(all)
             setSelectedId((current) => (current != null && all.some((row) => row.id === current) ? current : all[0]?.id ?? null))
@@ -289,6 +297,7 @@ export default function App() {
         }, 600)
       })
       .catch((error) => {
+        diag('load', `init failed ${elapsed(t0)}ms`)
         setLoadError(messageOf(error))
         setStatus('error')
       })
@@ -327,6 +336,11 @@ export default function App() {
   // Search is a query over the whole history, not a filter of the loaded page.
   useEffect(() => {
     if (!query) {
+      // A tab switch/reset already fetched this tab: its reply sets the rows, so skip the duplicate.
+      if (servedTab.current != null && servedTab.current.tab === tab) {
+        servedTab.current = null
+        return
+      }
       searchSeq.current++
       setSearching(false)
       if (!lastQuery.current) return
@@ -354,11 +368,17 @@ export default function App() {
     const isImagesQuery = query.trim().toLowerCase() === 'tag:image'
     const rememberedAtRequest = isImagesQuery ? (imagesPending.current !== undefined ? imagesPending.current : selByTab.current.get('images')) : undefined
     setSearching(true)
+    const t0 = performance.now()
     host
       .search({ query, tabId: tab, limit: 500 })
       .then((result) => {
-        if (seq !== searchSeq.current) return
+        const reply = elapsed(t0)
+        if (seq !== searchSeq.current) {
+          diag('search', `len=${query.length} stale reply ${reply}ms`)
+          return
+        }
         setFound({ query, ...result })
+        afterPaint((p) => diag('search', `len=${query.length} hits=${result.total} rows=${result.items.length} reply ${reply}ms painted ${p}ms`))
         // Focus is selection: a hit list with no selected row cannot be pasted or edited by keyboard.
         // The Images view has per-tab memory like every tab: restore it, never the Inbox cursor.
         if (query.trim().toLowerCase() === 'tag:image') {
@@ -374,6 +394,7 @@ export default function App() {
         setSearching(false)
       })
       .catch((error) => {
+        diag('search', `len=${query.length} failed ${elapsed(t0)}ms`)
         if (seq !== searchSeq.current) return
         setSearching(false)
         setFound({ query, items: [], total: 0, unknownTags: [] })
@@ -384,6 +405,7 @@ export default function App() {
   const selectTab = useCallback(
     (next: number | null) => {
       const previous = tab
+      const t0 = performance.now()
       // Remember where the cursor was in the view being left; the next visit restores it.
       const fromKey = images ? 'images' : cacheKeyOf(tab)
       if (selectedId != null) selByTab.current.set(fromKey, selectedId)
@@ -414,6 +436,8 @@ export default function App() {
       // then the fetch below refreshes them underneath.
       // First visit in this window picks the 1st row; later visits restore the remembered cursor.
       const cached = itemsCache.current.get(cacheKeyOf(next))
+      diag('tab', `${images ? 'images' : cacheKeyOf(previous)} -> ${cacheKeyOf(next)} cached=${cached?.length ?? 0}`)
+      if (cached) afterPaint((p) => diag('tab', `${cacheKeyOf(next)} cached rows painted ${p}ms`))
       if (cached) {
         const pick = remembered != null && cached.some((row) => row.id === remembered) ? remembered : (cached[0]?.id ?? null)
         setItems(cached)
@@ -426,15 +450,21 @@ export default function App() {
         setSelectedId(null)
       }
       const seq = ++tabSeq.current
+      servedTab.current = { tab: next, seq }
       host
         .getItems({ tabId: next, offset: 0, limit: 1000 })
         .then((rows) => {
+          if (servedTab.current?.seq === seq) servedTab.current = null
           if (seq !== tabSeq.current) return
+          const fetched = elapsed(t0)
+          afterPaint((p) => diag('tab', `${cacheKeyOf(next)} fetch ${fetched}ms rows=${rows.length} painted ${p}ms`))
           setItems(rows)
           const pick = remembered != null && rows.some((row) => row.id === remembered) ? remembered : (rows[0]?.id ?? null)
           setSelectedId(pick)
         })
         .catch((error) => {
+          if (servedTab.current?.seq === seq) servedTab.current = null
+          diag('tab', `${cacheKeyOf(next)} fetch failed ${elapsed(t0)}ms`)
           if (seq !== tabSeq.current) return
           setTab(previous)
           showToast('Could not switch tab', messageOf(error), true)
@@ -466,6 +496,7 @@ export default function App() {
     const fromKey = images ? 'images' : cacheKeyOf(tab)
     if (selectedId != null) selByTab.current.set(fromKey, selectedId)
     const remembered = selByTab.current.get('images')
+    diag('tab', `${images ? 'images' : cacheKeyOf(tab)} -> images cached=${imagesFound.current?.items.length ?? 0}`)
     // Snapshot for the pending debounced search: first visit (null) must land on the fresh 1st row.
     imagesPending.current = remembered ?? null
     setImages(true)
@@ -507,6 +538,7 @@ export default function App() {
       const activeId = images ? IMAGES_TAB : tab
       const at = tabs.findIndex((entry) => entry.id === activeId)
       const next = tabs[(Math.max(0, at) + direction + tabs.length) % tabs.length]
+      diag('tab', `cycle ${direction > 0 ? 'right' : 'left'}`)
       if (next) chooseTab(next.id)
       setHandoff((count) => count + 1)
     },
@@ -694,10 +726,13 @@ export default function App() {
 
   const copyItem = useCallback(
     async (clip: ClipItem) => {
+      const t0 = performance.now()
       try {
         await host.copy({ id: clip.id, plain: false })
+        diag('copy', `id=${clip.id} ok ${elapsed(t0)}ms`)
         showToast('Copied to clipboard', `${clip.app} · ${clip.title}`)
       } catch (error) {
+        diag('copy', `id=${clip.id} failed ${elapsed(t0)}ms`)
         showToast('Copy failed', messageOf(error), true)
       }
     },
@@ -706,20 +741,26 @@ export default function App() {
 
   const pasteItem = useCallback(
     async (clip: ClipItem, plain: boolean) => {
+      const t0 = performance.now()
+      diag('paste', `id=${clip.id} pos=${visibleRef.current.findIndex((row) => row.id === clip.id)} kind=${clip.kind} plain=${plain}`)
       try {
         const result = await host.paste({ id: clip.id, plain })
+        diag('paste', `id=${clip.id} reply pasted=${result?.pasted !== false} ${elapsed(t0)}ms${result?.error ? ` error=${result.error.slice(0, 80)}` : ''}`)
         if (result && result.pasted === false) throw new Error(result.error || 'Paste did not run')
         showToast(plain ? 'Pasted as plain text' : 'Pasted', `${clip.app} · ${clip.title}`)
       } catch (error) {
-        // Paste is the newest bridge action; if it cannot run, the clip still goes to the
-        // clipboard and the toast says which of the two happened.
+        // The host puts the clip on the clipboard before it hides, and re-shows the shell with the reason when
+        // the chord could not run: this copy is the safety net. The window stays open so the toast is seen.
         try {
           await host.copy({ id: clip.id, plain })
+          diag('paste', `id=${clip.id} copied instead ${elapsed(t0)}ms: ${messageOf(error).slice(0, 80)}`)
           showToast(
-            'Copied instead',
+            'Copied instead — press Ctrl+V to paste',
             isNotReady(error) ? `Paste is not ready yet - ${clip.app} · ${clip.title}` : messageOf(error),
+            true,
           )
         } catch (copyError) {
+          diag('paste', `id=${clip.id} failed ${elapsed(t0)}ms: ${messageOf(copyError).slice(0, 80)}`)
           showToast('Paste failed', messageOf(copyError), true)
         }
       }
@@ -787,9 +828,12 @@ export default function App() {
   const moveClipToTab = useCallback(
     async (clip: ClipItem, tabId: number | null) => {
       const index = visibleRef.current.findIndex((row) => row.id === clip.id)
+      const t0 = performance.now()
       try {
         await host.moveToTab({ id: clip.id, tabId })
+        diag('move', `id=${clip.id} -> ${cacheKeyOf(tabId)} ok ${elapsed(t0)}ms`)
       } catch (error) {
+        diag('move', `id=${clip.id} failed ${elapsed(t0)}ms`)
         showToast('Move failed', messageOf(error), true)
         return
       }
@@ -901,8 +945,10 @@ export default function App() {
 
   const pinItem = useCallback(async () => {
     if (!selected) return
+    const t0 = performance.now()
     try {
       await host.togglePin({ id: selected.id })
+      diag('pin', `id=${selected.id} ok ${elapsed(t0)}ms`)
       if (selected.tabId == null) setAllCount((count) => Math.max(0, count - 1))
       else if (selected.pinned) setAllCount((count) => count + 1)
       await refreshTabs()
@@ -910,6 +956,7 @@ export default function App() {
       setSelectedId(selected.id)
       showToast(selected.pinned ? 'Unpinned' : 'Pinned', `${selected.app} · ${selected.title}`)
     } catch (error) {
+      diag('pin', `id=${selected.id} failed ${elapsed(t0)}ms`)
       showToast(isNotReady(error) ? 'Pin not ready yet' : 'Pin failed', messageOf(error), true)
     }
   }, [host, refreshTabs, reload, selected, showToast])
@@ -921,6 +968,23 @@ export default function App() {
       showToast(isNotReady(error) ? 'Hide not ready yet' : 'Hide failed', messageOf(error), true)
     }
   }, [host, showToast])
+
+  /** Ctrl+C: the clip is now the live clipboard content; hide so a manual Ctrl+V just works. */
+  const copyAndHide = useCallback(
+    async (clip: ClipItem) => {
+      const t0 = performance.now()
+      try {
+        await host.copy({ id: clip.id, plain: false })
+        diag('copy', `Ctrl+C id=${clip.id} kind=${clip.kind} ok ${elapsed(t0)}ms`)
+      } catch (error) {
+        diag('copy', `Ctrl+C id=${clip.id} failed ${elapsed(t0)}ms: ${messageOf(error).slice(0, 80)}`)
+        showToast('Copy failed', messageOf(error), true)
+        return
+      }
+      await hideWindow()
+    },
+    [host, hideWindow, showToast],
+  )
 
   /** "Open in default app": the host writes a temp file and launches the default app. */
   const openInApp = useCallback(
@@ -1034,6 +1098,7 @@ export default function App() {
       }
     }
     const deleted: ClipItem[] = []
+    const t0 = performance.now()
     try {
       // One bridge call for the whole range: the host deletes in one transaction and compacts
       // once, so deleting 20 images shrinks the file instead of rewriting it 20 times.
@@ -1046,12 +1111,14 @@ export default function App() {
           : clips.map((clip) => clip.id),
       )
       for (const clip of clips) if (goneIds.has(clip.id)) deleted.push(clip)
+      diag('delete', `id=${clips[0].id} n=${clips.length} ok=${deleted.length} ${elapsed(t0)}ms`)
       // The host also emits `deleted`; removing here keeps the rows gone even when it does not.
       // The count is owned by that event (it also covers a delete the page did not start).
       lastDeleted.current = deleted.map(undoEntry)
       drop(deleted)
       showToast(deleted.length === 1 ? 'Deleted' : `Deleted ${deleted.length} clips`, 'Press Ctrl+Z to bring it back')
     } catch (error) {
+      diag('delete', `id=${clips[0].id} n=${clips.length} failed ${elapsed(t0)}ms`)
       if (deleted.length > 0) {
         lastDeleted.current = deleted.map(undoEntry)
         drop(deleted)
@@ -1104,6 +1171,7 @@ export default function App() {
    * Per-tab cursor memory is cleared so every tab starts at its 1st row again.
    */
   const resetToMain = useCallback(() => {
+    const t0 = performance.now()
     // The editor stays open: closing it here threw away unsaved edits after a >5 s trip to Excel.
     setSettingsOpen(false)
     setConfirm(null)
@@ -1130,6 +1198,7 @@ export default function App() {
     // copy made while hidden is already the 1st row.
     const cached = itemsCache.current.get(cacheKeyOf(null))
     if (cached && cached.length > 0) {
+      afterPaint((p) => diag('reset', `inbox row 1 painted from cache ${p}ms rows=${cached.length}`))
       setItems(cached)
       const first = cached[0].id
       setSelectedId(first)
@@ -1143,10 +1212,14 @@ export default function App() {
       setSelectedId(null)
     }
     const seq = ++tabSeq.current
+    servedTab.current = { tab: null, seq }
     host
       .getItems({ tabId: null, offset: 0, limit: 1000 })
       .then((rows) => {
+        if (servedTab.current?.seq === seq) servedTab.current = null
         if (seq !== tabSeq.current) return
+        const fetched = elapsed(t0)
+        afterPaint((p) => diag('reset', `inbox fetch ${fetched}ms rows=${rows.length} painted ${p}ms`))
         setItems(rows)
         const first = rows[0]?.id ?? null
         setSelectedId(first)
@@ -1161,6 +1234,7 @@ export default function App() {
         }
       })
       .catch(() => {
+        if (servedTab.current?.seq === seq) servedTab.current = null
         window.setTimeout(() => listRef.current?.focusSelected(), 50)
       })
     void refreshTabs()
@@ -1172,8 +1246,17 @@ export default function App() {
       // Every show re-reads the counts: a copy made while the window was hidden is already in the DB.
       void refreshTabs()
     }
-    window.addEventListener('focus', onShow)
-    return () => window.removeEventListener('focus', onShow)
+    const onFocus = () => {
+      diag('window', 'focus')
+      onShow()
+    }
+    const onBlur = () => diag('window', 'blur')
+    window.addEventListener('focus', onFocus)
+    window.addEventListener('blur', onBlur)
+    return () => {
+      window.removeEventListener('focus', onFocus)
+      window.removeEventListener('blur', onBlur)
+    }
   }, [focusRowsOnShow, refreshTabs])
 
   // A warm window is already focused when the page mounts, so no focus event follows: do it once.
@@ -1213,6 +1296,9 @@ export default function App() {
     onPaste: (clip, plain) => {
       if (searchPending) pendingPaste.current = { index: clip === selected ? null : visible.indexOf(clip), plain }
       else void pasteItem(clip, plain)
+    },
+    onCopyHide: (clip) => {
+      void copyAndHide(clip)
     },
     onEdit: () => selected && setEditorOpen(true),
     onOpenDefault: () => {
@@ -1257,6 +1343,7 @@ export default function App() {
     () =>
       host.onEvent(({ event, data }) => {
         if (event === 'reset') {
+          diag('reset', 'received')
           // The shell hid more than 5s ago: land back on the main list, 1st row, keys ready.
           resetToMain()
           return
@@ -1264,6 +1351,7 @@ export default function App() {
         if (event === 'captured') {
           const item = data as ClipItem | undefined
           if (!item || typeof item.id !== 'number') return
+          diag('event', `captured id=${item.id} kind=${item.kind}`)
           // Counts move for every capture, even one that belongs to another tab.
           void refreshTabs()
           const known = itemsRef.current.some((row) => row.id === item.id)
@@ -1610,7 +1698,7 @@ export default function App() {
                   setSearchProgrammatic(`${tagToken(id)} `)
                   focusSearch()
                 }}
-                getThumb={host.getThumb}
+                getThumb={host.getImagePreview ?? host.getThumb}
                 getImage={host.getImage ?? host.getThumb}
                 getItem={host.getItem}
                 getItemPreview={host.getItemPreview}
@@ -1637,6 +1725,9 @@ export default function App() {
             <div className="footer-right">
               <span className="hint">
                 <span className="keycap">Ctrl T</span> tags
+              </span>
+              <span className="hint">
+                <span className="keycap">Ctrl C</span> copy
               </span>
               <span className="hint">
                 <span className="keycap">Ctrl Shift V</span> plain

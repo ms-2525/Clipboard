@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Security.Cryptography;
 using System.Threading;
 using Microsoft.Data.Sqlite;
 
@@ -11,21 +10,31 @@ namespace Clip.Core
         /// <summary>Row only. Use <see cref="InsertWithFormats"/> so the row and its format blobs commit together.</summary>
         public void Insert(ClipboardItem it)
         {
-            using var tx = _conn.BeginTransaction();
-            InsertRow(it, tx);
-            tx.Commit();
+            var (ih, th) = Hashes(it); // SHA-256 of a multi-MB body stays outside the lock
+            lock (_gate)
+            {
+                using var tx = _conn.BeginTransaction();
+                InsertRow(it, tx, ih, th);
+                tx.Commit();
+            }
+            AfterWrite();
         }
 
         /// <summary>The capture write path: item row + all format blobs in ONE transaction (A2-07).</summary>
         public void InsertWithFormats(ClipboardItem it)
         {
-            using var tx = _conn.BeginTransaction();
-            InsertRow(it, tx);
-            InsertFormatsCore(it.Id, it.Formats, tx);
-            tx.Commit();
+            var (ih, th) = Hashes(it);
+            lock (_gate)
+            {
+                using var tx = _conn.BeginTransaction();
+                InsertRow(it, tx, ih, th);
+                InsertFormatsCore(it.Id, it.Formats, tx);
+                tx.Commit();
+            }
+            AfterWrite();
         }
 
-        void InsertRow(ClipboardItem it, SqliteTransaction tx)
+        void InsertRow(ClipboardItem it, SqliteTransaction tx, string imageHash, string textHash)
         {
             using var cmd = _conn.CreateCommand();
             cmd.Transaction = tx;
@@ -44,8 +53,8 @@ VALUES ($kind, $text, $html, $rtf, $image, $thumb, $uris, $app, $title, $at, $si
             cmd.Parameters.AddWithValue("$title", (object)it.WindowTitle ?? DBNull.Value);
             cmd.Parameters.AddWithValue("$at", it.CapturedAt);
             cmd.Parameters.AddWithValue("$size", it.SizeBytes);
-            cmd.Parameters.AddWithValue("$hash", (object)ImageHash(it) ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("$thash", (object)TextHash(it) ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$hash", (object)imageHash ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$thash", (object)textHash ?? DBNull.Value);
             cmd.ExecuteNonQuery();
 
             using var id = _conn.CreateCommand();
@@ -54,23 +63,6 @@ VALUES ($kind, $text, $html, $rtf, $image, $thumb, $uris, $app, $title, $at, $si
             it.Id = (long)id.ExecuteScalar();
         }
 
-        /// <summary>Full SHA-256 of the PNG, hex. Deterministic and collision-safe enough to be the dedupe key.</summary>
-        static string ImageHash(ClipboardItem it) =>
-            it.Kind == "image" && it.Image != null && it.Image.Length > 0
-                ? it.ImageHash ?? Convert.ToHexString(SHA256.HashData(it.Image))
-                : null;
-
-        /// <summary>
-        /// Dedupe key for text/files rows: SHA-256 over UTF-8, hex. The dedupe lookup hits the indexed
-        /// text_hash column instead of comparing full bodies row by row on the UI thread (a 1000-row history
-        /// of long bodies scanned megabytes per copy). Null for images and null bodies: those use the image
-        /// path or the legacy compare. Verified against the stored text on a hit, so a collision can never merge.
-        /// </summary>
-        static string TextHash(ClipboardItem it) =>
-            it.Kind == "image" || string.IsNullOrEmpty(it.Text)
-                ? null
-                : Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(it.Text)));
-
         /// <summary>
         /// Undo primitive for a deleted row: same id, tab, formats and captured_at, re-inserted in one transaction.
         /// No dedupe (an explicit user action) and no eviction — the cap re-applies on the next capture. A
@@ -78,6 +70,15 @@ VALUES ($kind, $text, $html, $rtf, $image, $thumb, $uris, $app, $title, $at, $si
         /// The retired `pinned` flag is not restored; tab_id carries the pin state.
         /// </summary>
         public long Restore(ClipboardItem it)
+        {
+            var (ih, th) = Hashes(it);
+            lock (_gate)
+            {
+                return RestoreLocked(it, ih, th);
+            }
+        }
+
+        long RestoreLocked(ClipboardItem it, string imageHash, string textHash)
         {
             // The tab may have been deleted after the row was removed. A restored row pointing at a tab that
             // no longer exists is in no list at all (AUDIT P1), so it lands in main history where it is visible.
@@ -104,113 +105,14 @@ VALUES ($id, $kind, $text, $html, $rtf, $image, $thumb, $uris, $app, $title, $at
                 cmd.Parameters.AddWithValue("$at", it.CapturedAt);
                 cmd.Parameters.AddWithValue("$size", it.SizeBytes);
                 cmd.Parameters.AddWithValue("$tab", (object)it.TabId ?? DBNull.Value);
-                cmd.Parameters.AddWithValue("$hash", (object)ImageHash(it) ?? DBNull.Value);
-                cmd.Parameters.AddWithValue("$thash", (object)TextHash(it) ?? DBNull.Value);
+                cmd.Parameters.AddWithValue("$hash", (object)imageHash ?? DBNull.Value);
+                cmd.Parameters.AddWithValue("$thash", (object)textHash ?? DBNull.Value);
                 cmd.ExecuteNonQuery();
             }
             InsertFormatsCore(it.Id, it.Formats, tx);
             tx.Commit();
             return it.Id;
         }
-
-        /// <summary>
-        /// Exact-match dedupe against main history only: byte-for-byte (case- and space-sensitive; SQLite BINARY
-        /// collation, no C# normalisation). A copy in a tab is never matched, so it cannot swallow a fresh history
-        /// copy. On a hit the existing row takes the new metadata, formats and display timestamp AND the next
-        /// sort_seq, so re-copying an old clip returns it to the top of every list.
-        /// </summary>
-        /// <param name="keepStoredBody">
-        /// True when this copy could not read the clipboard's formats. The row still moves to the top,
-        /// and its stored HTML, RTF and format blobs stay. Replacing them would wipe a good earlier copy.
-        /// A plain-only text copy (no HTML, no RTF, only Text/UnicodeText/OemText/Locale formats) is treated
-        /// the same way, so re-copying the same words from Notepad keeps the earlier Word formatting.
-        /// </param>
-        public bool TryDedupeMoveToTop(ClipboardItem it, bool keepStoredBody = false)
-        {
-            keepStoredBody |= IsPlainOnlyText(it);
-            var hash = ImageHash(it);
-            var thash = hash == null ? TextHash(it) : null;
-            long id;
-            using (var find = _conn.CreateCommand())
-            {
-                if (hash != null)
-                {
-                    // image_hash is indexed, so only the one candidate row's blob is compared (A2-06).
-                    find.CommandText = "SELECT id FROM items WHERE kind = 'image' AND tab_id IS NULL AND image_hash = $h AND image = $v"
-                        + " ORDER BY sort_seq DESC, id DESC LIMIT 1";
-                    find.Parameters.AddWithValue("$h", hash);
-                    find.Parameters.AddWithValue("$v", (object)it.Image ?? DBNull.Value);
-                }
-                else if (thash != null)
-                {
-                    // text_hash is indexed: one candidate row's text is verified, never a full body scan.
-                    find.CommandText = "SELECT id FROM items WHERE kind = $kind AND tab_id IS NULL AND text_hash = $h AND text = $v"
-                        + " ORDER BY sort_seq DESC, id DESC LIMIT 1";
-                    find.Parameters.AddWithValue("$kind", it.Kind);
-                    find.Parameters.AddWithValue("$h", thash);
-                    find.Parameters.AddWithValue("$v", (object)it.Text ?? DBNull.Value);
-                }
-                else
-                {
-                    find.CommandText = "SELECT id FROM items WHERE kind = $kind AND tab_id IS NULL AND text = $v"
-                        + " ORDER BY sort_seq DESC, id DESC LIMIT 1";
-                    find.Parameters.AddWithValue("$kind", it.Kind);
-                    find.Parameters.AddWithValue("$v", (object)it.Text ?? DBNull.Value);
-                }
-                var hit = find.ExecuteScalar();
-                if (hit == null && hash != null)
-                {
-                    // Image stored before image_hash existed: one BLOB scan for that row, which then gets its hash.
-                    find.CommandText = "SELECT id FROM items WHERE kind = 'image' AND tab_id IS NULL AND image_hash IS NULL"
-                        + " AND image = $v ORDER BY sort_seq DESC, id DESC LIMIT 1";
-                    hit = find.ExecuteScalar();
-                }
-                else if (hit == null && thash != null)
-                {
-                    // Text stored before text_hash existed: one scan of the legacy rows, which then gets its hash.
-                    find.CommandText = "SELECT id FROM items WHERE kind = $kind AND tab_id IS NULL AND text_hash IS NULL"
-                        + " AND text = $v ORDER BY sort_seq DESC, id DESC LIMIT 1";
-                    hit = find.ExecuteScalar();
-                }
-                if (hit == null) return false;
-                id = (long)hit;
-            }
-
-            using var tx = _conn.BeginTransaction();
-            using (var upd = _conn.CreateCommand())
-            {
-                upd.Transaction = tx;
-                upd.CommandText = keepStoredBody
-                    ? @"UPDATE items SET captured_at = $at, app_name = $app, window_title = $title,
-  text_hash = COALESCE($thash, text_hash),
-  sort_seq = (SELECT COALESCE(MAX(sort_seq),0)+1 FROM items) WHERE id = $id"
-                    : @"UPDATE items SET captured_at = $at, app_name = $app, window_title = $title, html = $html, rtf = $rtf,
-  thumb = COALESCE($thumb, thumb), image_hash = COALESCE($hash, image_hash), text_hash = COALESCE($thash, text_hash),
-  sort_seq = (SELECT COALESCE(MAX(sort_seq),0)+1 FROM items) WHERE id = $id;
-DELETE FROM item_formats WHERE item_id = $id";
-                upd.Parameters.AddWithValue("$at", it.CapturedAt);
-                upd.Parameters.AddWithValue("$app", (object)it.AppName ?? DBNull.Value);
-                upd.Parameters.AddWithValue("$title", (object)it.WindowTitle ?? DBNull.Value);
-                upd.Parameters.AddWithValue("$thash", (object)thash ?? DBNull.Value);
-                if (!keepStoredBody)
-                {
-                    upd.Parameters.AddWithValue("$html", (object)it.Html ?? DBNull.Value);
-                    upd.Parameters.AddWithValue("$rtf", (object)it.Rtf ?? DBNull.Value);
-                    upd.Parameters.AddWithValue("$thumb", (object)it.Thumb ?? DBNull.Value);
-                    upd.Parameters.AddWithValue("$hash", (object)hash ?? DBNull.Value);
-                }
-                upd.Parameters.AddWithValue("$id", id);
-                upd.ExecuteNonQuery();
-            }
-            if (!keepStoredBody) InsertFormatsCore(id, it.Formats, tx);
-            tx.Commit();
-            it.Id = id;
-            return true;
-        }
-
-        static bool IsPlainOnlyText(ClipboardItem it) =>
-            it.Kind == "text" && string.IsNullOrEmpty(it.Html) && string.IsNullOrEmpty(it.Rtf)
-            && (it.Formats == null || it.Formats.TrueForAll(f => f.fmt is "Text" or "UnicodeText" or "OemText" or "Locale"));
 
         /// <summary>
         /// F2 editor: rewrites an item's body in ONE transaction (A2-22). The stored time is bumped for the
@@ -222,22 +124,27 @@ DELETE FROM item_formats WHERE item_id = $id";
         {
             if (it.IsTruncated) return false;
             var now = ClipboardItem.Stamp();
-            using var tx = _conn.BeginTransaction();
-            using var cmd = _conn.CreateCommand();
-            cmd.Transaction = tx;
-            // The old format blobs no longer match the edited body, so drop them rather than paste stale content.
-            // A files row becomes text: FileDrop is gone, so the row must stop claiming file paste.
-            cmd.CommandText = @"
-UPDATE items SET text = $text, html = $html, rtf = $rtf, kind = $kind, captured_at = $at WHERE id = $id;
+            string thash = TextHash(it); // the dedupe key follows the edited body, or a stale hash would swallow a copy
+            lock (_gate)
+            {
+                using var tx = _conn.BeginTransaction();
+                using var cmd = _conn.CreateCommand();
+                cmd.Transaction = tx;
+                // The old format blobs no longer match the edited body, so drop them rather than paste stale content.
+                // A files row becomes text: FileDrop is gone, so the row must stop claiming file paste.
+                cmd.CommandText = @"
+UPDATE items SET text = $text, html = $html, rtf = $rtf, kind = $kind, text_hash = $thash, captured_at = $at WHERE id = $id;
 DELETE FROM item_formats WHERE item_id = $id";
-            cmd.Parameters.AddWithValue("$text", (object)it.Text ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("$html", (object)it.Html ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("$rtf", (object)it.Rtf ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("$kind", (object)it.Kind ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("$at", now);
-            cmd.Parameters.AddWithValue("$id", it.Id);
-            cmd.ExecuteNonQuery();
-            tx.Commit();
+                cmd.Parameters.AddWithValue("$text", (object)it.Text ?? DBNull.Value);
+                cmd.Parameters.AddWithValue("$html", (object)it.Html ?? DBNull.Value);
+                cmd.Parameters.AddWithValue("$rtf", (object)it.Rtf ?? DBNull.Value);
+                cmd.Parameters.AddWithValue("$kind", (object)it.Kind ?? DBNull.Value);
+                cmd.Parameters.AddWithValue("$thash", (object)thash ?? DBNull.Value);
+                cmd.Parameters.AddWithValue("$at", now);
+                cmd.Parameters.AddWithValue("$id", it.Id);
+                cmd.ExecuteNonQuery();
+                tx.Commit();
+            }
             it.CapturedAt = now;
             it.TextLength = 0; // this object now carries the whole body it just wrote
             return true;
@@ -251,12 +158,15 @@ DELETE FROM item_formats WHERE item_id = $id";
         /// </summary>
         public bool OverwriteOcrText(long id, string text)
         {
-            if (string.IsNullOrWhiteSpace(text)) return false;
-            using var cmd = _conn.CreateCommand();
-            cmd.CommandText = "UPDATE items SET text = $text, html = NULL, rtf = NULL WHERE id = $id AND kind = 'image'";
-            cmd.Parameters.AddWithValue("$text", text);
-            cmd.Parameters.AddWithValue("$id", id);
-            return cmd.ExecuteNonQuery() == 1;
+            lock (_gate)
+            {
+                if (string.IsNullOrWhiteSpace(text)) return false;
+                using var cmd = _conn.CreateCommand();
+                cmd.CommandText = "UPDATE items SET text = $text, html = NULL, rtf = NULL WHERE id = $id AND kind = 'image'";
+                cmd.Parameters.AddWithValue("$text", text);
+                cmd.Parameters.AddWithValue("$id", id);
+                return cmd.ExecuteNonQuery() == 1;
+            }
         }
         /// <summary>
         /// The OCR write path: the recognised text becomes an image row's body so search finds the picture.
@@ -270,12 +180,15 @@ DELETE FROM item_formats WHERE item_id = $id";
         /// </summary>
         public bool SetOcrText(long id, string text)
         {
-            if (string.IsNullOrWhiteSpace(text)) return false;
-            using var cmd = _conn.CreateCommand();
-            cmd.CommandText = "UPDATE items SET text = $text WHERE id = $id AND kind = 'image' AND text IS NULL";
-            cmd.Parameters.AddWithValue("$text", text);
-            cmd.Parameters.AddWithValue("$id", id);
-            return cmd.ExecuteNonQuery() == 1;
+            lock (_gate)
+            {
+                if (string.IsNullOrWhiteSpace(text)) return false;
+                using var cmd = _conn.CreateCommand();
+                cmd.CommandText = "UPDATE items SET text = $text WHERE id = $id AND kind = 'image' AND text IS NULL";
+                cmd.Parameters.AddWithValue("$text", text);
+                cmd.Parameters.AddWithValue("$id", id);
+                return cmd.ExecuteNonQuery() == 1;
+            }
         }
 
         public List<ClipboardItem> GetRecent(int max) => GetRecent(max, null);
@@ -295,10 +208,22 @@ DELETE FROM item_formats WHERE item_id = $id";
         /// Newest first means highest sort_seq, never the wall-clock string: a DST fall-back made a new clip sort
         /// below older ones, and id alone left a re-copied clip in place (AUDIT P1).
         /// </summary>
-        public List<ClipboardItem> GetRecent(int max, string kind) => Query(_conn, max, kind, null);
+        public List<ClipboardItem> GetRecent(int max, string kind)
+        {
+            lock (_gate) return Query(_conn, max, kind, null);
+        }
+
+        /// <summary>
+        /// Row limit that shows the WHOLE main history: <see cref="EnforceCap"/> keeps up to
+        /// <paramref name="perKindCap"/> text-kind clips AND as many images, so the list can hold twice the cap.
+        /// </summary>
+        public static int MainHistoryLimit(int perKindCap) => checked(Math.Max(1, perKindCap) * 2);
 
         /// <summary>Container view (Pinned or a custom tab), newest first, same shape as GetRecent. max -1 = no limit.</summary>
-        public List<ClipboardItem> GetTabItems(int max, long tabId) => Query(_conn, max, null, tabId);
+        public List<ClipboardItem> GetTabItems(int max, long tabId)
+        {
+            lock (_gate) return Query(_conn, max, null, tabId);
+        }
 
         /// <summary>
         /// Same rows and order as <see cref="GetRecent(int)"/>, read through a caller-owned connection. The bridge's
@@ -345,21 +270,27 @@ ORDER BY sort_seq DESC, id DESC LIMIT $m";
         /// <summary>The full body for one row — paste, edit, undo and the row tooltip need all of it.</summary>
         public string GetText(long id)
         {
-            using var cmd = _conn.CreateCommand();
-            cmd.CommandText = "SELECT text FROM items WHERE id = $id";
-            cmd.Parameters.AddWithValue("$id", id);
-            using var r = cmd.ExecuteReader();
-            return r.Read() && !r.IsDBNull(0) ? r.GetString(0) : null;
+            lock (_gate)
+            {
+                using var cmd = _conn.CreateCommand();
+                cmd.CommandText = "SELECT text FROM items WHERE id = $id";
+                cmd.Parameters.AddWithValue("$id", id);
+                using var r = cmd.ExecuteReader();
+                return r.Read() && !r.IsDBNull(0) ? r.GetString(0) : null;
+            }
         }
 
         /// <summary>Stored length in SQLite code points without loading the body (save-guard + stats).</summary>
         public long GetTextLength(long id)
         {
-            using var cmd = _conn.CreateCommand();
-            cmd.CommandText = "SELECT length(text) FROM items WHERE id = $id";
-            cmd.Parameters.AddWithValue("$id", id);
-            using var r = cmd.ExecuteReader();
-            return r.Read() && !r.IsDBNull(0) ? r.GetInt64(0) : 0;
+            lock (_gate)
+            {
+                using var cmd = _conn.CreateCommand();
+                cmd.CommandText = "SELECT length(text) FROM items WHERE id = $id";
+                cmd.Parameters.AddWithValue("$id", id);
+                using var r = cmd.ExecuteReader();
+                return r.Read() && !r.IsDBNull(0) ? r.GetInt64(0) : 0;
+            }
         }
 
         /// <summary>
@@ -381,28 +312,34 @@ ORDER BY sort_seq DESC, id DESC LIMIT $m";
         /// <summary>One stored 96 px preview — the Images strip decodes only the tiles on screen.</summary>
         public byte[] GetThumb(long id)
         {
-            using var cmd = _conn.CreateCommand();
-            cmd.CommandText = "SELECT thumb FROM items WHERE id = $id";
-            cmd.Parameters.AddWithValue("$id", id);
-            using var r = cmd.ExecuteReader();
-            return r.Read() && !r.IsDBNull(0) ? (byte[])r.GetValue(0) : null;
+            lock (_gate)
+            {
+                using var cmd = _conn.CreateCommand();
+                cmd.CommandText = "SELECT thumb FROM items WHERE id = $id";
+                cmd.Parameters.AddWithValue("$id", id);
+                using var r = cmd.ExecuteReader();
+                return r.Read() && !r.IsDBNull(0) ? (byte[])r.GetValue(0) : null;
+            }
         }
 
         /// <summary>Tab-strip counts without loading a single row (ix_kind is index-only).</summary>
         public (int clips, int images) Counts()
         {
-            int clips = 0, images = 0;
-            using var cmd = _conn.CreateCommand();
-            cmd.CommandText = "SELECT kind, COUNT(*) FROM items WHERE tab_id IS NULL GROUP BY kind";
-            using var r = cmd.ExecuteReader();
-            while (r.Read())
+            lock (_gate)
             {
-                string kind = r.IsDBNull(0) ? null : r.GetString(0);
-                int n = r.GetInt32(1);
-                if (kind == "image") images += n;
-                else clips += n;
+                int clips = 0, images = 0;
+                using var cmd = _conn.CreateCommand();
+                cmd.CommandText = "SELECT kind, COUNT(*) FROM items WHERE tab_id IS NULL GROUP BY kind";
+                using var r = cmd.ExecuteReader();
+                while (r.Read())
+                {
+                    string kind = r.IsDBNull(0) ? null : r.GetString(0);
+                    int n = r.GetInt32(1);
+                    if (kind == "image") images += n;
+                    else clips += n;
+                }
+                return (clips, images);
             }
-            return (clips, images);
         }
 
         /// <summary>
@@ -441,34 +378,40 @@ ORDER BY sort_seq DESC, id DESC LIMIT $m";
         /// <summary>Rich bodies for one row, loaded when the card or the paste path actually needs them.</summary>
         public ClipboardItem GetRich(long id)
         {
-            using var cmd = _conn.CreateCommand();
-            cmd.CommandText = "SELECT html, rtf FROM items WHERE id = $id";
-            cmd.Parameters.AddWithValue("$id", id);
-            using var r = cmd.ExecuteReader();
-            if (!r.Read()) return null;
-            return new ClipboardItem
+            lock (_gate)
             {
-                Id = id,
-                Html = r.IsDBNull(0) ? null : r.GetString(0),
-                Rtf = r.IsDBNull(1) ? null : r.GetString(1)
-            };
+                using var cmd = _conn.CreateCommand();
+                cmd.CommandText = "SELECT html, rtf FROM items WHERE id = $id";
+                cmd.Parameters.AddWithValue("$id", id);
+                using var r = cmd.ExecuteReader();
+                if (!r.Read()) return null;
+                return new ClipboardItem
+                {
+                    Id = id,
+                    Html = r.IsDBNull(0) ? null : r.GetString(0),
+                    Rtf = r.IsDBNull(1) ? null : r.GetString(1)
+                };
+            }
         }
 
         /// <summary>Full PNG for one item, for Images-tab paste-back.</summary>
         public ClipboardItem GetImage(long id)
         {
-            using var cmd = _conn.CreateCommand();
-            cmd.CommandText = "SELECT kind, image, tab_id FROM items WHERE id = $id";
-            cmd.Parameters.AddWithValue("$id", id);
-            using var r = cmd.ExecuteReader();
-            if (!r.Read()) return null;
-            return new ClipboardItem
+            lock (_gate)
             {
-                Id = id,
-                Kind = r.IsDBNull(0) ? null : r.GetString(0),
-                Image = r.IsDBNull(1) ? null : (byte[])r.GetValue(1),
-                TabId = r.IsDBNull(2) ? (long?)null : r.GetInt64(2)
-            };
+                using var cmd = _conn.CreateCommand();
+                cmd.CommandText = "SELECT kind, image, tab_id FROM items WHERE id = $id";
+                cmd.Parameters.AddWithValue("$id", id);
+                using var r = cmd.ExecuteReader();
+                if (!r.Read()) return null;
+                return new ClipboardItem
+                {
+                    Id = id,
+                    Kind = r.IsDBNull(0) ? null : r.GetString(0),
+                    Image = r.IsDBNull(1) ? null : (byte[])r.GetValue(1),
+                    TabId = r.IsDBNull(2) ? (long?)null : r.GetInt64(2)
+                };
+            }
         }
 
         void InsertFormatsCore(long itemId, List<(string fmt, byte[] bytes)> formats, SqliteTransaction tx)
@@ -492,117 +435,17 @@ ORDER BY sort_seq DESC, id DESC LIMIT $m";
 
         public List<(string fmt, byte[] bytes)> GetFormats(long itemId)
         {
-            var list = new List<(string fmt, byte[] bytes)>();
-            using var cmd = _conn.CreateCommand();
-            cmd.CommandText = "SELECT fmt, data FROM item_formats WHERE item_id = $item ORDER BY id";
-            cmd.Parameters.AddWithValue("$item", itemId);
-            using var r = cmd.ExecuteReader();
-            while (r.Read())
-                list.Add((r.GetString(0), (byte[])r.GetValue(1)));
-            return list;
-        }
-
-        public void Delete(long id) => DeleteMany(new[] { id });
-
-        /// <summary>
-        /// One history delete (single or multi-select) in ONE transaction. No compaction here: VACUUM rewrites
-        /// the whole file, and doing that synchronously on the UI thread froze the popup for seconds plus a
-        /// disk-IO storm every other app felt. SQLite reuses the freed pages for the next captures; the file
-        /// shrinks on Clear (background) instead.
-        /// </summary>
-        public void DeleteMany(IReadOnlyList<long> ids)
-        {
-            if (ids == null || ids.Count == 0) return;
-            var distinct = new HashSet<long>(ids);
-            if (distinct.Count == 0) return;
-
-            using (var tx = _conn.BeginTransaction())
+            lock (_gate)
             {
-                using var fmt = _conn.CreateCommand();
-                fmt.Transaction = tx;
-                fmt.CommandText = "DELETE FROM item_formats WHERE item_id = $id";
-                var pFmt = fmt.Parameters.Add("$id", SqliteType.Integer);
-                using var itm = _conn.CreateCommand();
-                itm.Transaction = tx;
-                itm.CommandText = "DELETE FROM items WHERE id = $id";
-                var pItm = itm.Parameters.Add("$id", SqliteType.Integer);
-                foreach (long id in distinct)
-                {
-                    pFmt.Value = id;
-                    fmt.ExecuteNonQuery();
-                    pItm.Value = id;
-                    itm.ExecuteNonQuery();
-                }
-                tx.Commit();
+                var list = new List<(string fmt, byte[] bytes)>();
+                using var cmd = _conn.CreateCommand();
+                cmd.CommandText = "SELECT fmt, data FROM item_formats WHERE item_id = $item ORDER BY id";
+                cmd.Parameters.AddWithValue("$item", itemId);
+                using var r = cmd.ExecuteReader();
+                while (r.Read())
+                    list.Add((r.GetString(0), (byte[])r.GetValue(1)));
+                return list;
             }
-            // Best-effort shrink without blocking the UI: SQLite reuses the freed pages either way, but the
-            // Settings meter only drops after a VACUUM, so kick one off in the background when enough is free.
-            if (ShouldCompactBackground()) CompactInBackground();
-        }
-
-        /// <summary>
-        /// Cheap gate on the UI thread (three PRAGMAs, no file rewrite): VACUUM is worth it only once a
-        /// quarter of the file is free and at least 512 KB. Deleting a few KB of text never triggers it.
-        /// </summary>
-        bool ShouldCompactBackground()
-        {
-            try
-            {
-                long freelist, pages, pageSize = 4096;
-                using (var cmd = _conn.CreateCommand())
-                {
-                    cmd.CommandText = "PRAGMA freelist_count";
-                    freelist = Convert.ToInt64(cmd.ExecuteScalar());
-                }
-                using (var cmd = _conn.CreateCommand())
-                {
-                    cmd.CommandText = "PRAGMA page_count";
-                    pages = Convert.ToInt64(cmd.ExecuteScalar());
-                }
-                if (freelist * 4 < pages) return false;
-                using (var cmd = _conn.CreateCommand())
-                {
-                    cmd.CommandText = "PRAGMA page_size";
-                    pageSize = Convert.ToInt64(cmd.ExecuteScalar());
-                }
-                return freelist * pageSize >= 512 * 1024;
-            }
-            catch { return false; } // advisory only: the rows are already gone
-        }
-
-        /// <summary>
-        /// VACUUM + truncating checkpoint on a worker with its own connection. The UI thread never waits:
-        /// a multi-hundred-MB rewrite used to freeze the popup for seconds with a disk-IO storm. Best-effort:
-        /// a busy database simply skips the shrink, rows are already gone.
-        /// </summary>
-        void CompactInBackground()
-        {
-            string path = _path;
-            System.Threading.Tasks.Task.Run(() =>
-            {
-                try
-                {
-                    using var conn = new SqliteConnection($"Data Source={path}");
-                    conn.Open();
-                    using (var pragma = conn.CreateCommand())
-                    {
-                        pragma.CommandText = "PRAGMA busy_timeout=3000; PRAGMA temp_store=FILE;";
-                        pragma.ExecuteNonQuery();
-                    }
-                    using (var vacuum = conn.CreateCommand())
-                    {
-                        vacuum.CommandText = "VACUUM;";
-                        vacuum.CommandTimeout = 60;
-                        vacuum.ExecuteNonQuery();
-                    }
-                    using (var checkpoint = conn.CreateCommand())
-                    {
-                        checkpoint.CommandText = "PRAGMA wal_checkpoint(TRUNCATE)";
-                        checkpoint.ExecuteNonQuery();
-                    }
-                }
-                catch { } // advisory only
-            });
         }
 
         /// <summary>
@@ -612,52 +455,18 @@ ORDER BY sort_seq DESC, id DESC LIMIT $m";
         /// </summary>
         public string Touch(long id)
         {
-            var now = ClipboardItem.Stamp();
-            using var cmd = _conn.CreateCommand();
-            cmd.CommandText = @"
-UPDATE items SET sort_seq = (SELECT COALESCE(MAX(sort_seq),0)+1 FROM items), captured_at = $at WHERE id = $id";
-            cmd.Parameters.AddWithValue("$at", now);
-            cmd.Parameters.AddWithValue("$id", id);
-            return cmd.ExecuteNonQuery() == 1 ? now : null;
-        }
-
-        /// <summary>"Clear History" means main history: Clipboard and Images. Pinned and tab items are kept.</summary>
-        public void Clear()
-        {
-            using (var tx = _conn.BeginTransaction())
+            lock (_gate)
             {
+                var now = ClipboardItem.Stamp();
                 using var cmd = _conn.CreateCommand();
-                cmd.Transaction = tx;
-                // One transaction: a crash can never leave orphan format blobs or a half-cleared list.
                 cmd.CommandText = @"
-DELETE FROM items WHERE tab_id IS NULL;
-DELETE FROM item_formats WHERE item_id NOT IN (SELECT id FROM items)";
-                cmd.ExecuteNonQuery();
-                tx.Commit();
+    UPDATE items SET sort_seq = (SELECT COALESCE(MAX(sort_seq),0)+1 FROM items), captured_at = $at WHERE id = $id";
+                cmd.Parameters.AddWithValue("$at", now);
+                cmd.Parameters.AddWithValue("$id", id);
+                bool moved = cmd.ExecuteNonQuery() == 1;
+                if (moved) AfterWrite();
+                return moved ? now : null;
             }
-            // The file shrink runs off the UI thread (see CompactInBackground).
-            CompactInBackground();
-        }
-
-        public void EnforceCap(int max)
-        {
-            // Called on every capture: a cheap COUNT keeps the delete + orphan sweep off the hot path.
-            using (var count = _conn.CreateCommand())
-            {
-                count.CommandText = "SELECT COUNT(*) FROM items WHERE tab_id IS NULL";
-                if (Convert.ToInt32(count.ExecuteScalar()) <= max) return;
-            }
-
-            using var cmd = _conn.CreateCommand();
-            // Tab items are never evicted. If every row is in a tab the cap is exceeded on purpose; it limits the
-            // main-history budget only, so protection never makes a fresh capture fail. "Newest" is sort_seq: a
-            // DST fall-back must not evict the clip just copied, and a re-copied clip now counts as newest.
-            cmd.CommandText = @"
-DELETE FROM items WHERE tab_id IS NULL AND id IN (
-  SELECT id FROM items WHERE tab_id IS NULL ORDER BY sort_seq DESC, id DESC LIMIT -1 OFFSET $m);
-DELETE FROM item_formats WHERE item_id NOT IN (SELECT id FROM items)";
-            cmd.Parameters.AddWithValue("$m", max);
-            cmd.ExecuteNonQuery();
         }
     }
 }

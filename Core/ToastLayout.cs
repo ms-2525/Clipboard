@@ -20,12 +20,12 @@ namespace Clip.Core
         public const double ImageMinHeight = 60;
 
         /// <summary>
-        /// Image toasts get a bigger box than text toasts: 2.5x the configured
+        /// Image toasts get a bigger box than text toasts: 1.5x the configured
         /// width/height caps, clamped to the monitor's working area so the toast
         /// never runs off screen. The chrome reserve still applies inside
         /// <see cref="ImageBounds"/> — this only sizes the outer cap.
         /// </summary>
-        public const double ImageScale = 2.5;
+        public const double ImageScale = 1.5;
 
         /// <summary>Image-toast outer caps from the configured caps and the monitor's available DIP.</summary>
         public static (double CapW, double CapH) ImageCaps(double cfgW, double cfgH, double availW, double availH) =>

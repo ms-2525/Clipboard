@@ -21,6 +21,8 @@ export interface HostSettings {
   hotkey: string
   hotkeyPlain: string
   startOnLogin: boolean
+  /** Diagnostic log on/off (also a tray tick); off stops the host's log threads and the page's collection. */
+  diagnosticLogs: boolean
   notification: { width: number; height: number; maxLines: number; durationSec: number; position: string; mainMonitorOnly: boolean }
 }
 
@@ -37,6 +39,7 @@ export interface SettingsPatch {
   /** Global plain-paste binding; the host re-registers it like the open hotkey. */
   hotkeyPlain?: string
   startOnLogin?: boolean
+  diagnosticLogs?: boolean
   notification?: Partial<HostSettings['notification']>
 }
 
@@ -65,6 +68,7 @@ export function toSettings(config: HostConfig | null | undefined): HostSettings 
     hotkey: typeof config?.hotkey === 'string' ? config.hotkey : 'Alt+V',
     hotkeyPlain: typeof config?.hotkeyPlain === 'string' ? config.hotkeyPlain : 'Ctrl+Shift+V',
     startOnLogin: config?.startOnLogin !== false,
+    diagnosticLogs: config?.diagnosticLogs !== false,
     notification: {
       width: typeof n.width === 'number' ? n.width : 420,
       height: typeof n.height === 'number' ? n.height : 160,

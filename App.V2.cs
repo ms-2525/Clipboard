@@ -49,6 +49,10 @@ namespace Clip
             }
 
             _cfg = Config.Load();
+            DiagLog.Start(Config.DataDir, Dispatcher.Thread.ManagedThreadId,
+                ping => Dispatcher.BeginInvoke(DispatcherPriority.Send, ping), _cfg.DiagnosticLogs);
+            DiagLog.Write("app", $"start {Product} {typeof(App).Assembly.GetName().Version} | {Environment.OSVersion} | {Environment.ProcessorCount} logical CPUs | " +
+                $"maxItems {_cfg.MaxItems}, toast {(_cfg.Notification.Enabled ? "on" : "off")}, hotkey {_cfg.Hotkey}");
             // Older builds wrote an HKCU Run value; turn it into the visible Startup-folder shortcut once
             // so there is exactly one way Windows can start Clip.
             Autostart.MigrateLegacyRunEntry();
@@ -108,6 +112,8 @@ namespace Clip
             {
                 _store?.Dispose();
                 _store = null;
+                DiagLog.Write("app", "exit");
+                DiagLog.Flush();
                 Release(_mutex);
                 Shutdown();
             };
@@ -116,23 +122,34 @@ namespace Clip
             _shell.Warm();
 
             _capture = new CaptureService(_store, _cfg);
-            _capture.Captured += item =>
+            // Both events fire on the capture thread: all clipboard, hashing, decode and DB work is already done there,
+            // so the UI thread only receives the finished item. Background priority sits below Input: keys and the popup go first.
+            _capture.Captured += (item, toastImage) =>
             {
-                _shell?.NotifyCaptured(item);
-                if (_cfg.Notification.Enabled)
-                    // The capture tick already paid for clipboard COM + the store write; layout, Show and
-                    // the fade run when the dispatcher is idle so keys and the popup move first and the
-                    // toast never hitches them. Data (NotifyCaptured) stays synchronous, chrome goes lazy.
-                    Dispatcher.BeginInvoke(new Action(() => _notif?.ShowFor(item)), DispatcherPriority.ApplicationIdle);
+                long queued = Stopwatch.GetTimestamp();
+                Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+                {
+                    long waited = DiagLog.Ms(queued);
+                    long start = Stopwatch.GetTimestamp();
+                    using (DiagLog.Step("capture", "notify page", 20))
+                        _shell?.NotifyCaptured(item);
+                    if (!_cfg.Notification.Enabled) return;
+                    using (DiagLog.Step("toast", "show " + item.Kind, long.MaxValue))
+                        _notif?.ShowFor(item, toastImage);
+                    DiagLog.Write("toast", $"shown for id {item.Id} ({item.Kind}): waited {waited} ms for the UI thread, built in {DiagLog.Ms(start)} ms");
+                }));
             };
             _capture.Skipped += reason =>
             {
-                _shell?.NotifySkipped(reason);
-                if (_cfg.Notification.Enabled)
+                DiagLog.Write("capture", "skipped: " + reason);
+                string text = (reason ?? "").Replace("Image skipped:", "Image not saved:");
+                Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
                 {
-                    string text = (reason ?? "").Replace("Image skipped:", "Image not saved:");
-                    Dispatcher.BeginInvoke(new Action(() => _notif?.ShowMessage(text)), DispatcherPriority.ApplicationIdle);
-                }
+                    _shell?.NotifySkipped(reason);
+                    if (!_cfg.Notification.Enabled) return;
+                    using (DiagLog.Step("toast", "show message", 0))
+                        _notif?.ShowMessage(text);
+                }));
             };
             // A paste Clip injects is Clip's own clipboard write, not a new copy.
             ClipHost.SuppressCapture = seq => _capture?.Suppress(seq);
@@ -265,11 +282,29 @@ namespace Clip
             var login = new MenuItem { Header = "Start on login", IsCheckable = true, IsChecked = Autostart.IsEnabled() };
             login.Click += (s, e) => Autostart.Set(login.IsChecked);
             menu.Items.Add(login);
+            // Same flag as Settings' switch: off stops the log writer and freeze watchdog threads.
+            var logs = new MenuItem { Header = "Diagnostic logs", IsCheckable = true, IsChecked = _cfg.DiagnosticLogs };
+            logs.Click += (s, e) =>
+            {
+                _cfg.DiagnosticLogs = logs.IsChecked;
+                DiagLog.SetEnabled(logs.IsChecked);
+                SaveCfg();
+            };
+            menu.Items.Add(logs);
             menu.Items.Add(new System.Windows.Controls.Separator());
             AddTrayItem(menu, "Open data folder", () =>
             {
                 try { Process.Start(new ProcessStartInfo(Config.DataDir) { UseShellExecute = true }); }
                 catch (Exception) { _notif?.ShowMessage("Could not open the data folder."); }
+            });
+            AddTrayItem(menu, "Open logs folder", () =>
+            {
+                try
+                {
+                    Directory.CreateDirectory(DiagLog.Folder);
+                    Process.Start(new ProcessStartInfo(DiagLog.Folder) { UseShellExecute = true });
+                }
+                catch (Exception) { _notif?.ShowMessage("Could not open the logs folder."); }
             });
             AddTrayItem(menu, "Exit", ExitV2);
             OpenTrayMenuAtCursor(menu);

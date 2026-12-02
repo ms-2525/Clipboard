@@ -1,0 +1,146 @@
+// Scenario 6 (paste the exact chosen clip, keyboard only, verify content) and 7 (capture + toast under load).
+const { sleep } = require('./lib.cjs');
+const { openShell, hideShell, ensureTab, shellUp } = require('./scenarios.cjs');
+
+/** The rows each view shows, in the store's order (ORDER BY sort_seq DESC, id DESC), re-read before every pick. */
+async function views(c) {
+  const sql = `select id, kind, length(text), image is not null, substr(text, 1, 3000) from items
+               where tab_id is null order by sort_seq desc, id desc limit ?`;
+  const rows = (await c.py({ op: 'db', sql, args: [c.cfg.maxItems ?? 1000] })).rows
+    .map(([id, kind, len, img, head]) => ({ id, kind, len: len ?? 0, img: !!img, cols: head ? head.split('\n')[0].split('\t').length : 0 }));
+  const isImage = (r) => r.kind === 'image' || r.img;
+  const pinnedTab = (await c.py({ op: 'db', sql: "select id from tabs where name='Pinned' or kind='builtin' order by kind='builtin' desc limit 1" })).rows[0]?.[0];
+  const pinned = pinnedTab == null ? [] : (await c.py({ op: 'db', sql: `select id, kind, length(text), image is not null from items where tab_id=? order by sort_seq desc, id desc`, args: [pinnedTab] })).rows
+    .map(([id, kind, len, img]) => ({ id, kind, len: len ?? 0, img: !!img }));
+  return { Inbox: c.cfg.showImagesInAll === false ? rows.filter((r) => !isImage(r)) : rows, Images: rows.filter(isImage), Pinned: pinned };
+}
+
+const rand = (n) => Math.floor(Math.random() * n);
+
+/** kind -> { tab, idx, row } in the current order. */
+function pick(v, kind) {
+  const inbox = v.Inbox, n = inbox.length;
+  const at = (tab, list, idx) => (idx >= 0 && idx < list.length ? { tab, idx, row: list[idx] } : null);
+  const best = (pred, cmp) => { const c = inbox.map((r, i) => ({ r, i })).filter(({ r }) => pred(r)); if (!c.length) return null; const p = cmp ? c.sort(cmp)[0] : c[rand(c.length)]; return at('Inbox', inbox, p.i); };
+  switch (kind) {
+    case 'random': return at('Inbox', inbox, rand(n));
+    case 'pos899': return at('Inbox', inbox, Math.min(898, n - 1));
+    case 'last': return at('Inbox', inbox, n - 1);
+    case 'largest': return best((r) => r.kind !== 'image', (a, b) => b.r.len - a.r.len);
+    case 'cols50': return best((r) => r.cols === 50);
+    case 'cols100': return best((r) => r.cols === 100);
+    case 'image': return at('Images', v.Images, rand(v.Images.length));
+    case 'pinned': return at('Pinned', v.Pinned, rand(v.Pinned.length));
+  }
+  return null;
+}
+
+/** Keyboard only: Home/End/PageUp/PageDown/Up/Down until the wanted row id is the selected one. */
+async function navTo(c, want) {
+  if (!(await ensureTab(c, want.tab))) return 'tab missing';
+  let page = 8;
+  for (let step = 0, retargets = 0; step < 400; step++) {
+    const s = await c.P.snap();
+    if (s.id === want.row.id) return null;
+    if (want.idx === s.idx) {
+      // Screen order differs from the store's: find the wanted row among the rendered ones and aim there.
+      const at = await c.P.page.evaluate((id) => document.querySelector(`[role=option][data-id="${id}"]`)?.dataset.index ?? null, want.row.id);
+      if (at == null || ++retargets > 3) return `row order differs from the store (row ${want.idx + 1} shows id ${s.id})`;
+      want.idx = +at;
+      continue;
+    }
+    const d = want.idx - s.idx, toEnd = s.n - 1 - want.idx;
+    let key;
+    if (want.idx === 0 || (d < 0 && want.idx < -d)) key = 'home';
+    else if (want.idx === s.n - 1 || (d > 0 && toEnd < d && toEnd < page)) key = 'end';
+    else if (Math.abs(d) >= page) key = d > 0 ? 'pgdn' : 'pgup';
+    else key = d > 0 ? 'down' : 'up';
+    const r = await c.py({ op: 'keys', seq: [{ k: key }] });
+    const hit = await c.P.wait(`s.ev==='paint' && s.idx!==${s.idx}`, r.times[0], 2000);
+    if (hit && (key === 'pgdn' || key === 'pgup')) page = Math.max(2, Math.abs(hit.idx - s.idx));
+  }
+  return 'could not reach row';
+}
+
+async function paste(c) {
+  const kinds = ['random', 'pos899', 'last', 'largest', 'cols50', 'cols100', 'image', 'pinned'];
+  const lat = [], results = [];
+  for (let rep = 0; rep < c.reps; rep++) {
+    for (const kind of kinds) {
+      const want = pick(await views(c), kind);
+      c.step(`paste ${kind} ${want ? want.tab + ' #' + (want.idx + 1) : '-'}`);
+      if (!want) { results.push({ kind, skipped: 'no such row in this DB' }); continue; }
+      await c.py({ op: 'focus' });
+      await c.py({ op: 'clear' });
+      await openShell(c);
+      const navError = await navTo(c, want);
+      const rec = { kind, tab: want.tab, idx: want.idx, id: want.row.id, rowKind: want.row.kind, chars: want.row.len };
+      if (navError) { results.push({ ...rec, correct: false, error: 'navigation: ' + navError }); await hideShell(c); continue; }
+      const r = await c.py({ op: 'keys', seq: [{ k: 'enter' }] });
+      const t0 = r.times[0];
+      if (want.row.kind === 'image' || want.row.img) {
+        await sleep(1500);
+        const ci = await c.py({ op: 'clipimage', id: want.row.id });
+        rec.correct = !!ci.got && !!ci.want && ci.got[0] === ci.want[0] && ci.got[1] === ci.want[1];
+        rec.detail = `clipboard ${JSON.stringify(ci.got)} vs stored ${JSON.stringify(ci.want)}`;
+      } else {
+        const p = await c.py({ op: 'pasted', id: want.row.id, timeout: 30000 });
+        rec.correct = p.match;
+        rec.ms = p.arrived ? Math.round(p.arrived - t0) : null;
+        rec.detail = `got ${p.len} chars, want ${p.want}`;
+        if (rec.ms != null) lat.push(rec.ms);
+      }
+      rec.fgAfter = (await c.py({ op: 'fg' })).title;
+      if (await shellUp(c)) { rec.shellStillOpen = true; rec.correct = false; await hideShell(c); }
+      results.push(rec);
+    }
+  }
+  return { paste: lat, pasteResults: results };
+}
+
+async function waitNoToast(c) {
+  for (let i = 0; i < 30; i++) {
+    const t = await c.py({ op: 'toast', pid: c.pid, timeout: 0, ignore: [] });
+    if (!t.t) return;
+    await sleep(300);
+  }
+}
+
+const maxId = async (c) => (await c.py({ op: 'db', sql: 'select coalesce(max(id),0) from items' })).rows[0][0];
+
+async function capture(c) {
+  const res = { toast: [], stored: [], captures: [] };
+  if (await shellUp(c)) await hideShell(c);
+  await c.py({ op: 'focus' });
+  for (const kind of ['text', 'table', 'photo', 'screenshot']) {
+    for (let i = 0; i < c.reps; i++) {
+      c.step(`copy ${kind} #${i + 1}`);
+      await waitNoToast(c);
+      const before = await maxId(c);
+      const set = await c.py({ op: 'setclip', kind, tag: Date.now() % 1e9, rows: 20000, cols: 50 });
+      const toast = await c.py({ op: 'toast', pid: c.pid, timeout: 6000, ignore: [] });
+      let stored = null;
+      for (let w = 0; w < 100 && stored == null; w++) {
+        const row = (await c.py({ op: 'db', sql: 'select id, kind from items where id > ? order by id desc limit 1', args: [before] })).rows[0];
+        if (row) stored = { at: Date.now() - set.t, kind: row[1] };
+        else await sleep(100);
+      }
+      const rec = { kind, bytes: set.bytes, t: set.t, toastMs: toast.t ? Math.round(toast.t - set.t) : null, stored: !!stored, storedMs: stored?.at ?? null };
+      res.captures.push(rec);
+      if (rec.toastMs != null) res.toast.push(rec.toastMs);
+      if (rec.storedMs != null) res.stored.push(rec.storedMs);
+    }
+  }
+  res.bursts = [];
+  for (let b = 0; b < c.reps; b++) {
+    await waitNoToast(c);
+    const before = await maxId(c), t = Date.now();
+    for (let i = 0; i < 5; i++) { await c.py({ op: 'setclip', kind: 'text', tag: Date.now() % 1e9 + i }); await sleep(200); }
+    await sleep(5000);
+    const n = (await c.py({ op: 'db', sql: 'select count(*) from items where id > ?', args: [before] })).rows[0][0];
+    res.bursts.push({ t, copies: 5, stored: n });
+  }
+  return res;
+}
+
+module.exports = { paste, capture };

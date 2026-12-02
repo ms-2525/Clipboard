@@ -1,257 +1,20 @@
 /**
  * Rich clip bodies for the list rows.
  *
- * A clip body is untrusted HTML copied from another application. It is normalised (CF_HTML
- * wrapper, Word/Excel mso-*, <o:p>, comments, <html><body> envelope) and then purified with a
- * strict allow-list. Images may only be inline `data:image/` payloads; every other source is
- * replaced with a drawn placeholder BEFORE the markup reaches the DOM, so the row can never
- * issue a network request. The body is fetched lazily per mounted row (see ClipList).
+ * A row shows a few lines, so it renders only what is visible: the top rows / first columns of a
+ * table (richHtml.ts cuts BEFORE parsing). The result is built once per clip and kept in a small
+ * byte-bounded cache, so scrolling back never re-parses or re-sanitises anything and the full body
+ * is never held. The body is fetched lazily per mounted row (see ClipList); the full table belongs
+ * to the editor and info views only.
  */
 import { useEffect, useMemo, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import clsx from 'clsx'
-import DOMPurify from 'dompurify'
 import type { ClipBody, ClipItem, ItemPreview } from './host'
-import { isExcelHtml, mapTextProp, readStyleSheet, resolveCellStyle, resolveDecls, SAFE_VALUE, CELL_PROPS, TEXT_PROPS } from './clipStyles'
-import { isTableText, tsvTableHtml } from './tsvTable'
+import { PREVIEW_COLS, previewRows, toRichHtml } from './richHtml'
+import { ByteLru, strBytes } from './lru'
+import { tsvPreviewHtml } from './tsvTable'
 
-const TAGS = [
-  'p', 'br', 'b', 'strong', 'i', 'em', 'u', 's', 'strike', 'sub', 'sup', 'span', 'div',
-  'ul', 'ol', 'li', 'blockquote', 'pre', 'code', 'h1', 'h2', 'h3', 'h4',
-  'table', 'thead', 'tbody', 'tr', 'td', 'th', 'col', 'colgroup', 'a', 'img', 'hr',
-]
-const ATTRS = ['href', 'src', 'alt', 'title', 'colspan', 'rowspan', 'align', 'style', 'width', 'height']
-
-/**
- * A row renders FOREGROUND and cell structure only — never a source background.
- * S0-HANDOFF §3: a ChatGPT/Edge dark-mode block pastes white ink on a near-black band, and painting
- * that band into a light row draws a black slab. Excel is different: its fills ARE the information
- * (a red cell means something), so table cells keep their background while body text does not.
- * `background` is filtered per element below, not globally, for exactly that reason.
- */
-const PROPS = TEXT_PROPS
-
-/** The two row surfaces a lone source colour must survive; selected rows sit next to both. */
-const SURFACES: [number, number, number][] = [
-  [255, 255, 255],
-  [20, 24, 33],
-]
-
-const PLACEHOLDER =
-  '<span class="rich-img-ph" role="img" aria-label="image"><svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>image</span>'
-
-let probe: CanvasRenderingContext2D | null = null
-
-function rgbOf(value: string): [number, number, number] | null {
-  if (typeof CSS !== 'undefined' && !CSS.supports('color', value)) return null
-  probe ??= document.createElement('canvas').getContext('2d')
-  if (!probe) return null
-  probe.fillStyle = '#010203'
-  probe.fillStyle = value
-  const out = probe.fillStyle
-  const match = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(out)
-  if (!match) return null // rgba() and system colours are not a colour we can prove
-  return [parseInt(match[1], 16), parseInt(match[2], 16), parseInt(match[3], 16)]
-}
-
-function luminance([r, g, b]: [number, number, number]): number {
-  const channel = (value: number) => {
-    const v = value / 255
-    return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4
-  }
-  return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b)
-}
-
-function contrast(a: [number, number, number], b: [number, number, number]): number {
-  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x)
-  return (hi + 0.05) / (lo + 0.05)
-}
-
-/** A table cell keeps the box properties that carry Excel's meaning. */
-const CELL_TAGS = new Set(['td', 'th', 'table', 'tr', 'col'])
-
-/**
- * Word/Excel: resolve the class chain onto the element, keep the properties we honour, drop mso-*,
- * clamp the type scale, and keep a source ink only when it reads on BOTH row surfaces (a clip copied
- * with black ink must not paint black on the dark row).
- *
- * Table cells additionally keep their fill, rules and dimensions: Excel's formatting lives entirely in
- * `.xlNN` classes (verified against the owner's real captures — 21 class rules, zero inline fills), so
- * without resolving them every grid rendered as plain text. Cell validation itself lives in
- * `resolveCellStyle` (clipStyles.ts), shared with the editor; only the ink-contrast post-pass stays
- * here because it needs a canvas probe.
- */
-function cleanStyle(el: Element, sheet: ReturnType<typeof readStyleSheet>, excel: boolean): void {
-  const resolved = resolveDecls(el, sheet)
-  if (resolved.size === 0) {
-    el.removeAttribute('style')
-    return
-  }
-
-  const isCell = CELL_TAGS.has(el.tagName.toLowerCase())
-  const kept = new Map<string, string>()
-  if (isCell) {
-    // Source order, admitted sets unchanged: the shared resolver validates, this loop only stores.
-    const props = [...resolved.keys()].filter((prop) => CELL_PROPS.has(prop) || PROPS.has(prop))
-    for (const [prop, value] of resolveCellStyle(resolved, {
-      keepFill: excel,
-      fontSize: 'clamp',
-      borders: 'normalize',
-      expandPadding: false,
-      dropDataCellHeight: true,
-      tag: el.tagName.toLowerCase(),
-      props,
-    })) kept.set(prop, value)
-  } else for (const [prop, value] of resolved) {
-    if (!value || !SAFE_VALUE.test(value)) continue
-    // Excel's fill is information; any other table's background is a source band (the S0 rule).
-    if (prop === 'background' || prop === 'background-color') continue
-    if (!PROPS.has(prop)) continue
-    const mapped = mapTextProp(prop, value)
-    if (mapped) kept.set(prop, mapped)
-  }
-
-  // Ink: a source colour survives only where it reads. A filled cell's surface is its fill; an
-  // unfilled element must read on BOTH row surfaces (the ChatGPT case). A filled cell with no usable
-  // ink gets black or white chosen for its fill, so a light Excel fill never draws near-white text
-  // in dark mode.
-  const fill = kept.get('background-color')
-  const fillRgb = excel && isCell && fill ? rgbOf(fill) : null
-  const ink = kept.has('color') ? rgbOf(kept.get('color')!) : null
-  kept.delete('color')
-  if (ink) {
-    const readable = fillRgb
-      ? contrast(ink, fillRgb) >= 4.5
-      : SURFACES.every((surface) => contrast(ink, surface) >= 4.5)
-    if (readable) kept.set('color', `rgb(${ink.join(', ')})`)
-  }
-  if (!kept.has('color') && fillRgb) {
-    const black: [number, number, number] = [0, 0, 0]
-    const white: [number, number, number] = [255, 255, 255]
-    const best = contrast(white, fillRgb) >= contrast(black, fillRgb) ? white : black
-    kept.set('color', `rgb(${best.join(', ')})`)
-  }
-  if (kept.size === 0) el.removeAttribute('style')
-  else el.setAttribute('style', [...kept].map(([prop, value]) => `${prop}: ${value}`).join('; '))
-}
-
-/** Windows puts a CF_HTML header in front of copied HTML; its offsets are UTF-8 byte offsets. */
-export function cfHtmlFragment(raw: string): string {
-  if (!/^Version:\d+(\.\d+)?\r?\n/.test(raw)) return raw
-  const offset = (name: string) => {
-    const match = new RegExp(`^${name}:(\\d+)\\s*$`, 'm').exec(raw)
-    return match ? Number(match[1]) : -1
-  }
-  const start = offset('StartHTML')
-  const end = offset('EndHTML')
-  const fallback = raw.slice(Math.max(0, raw.indexOf('<')))
-  if (start < 0) return fallback
-  try {
-    const bytes = new TextEncoder().encode(raw)
-    let body = new TextDecoder('utf-8').decode(bytes.subarray(start, end > start ? end : bytes.length))
-    // A StartHTML offset that lands inside <!--StartFragment--> leaves a visible "ent-->".
-    const tag = body.indexOf('<')
-    if (tag > 0) body = body.slice(tag)
-    return body.includes('<') ? body : fallback
-  } catch {
-    return fallback
-  }
-}
-
-const BLOCKED = 'script,style,link,meta,iframe,object,embed,form,input,svg,math,template,noscript,base,audio,video,source,select,textarea,button,o\\:p,xml'
-
-let hooked = false
-
-/**
- * Excel's column widths are floors, not ceilings: the editor carries them as `min-width` so a
- * narrow column grows for its content instead of wrapping it, and the row does the same so both
- * views agree. `table-layout: auto` lets the columns size to their content (capped at the row
- * width, scrolling past it); `fixed` froze them at the declared width, so a narrow header column
- * wrapped to three lines in the list while the editor showed it whole. `overflow: hidden` stays:
- * it only clips unbreakable overflow, never wrapped text.
- *
- * Only tables that actually declare a width are touched, so a hand-written HTML table keeps its
- * normal auto layout.
- */
-function fixTableLayout(doc: Document, grid: boolean): void {
-  for (const table of doc.querySelectorAll('table')) {
-    if (table.querySelector('col')) {
-      const existing = table.getAttribute('style') ?? ''
-      const merged = existing ? `${existing}; ` : ''
-      table.setAttribute('style', `${merged}table-layout: auto; width: max-content; max-width: 100%`)
-    }
-    // An Excel sheet with no borders of its own (the owner's Book2 captures) still IS a grid: without
-    // a rule between cells the values read as loose text, which is the reported "cells are not showing".
-    // The rule is a stylesheet rule, so a cell that DOES declare its own Excel border keeps it (an
-    // inline style always beats a selector).
-    if (grid) table.classList.add('rich-grid')
-  }
-  for (const cell of doc.querySelectorAll('td, th')) {
-    const existing = cell.getAttribute('style') ?? ''
-    if (/overflow\s*:/.test(existing)) continue
-    cell.setAttribute('style', `${existing}${existing ? '; ' : ''}overflow: hidden`)
-  }
-}
-
-/** Sanitise one clip body into row HTML. Safe to call on every render; callers memoise it. */
-function toRichHtml(raw: string): string {
-  if (!raw || raw.length < 2) return ''
-  const fragment = cfHtmlFragment(raw)
-  // Read the class rules BEFORE the sanitizer drops <style>: Excel's whole grid formatting lives there.
-  const sheet = readStyleSheet(fragment)
-  const doc = new DOMParser().parseFromString(fragment, 'text/html')
-
-  doc.body.querySelectorAll(BLOCKED).forEach((el) => el.remove())
-  const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_COMMENT)
-  const comments: ChildNode[] = []
-  while (walker.nextNode()) comments.push(walker.currentNode as ChildNode)
-  comments.forEach((node) => node.remove())
-
-  const excel = isExcelHtml(fragment)
-  for (const el of doc.body.querySelectorAll('*')) cleanStyle(el, sheet, excel)
-  // Word separates words with <span style='mso-spacerun:yes'> </span>; a span with no content
-  // at all is the only one safe to drop (a space is still a word).
-  for (const span of doc.body.querySelectorAll('span')) {
-    if (span.children.length === 0 && span.textContent === '') span.remove()
-  }
-
-  if (!hooked) {
-    hooked = true
-    DOMPurify.addHook('uponSanitizeAttribute', (_node, data) => {
-      if (data.attrName === 'href' && !/^https?:\/\//i.test(data.attrValue)) data.keepAttr = false
-      if (data.attrName === 'src' && !/^data:image\/(?:png|jpe?g|gif|webp);base64,/i.test(data.attrValue)) data.keepAttr = false
-    })
-  }
-
-  const clean = DOMPurify.sanitize(doc.body.innerHTML, {
-    ALLOWED_TAGS: TAGS,
-    ALLOWED_ATTR: ATTRS,
-    ALLOW_DATA_ATTR: false,
-    ALLOW_ARIA_ATTR: false,
-    FORBID_TAGS: ['script', 'style', 'link', 'meta', 'iframe', 'object', 'embed', 'form', 'input', 'svg', 'math', 'template', 'base', 'audio', 'video', 'source', 'select', 'textarea', 'button'],
-    KEEP_CONTENT: true,
-  })
-
-  // Links are text in a row: keep the readable anchor, never the navigation.
-  const out = new DOMParser().parseFromString(clean, 'text/html')
-  fixTableLayout(out, excel)
-  for (const anchor of out.body.querySelectorAll('a')) {
-    anchor.removeAttribute('href')
-    anchor.setAttribute('tabindex', '-1')
-  }
-  for (const img of out.body.querySelectorAll('img')) {
-    const src = img.getAttribute('src') ?? ''
-    if (/^data:image\/(?:png|jpe?g|gif|webp);base64,/i.test(src)) {
-      img.setAttribute('loading', 'eager')
-      img.setAttribute('draggable', 'false')
-    } else {
-      // Not even an empty <img> may remain: the browser would draw a broken-image glyph.
-      const holder = out.createElement('span')
-      holder.innerHTML = PLACEHOLDER
-      img.replaceWith(holder.firstElementChild!)
-    }
-  }
-  return out.body.innerHTML.trim()
-}
+export { cfHtmlFragment } from './richHtml'
 
 export function pathsOf(text: string): string[] {
   return text
@@ -260,47 +23,48 @@ export function pathsOf(text: string): string[] {
     .filter(Boolean)
 }
 
-// ---- lazy body cache --------------------------------------------------------------------
-// Only mounted rows call this. The cache is per page session; entries are dropped oldest-first
-// so scrolling a 1,000-row history cannot pin every body in memory.
-const bodyCache = new Map<number, ClipBody | null>()
-const inflight = new Map<number, Promise<ClipBody | null>>()
-const CACHE_MAX = 200
 type GetItem = (id: number) => Promise<ClipBody | null>
-
-/** Mounted rows of a clip that was just edited, so the row refetches instead of keeping the old body. */
-const forgotten = new Set<(id: number) => void>()
-
-// ---- lazy preview cache (exact totals for truncated rows) ---------------------------------
-// One bridge head per clip, shared by the list footer and large-row bodies: without this the
-// footer and the body would each fetch the same head. Same FIFO cap as the body cache.
-const previewCache = new Map<number, ItemPreview | null>()
-const previewInflight = new Map<number, Promise<ItemPreview | null>>()
-const PREVIEW_MAX = 200
 type GetPreview = (id: number, maxRows?: number) => Promise<ItemPreview | null>
+
+/** What a row paints: sanitised table / rich markup (empty = plain text), the text, and whether more exists. */
+export interface RowView {
+  lines: number
+  html: string
+  plain: string
+  cut: boolean
+}
+
+/** Plain text kept for display / tooltip: a row clamps to <= 20 lines, so the head is all it can show. */
+const PLAIN_MAX = 4000
+
+// ---- exact-totals head cache (truncated rows) ----------------------------------------------
+// One bridge head per clip, shared by the list footer and large-row bodies. Bounded by bytes.
+const previewCache = new ByteLru<number, ItemPreview | null>(8 << 20, (head) => strBytes(head?.text) + 64)
+const previewInflight = new Map<number, Promise<ItemPreview | null>>()
 
 /** Exact totals for a truncated row without the full multi-MB body. Cached per page session. */
 export function loadPreview(id: number, getPreview: GetPreview, maxRows = 50): Promise<ItemPreview | null> {
-  if (previewCache.has(id)) return Promise.resolve(previewCache.get(id) ?? null)
+  const hit = previewCache.get(id)
+  if (hit !== undefined) return Promise.resolve(hit)
   const running = previewInflight.get(id)
   if (running) return running
   const request = getPreview(id, maxRows)
     .then((head) => {
-      if (previewCache.size >= PREVIEW_MAX) {
-        const oldest = previewCache.keys().next().value
-        if (oldest != null) previewCache.delete(oldest)
-      }
       previewCache.set(id, head ?? null)
       return head ?? null
     })
-    .catch(() => {
-      previewCache.delete(id)
-      return null
-    })
+    .catch(() => null) // a transient bridge failure is not cached; the next mount retries
     .finally(() => previewInflight.delete(id))
   previewInflight.set(id, request)
   return request
 }
+
+// ---- row view cache -------------------------------------------------------------------------
+const rowViews = new ByteLru<number, RowView>(16 << 20, (view) => strBytes(view.html, view.plain) + 64)
+const rowInflight = new Map<string, Promise<RowView>>()
+/** Mounted rows of a clip that was just edited, so the row rebuilds instead of keeping the old view. */
+const forgotten = new Set<(id: number) => void>()
+let epoch = 0
 
 /** A saved edit changes the totals; drop the cached head so the footer refetches. */
 export function forgetPreview(id: number): void {
@@ -308,39 +72,70 @@ export function forgetPreview(id: number): void {
   previewInflight.delete(id)
 }
 
-/** A saved edit replaces the stored body; drop the cached copy and tell the row to fetch it again. */
+/** A saved edit replaces the stored body; drop the cached view and tell the row to build it again. */
 export function forgetBody(id: number): void {
-  bodyCache.delete(id)
-  inflight.delete(id)
+  epoch++
+  rowViews.delete(id)
+  for (const key of rowInflight.keys()) if (key.startsWith(`${id}:`)) rowInflight.delete(key)
   forgetPreview(id)
   for (const listener of forgotten) listener(id)
 }
 
-export function loadBody(id: number, getItem: GetItem): Promise<ClipBody | null> {
-  if (bodyCache.has(id)) return Promise.resolve(bodyCache.get(id) ?? null)
-  const running = inflight.get(id)
-  if (running) return running
-  const request = getItem(id)
-    .then((body) => {
-      if (bodyCache.size >= CACHE_MAX) {
-        const oldest = bodyCache.keys().next().value
-        if (oldest != null) bodyCache.delete(oldest)
-      }
-      bodyCache.set(id, body ?? null)
-      return body ?? null
-    })
-    .catch(() => {
-      // Do not pin a transient bridge failure: the next mount may retry.
-      bodyCache.delete(id)
-      return null
-    })
-    .finally(() => inflight.delete(id))
-  inflight.set(id, request)
-  return request
-}
-
 export function isRich(clip: ClipItem): boolean {
   return clip.hasHtml || clip.hasRtf
+}
+
+/** Above ~50k chars a row never touches the full body: even one multi-MB HTML read would hitch scrolling. */
+const isLargeRow = (clip: ClipItem, hasPreview: boolean): boolean =>
+  hasPreview && clip.truncated && !clip.hasImage && clip.kind !== 'files' && (clip.text?.length ?? 0) + clip.remainingChars > 50_000
+
+/** The row-preview line setting (1..20), clamped once so the row and the selection prefetch agree. */
+export const clampLines = (maxLines?: number): number => Math.min(20, Math.max(1, Math.round(maxLines ?? 10)))
+
+/** Whether a row needs the host for its body (rich HTML, or a large table's head); files / images / plain text do not. */
+export const rowFetches = (clip: ClipItem, hasPreview: boolean): boolean =>
+  clip.kind !== 'files' && !clip.hasImage && (isRich(clip) || isLargeRow(clip, hasPreview))
+
+const tidy = (text: string) => text.slice(0, PLAIN_MAX).replace(/\r\n/g, '\n').replace(/\r/g, '\n')
+
+/** A tab-separated grid with no HTML table beside it still renders as a real table; anything else is text. */
+function textView(text: string, lines: number): RowView {
+  const grid = tsvPreviewHtml(text, previewRows(lines), PREVIEW_COLS)
+  return { lines, html: grid?.html ?? '', plain: tidy(text), cut: grid?.cut ?? false }
+}
+
+function bodyView(body: ClipBody | null, clip: ClipItem, lines: number): RowView {
+  const text = body?.text || clip.text || clip.title || ''
+  const rich = body?.html ? toRichHtml(body.html, previewRows(lines)) : null
+  return rich?.html ? { lines, html: rich.html, plain: tidy(text), cut: rich.cut } : textView(text, lines)
+}
+
+/** The cached view for this clip at this line setting, if one was built. */
+export function peekRow(id: number, lines: number): RowView | undefined {
+  const view = rowViews.get(id)
+  return view && view.lines === lines ? view : undefined
+}
+
+/** Build (or take from cache) the one row view a clip needs. Shared by mounted rows and the selection prefetch. */
+export function loadRow(clip: ClipItem, lines: number, getItem: GetItem, getPreview?: GetPreview): Promise<RowView> {
+  const hit = peekRow(clip.id, lines)
+  if (hit) return Promise.resolve(hit)
+  const key = `${clip.id}:${lines}`
+  const running = rowInflight.get(key)
+  if (running) return running
+  const started = epoch
+  const work: Promise<{ view: RowView; keep: boolean }> = isLargeRow(clip, !!getPreview)
+    ? loadPreview(clip.id, getPreview!, 50).then((head) => ({ view: textView(head?.text ?? clip.text, lines), keep: !!head }))
+    : getItem(clip.id).then((body) => ({ view: bodyView(body, clip, lines), keep: !!body }))
+  const request = work
+    .catch(() => ({ view: textView(clip.text || clip.title || '', lines), keep: false })) // not pinned: the next mount retries
+    .then(({ view, keep }) => {
+      if (keep && started === epoch) rowViews.set(clip.id, view)
+      return view
+    })
+    .finally(() => rowInflight.delete(key))
+  rowInflight.set(key, request)
+  return request
 }
 
 /** Case-insensitive highlight of every query word; the `tag:` prefix itself never highlights. */
@@ -385,9 +180,12 @@ export function overflowTitle(e: ReactMouseEvent<HTMLElement>): void {
   else el.removeAttribute('title')
 }
 
-/** A wrapped-but-complete body is taller than one line yet not clipped: only a real overflow on either axis counts. */
+/**
+ * A wrapped-but-complete body is taller than one line yet not clipped: only a real overflow on either
+ * axis counts. A cut table preview (`data-cut`) always has more behind it than the markup shows.
+ */
 export const isClipped = (el: HTMLElement): boolean =>
-  el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1
+  el.hasAttribute('data-cut') || el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1
 
 /** A stale hover title must never survive the pointer leaving the row. */
 export function clearTitle(e: ReactMouseEvent<HTMLElement>): void {
@@ -395,33 +193,14 @@ export function clearTitle(e: ReactMouseEvent<HTMLElement>): void {
 }
 
 /** The row body: rich HTML when the clip has a safe body, plain preview until it arrives. */
-export function RowBody({ clip, getItem, getItemPreview, highlight, maxLines }: { clip: ClipItem; getItem: GetItem; getItemPreview?: (id: number, maxRows?: number) => Promise<ItemPreview | null>; highlight?: string[]; maxLines?: number }) {
+export function RowBody({ clip, getItem, getItemPreview, highlight, maxLines }: { clip: ClipItem; getItem: GetItem; getItemPreview?: GetPreview; highlight?: string[]; maxLines?: number }) {
   // 10 lines = 10 wrapped visual lines of this clip's body in its row (not 10 rows in the window).
-  const lines = Math.min(20, Math.max(1, Math.round(maxLines ?? 10)))
-  const rich = isRich(clip)
-  const [body, setBody] = useState<ClipBody | null | undefined>(() => (rich ? bodyCache.get(clip.id) : undefined))
+  const lines = clampLines(maxLines)
+  const fetches = rowFetches(clip, !!getItemPreview)
+  // Until the body arrives the row shows what the list already carries (the 1200-char preview).
+  const quick = useMemo(() => textView(clip.text || clip.title || '', lines), [clip.text, clip.title, lines])
+  const [view, setView] = useState<RowView | undefined>(() => (fetches ? peekRow(clip.id, lines) : undefined))
   const [recall, setRecall] = useState(0)
-
-  // The 1200-char list preview cannot name the rows for a large row: fetch the exact head
-  // (top 50 data rows) once so a multi-MB body never loads while scrolling. Small clips load
-  // the full body below; their totals live in the footer (ClipList), never in a banner.
-  const totalEstimate = (clip.text?.length ?? 0) + (clip.truncated ? clip.remainingChars : 0)
-  const isLargeRow = clip.truncated && !clip.hasImage && clip.kind !== 'files' && totalEstimate > 50_000 && !!getItemPreview
-  const [head, setHead] = useState<ItemPreview | null>(null)
-  useEffect(() => {
-    if (!isLargeRow) return
-    let alive = true
-    loadPreview(clip.id, getItemPreview!, 50)
-      .then((preview) => {
-        if (alive && preview) setHead(preview)
-      })
-      .catch(() => {})
-    return () => {
-      alive = false
-    }
-  }, [clip.id, isLargeRow, getItemPreview])
-  // The row shows the top 50 data rows; the CSS clamp keeps the visible ~10.
-  const headText = isLargeRow ? (head?.text ?? clip.text ?? '') : null
 
   useEffect(() => {
     const listener = (id: number) => {
@@ -434,42 +213,34 @@ export function RowBody({ clip, getItem, getItemPreview, highlight, maxLines }: 
   }, [clip.id])
 
   useEffect(() => {
-    // Large rows never touch the full body: even one multi-MB HTML read would hitch scrolling.
-    if (isLargeRow) {
-      setBody(undefined)
+    if (!fetches) {
+      setView(undefined)
       return
     }
-    if (!rich) {
-      setBody(undefined)
-      return
-    }
-    if (bodyCache.has(clip.id)) {
-      setBody(bodyCache.get(clip.id) ?? null)
+    const hit = peekRow(clip.id, lines)
+    if (hit) {
+      setView(hit)
       return
     }
     let alive = true
-    loadBody(clip.id, getItem).then((value) => {
-      if (alive) setBody(value)
+    void loadRow(clip, lines, getItem, getItemPreview).then((value) => {
+      if (alive) setView(value)
     })
     return () => {
       alive = false
     }
-  }, [clip.id, rich, getItem, recall, isLargeRow])
+  }, [clip, lines, fetches, getItem, getItemPreview, recall])
 
-  const safe = useMemo(() => (isLargeRow ? '' : (body?.html ? toRichHtml(body.html) : '')), [body, isLargeRow])
-  // Large rows render from the head (row-aligned top 50); everything else keeps the old source.
-  const plain = ((isLargeRow ? headText : null) ?? (body?.text || clip.text || clip.title || '')).replace(/\r\n/g, '\n').replace(/\r/g, '\n')
-  // Cells with no HTML table beside them (the payload is TSV only) still render as a real table.
-  const gridHtml = useMemo(() => (!safe && isTableText(plain) ? tsvTableHtml(plain) : ''), [safe, plain])
-  const title = plain
+  const shown = view ?? quick
+  const title = shown.plain
 
   if (clip.kind === 'files') {
     const paths = pathsOf(clip.text)
     // The footer carries the overflow count; the body shows a full `lines` paths.
-    const shown = paths.slice(0, lines)
+    const first = paths.slice(0, lines)
     return (
       <div className="row-text row-files" style={{ maxHeight: lines * 18 }} data-full={title} onMouseEnter={overflowTitle} onMouseLeave={clearTitle}>
-        {shown.map((path, index) => {
+        {first.map((path, index) => {
           const cut = Math.max(path.lastIndexOf('\\'), path.lastIndexOf('/'))
           return (
             <span className="file-path" key={`${index}:${path}`} data-full={path} onMouseEnter={overflowTitle} onMouseLeave={clearTitle}>
@@ -496,17 +267,20 @@ export function RowBody({ clip, getItem, getItemPreview, highlight, maxLines }: 
     )
   }
 
-  if (rich && safe) {
-    return <div className="row-text clip-rich" style={{ maxHeight: lines * 20 }} data-full={title} onMouseEnter={overflowTitle} onMouseLeave={clearTitle} dangerouslySetInnerHTML={{ __html: safe }} />
-  }
-  // A tab-separated grid with no HTML table beside it: the row renders it as a real table so the
-  // cells stay in their columns, exactly as the editor does for the same payload.
-  if (gridHtml) {
+  if (shown.html) {
     return (
-      <div className="row-text clip-rich" style={{ maxHeight: lines * 20 }} data-full={title} onMouseEnter={overflowTitle} onMouseLeave={clearTitle} dangerouslySetInnerHTML={{ __html: gridHtml }} />
+      <div
+        className="row-text clip-rich"
+        style={{ maxHeight: lines * 20 }}
+        data-full={title}
+        data-cut={shown.cut ? '' : undefined}
+        onMouseEnter={overflowTitle}
+        onMouseLeave={clearTitle}
+        dangerouslySetInnerHTML={{ __html: shown.html }}
+      />
     )
   }
   return (
-    <div className="row-text" style={{ WebkitLineClamp: lines }} data-full={title} onMouseEnter={overflowTitle} onMouseLeave={clearTitle}>{highlightParts(plain, highlight)}</div>
+    <div className="row-text" style={{ WebkitLineClamp: lines }} data-full={title} onMouseEnter={overflowTitle} onMouseLeave={clearTitle}>{highlightParts(shown.plain, highlight)}</div>
   )
 }

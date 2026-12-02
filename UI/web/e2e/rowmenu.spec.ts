@@ -41,7 +41,7 @@ test('Clip info shows the provenance grid, size and tags', async ({ page }) => {
   await expect(dialog).toContainText('Tags')
   await expect(dialog.locator('.chip.tag')).toHaveCount(1)
   await expect(dialog).toContainText(/Captured/)
-  await expect(dialog).toContainText(/\d{2} [A-Za-z]{3} \d{4}, \d{2}:\d{2}/)
+  await expect(dialog).toContainText(/\d{1,2} [A-Za-z]{3} \d{4}, \d{1,2}:\d{2}/)
   // The hint sits beside Close; Esc closes back onto the row.
   await expect(dialog).toContainText('Esc close')
   await page.keyboard.press('Escape')

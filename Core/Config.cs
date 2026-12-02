@@ -56,13 +56,17 @@ namespace Clip.Core
 
         public string Hotkey { get; set; } = "Alt+V";
         public string HotkeyPlain { get; set; } = "Ctrl+Shift+V";
-        // The page loads at most 1,000 rows (no paging yet), so a larger history limit would be invisible.
+        // Per KIND: main history keeps up to this many text-kind clips (text/rich/files) AND this many images,
+        // so the list can hold up to 2x this. Pinned and tab items are never evicted. The page loads at most 1,000
+        // rows per request (no paging yet), so a larger limit would be invisible.
         public const int MaxItemsCap = 1000;
         public int MaxItems { get; set; } = 200;
         // Lines of text shown per card in the popup list.
         public int PreviewLines { get; set; } = 10;
         // When false, image clips live only in the Images tab; the All/history list hides them.
         public bool ShowImagesInAll { get; set; } = true;
+        // Diagnostic log (logs/diag.log: timings, freezes, paste results). Off stops its threads entirely.
+        public bool DiagnosticLogs { get; set; } = true;
         public string Theme { get; set; } = "light";
         // Web shell zoom percent; WebView2 ZoomFactor = UiZoom / 100. A whole number from 75 to 100:
         // 100 is the designed size, lower shrinks the whole page (text and spacing) to fit more.

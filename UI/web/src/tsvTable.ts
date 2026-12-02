@@ -204,6 +204,33 @@ export function tsvTableHtml(text: string): string | null {
   return table.outerHTML
 }
 
+/**
+ * A list row's grid: only the top `maxRows` rows and first `maxCols` columns are parsed and built, so
+ * a 25,000 x 100 head costs the same as a 10 x 10 one. `cut` says the payload has more than the markup.
+ * Null when the text is not a grid (see `isTableText`, applied to the cut text).
+ */
+export function tsvPreviewHtml(text: string, maxRows: number, maxCols: number): { html: string; cut: boolean } | null {
+  const top = takeTopTableRows(text, maxRows)
+  if (!isTableText(top)) return null
+  const rows = rowsOf(top)!
+  const table = document.createElement('table')
+  table.className = 'rich-grid'
+  const body = document.createElement('tbody')
+  let cut = top.length < text.length
+  for (const row of rows) {
+    const tr = document.createElement('tr')
+    if (row.length > maxCols) cut = true
+    for (const cell of row.slice(0, maxCols)) {
+      const td = document.createElement('td')
+      td.textContent = cell
+      tr.append(td)
+    }
+    body.append(tr)
+  }
+  table.append(body)
+  return { html: table.outerHTML, cut }
+}
+
 // ---- document JSON -> the stored text plane ------------------------------------------------
 // The editor's save writes two planes: HTML for the look, text for paste/search/.txt/CSV/.md.
 // TipTap's getText drops a hard break (it only appends text nodes), and a <br> is exactly how Excel
