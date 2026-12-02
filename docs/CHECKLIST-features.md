@@ -197,7 +197,7 @@ the v2 page. They are one-liners in `docs\CHECKLIST-archive.md` (§ "Retired 25 
       outside tooltip still carries the full text (auto-fit, not a fixed row size). No fresh visual.
 - [ ] **NOT RUN** — [L] Mixed-height virtualizer: 1,000 items, scroll with no jump, selection stays on
       the same clip across a filter. Not measured.
-- [x] **PASS** — [L] Toast auto-fits: 1 line is short, 30 lines stops at `MaxLines`/`Height`, and the
+- [x] **PASS** — [L] Toast auto-fits: 1 line is short, 30 lines stops at whole lines that fit `Height` (owner 2 Dec: Lines setting removed, height only; re-verify live), and the
       toast stays inside the work area at 150 % DPI. Live 25 Nov pass 3 on `221D045B…0548` (1920x1200 at
       150 %): `hello there` -> **360x116 px** at 1536,988, one line; a 53-word copy -> **623x165 px** at
       1273,939, wrapped to 3 lines at the width ceiling and ending 24 px above the taskbar;

@@ -268,11 +268,25 @@ namespace Clip.Host
         /// <summary>Same scope as the tray dialog: main history only, pinned clips and tab items stay.</summary>
         object ClearHistory(JsonElement p)
         {
-            _store.Clear();
             // The session undo buffer still holds full image/format blobs and would restore a clip the user
             // just cleared. Clearing means clearing: drop the buffer with the rows.
             _deleted.Clear();
-            OnUi(() => Emit("cleared", new { }));
+            // Deleting ~2000 rows re-tokenises every body for the word index: seconds under the store lock,
+            // so it runs on a worker and the page reloads when the "cleared" event lands.
+            _ = System.Threading.Tasks.Task.Run(() =>
+            {
+                try
+                {
+                    _store.Clear();
+                    OnUi(() => Emit("cleared", new { }));
+                }
+                catch (Exception ex)
+                {
+                    // The list keeps its rows: nothing was cleared. Say so on screen, not only in the log.
+                    DiagLog.Write("clear", "FAILED " + ex.GetType().Name + ": " + ex.Message);
+                    OnUi(() => Emit("clearFailed", new { reason = ex.Message }));
+                }
+            });
             return new { cleared = true };
         }
 

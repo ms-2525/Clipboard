@@ -4,13 +4,13 @@ const { openShell, hideShell, ensureTab, shellUp } = require('./scenarios.cjs');
 
 /** The rows each view shows, in the store's order (ORDER BY sort_seq DESC, id DESC), re-read before every pick. */
 async function views(c) {
-  const sql = `select id, kind, length(text), image is not null, substr(text, 1, 3000) from items
-               where tab_id is null order by sort_seq desc, id desc limit ?`;
-  const rows = (await c.py({ op: 'db', sql, args: [c.cfg.maxItems ?? 1000] })).rows
+  const sql = `select i.id, i.kind, length(b.text), b.image is not null, substr(b.text, 1, 3000) from items i
+               left join item_bodies b on b.item_id = i.id where i.tab_id is null order by i.sort_seq desc, i.id desc`;
+  const rows = (await c.py({ op: 'db', sql })).rows
     .map(([id, kind, len, img, head]) => ({ id, kind, len: len ?? 0, img: !!img, cols: head ? head.split('\n')[0].split('\t').length : 0 }));
   const isImage = (r) => r.kind === 'image' || r.img;
   const pinnedTab = (await c.py({ op: 'db', sql: "select id from tabs where name='Pinned' or kind='builtin' order by kind='builtin' desc limit 1" })).rows[0]?.[0];
-  const pinned = pinnedTab == null ? [] : (await c.py({ op: 'db', sql: `select id, kind, length(text), image is not null from items where tab_id=? order by sort_seq desc, id desc`, args: [pinnedTab] })).rows
+  const pinned = pinnedTab == null ? [] : (await c.py({ op: 'db', sql: `select i.id, i.kind, length(b.text), b.image is not null from items i left join item_bodies b on b.item_id = i.id where i.tab_id=? order by i.sort_seq desc, i.id desc`, args: [pinnedTab] })).rows
     .map(([id, kind, len, img]) => ({ id, kind, len: len ?? 0, img: !!img }));
   return { Inbox: c.cfg.showImagesInAll === false ? rows.filter((r) => !isImage(r)) : rows, Images: rows.filter(isImage), Pinned: pinned };
 }
@@ -39,7 +39,7 @@ function pick(v, kind) {
 /** Keyboard only: Home/End/PageUp/PageDown/Up/Down until the wanted row id is the selected one. */
 async function navTo(c, want) {
   if (!(await ensureTab(c, want.tab))) return 'tab missing';
-  let page = 8;
+  let page = 8, misses = 0;
   for (let step = 0, retargets = 0; step < 400; step++) {
     const s = await c.P.snap();
     if (s.id === want.row.id) return null;
@@ -57,7 +57,10 @@ async function navTo(c, want) {
     else if (Math.abs(d) >= page) key = d > 0 ? 'pgdn' : 'pgup';
     else key = d > 0 ? 'down' : 'up';
     const r = await c.py({ op: 'keys', seq: [{ k: key }] });
+    // A refused key (foreground is not ours) used to wait 2 s per step for 400 steps: a 13-minute silent hang.
+    if (!r.times.length) return `keys refused: foreground is ${JSON.stringify(r.aborted)}`;
     const hit = await c.P.wait(`s.ev==='paint' && s.idx!==${s.idx}`, r.times[0], 2000);
+    if (!hit && ++misses > 5) return `no movement after ${key} (at row ${s.idx + 1} of ${s.n})`;
     if (hit && (key === 'pgdn' || key === 'pgup')) page = Math.max(2, Math.abs(hit.idx - s.idx));
   }
   return 'could not reach row';
@@ -159,4 +162,4 @@ async function capture(c) {
   return res;
 }
 
-module.exports = { paste, capture };
+module.exports = { paste, capture, navTo };

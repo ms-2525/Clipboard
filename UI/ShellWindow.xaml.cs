@@ -189,13 +189,25 @@ namespace Clip.UI
         IntPtr _shellHwnd;
         DispatcherTimer _foregroundWatch;
 
-        void WatchForeground()
+        void WatchForeground() => RememberTarget(NativeMethods.GetForegroundWindow());
+
+        /// <summary>
+        /// Only another app's window can be a paste target: never Clip's own (tray host, toast), and never the taskbar
+        /// or tray overflow, which hold the foreground for the moment of a tray-icon click.
+        /// </summary>
+        void RememberTarget(IntPtr hwnd)
         {
-            var hwnd = NativeMethods.GetForegroundWindow();
             if (hwnd == IntPtr.Zero || hwnd == _shellHwnd) return;
             NativeMethods.GetWindowThreadProcessId(hwnd, out uint pid);
-            if (pid != 0 && pid != (uint)Environment.ProcessId) _returnTarget = hwnd;
+            if (pid == 0 || pid == (uint)Environment.ProcessId) return;
+            var cls = new System.Text.StringBuilder(64);
+            GetClassName(hwnd, cls, cls.Capacity);
+            if (cls.ToString() is "Shell_TrayWnd" or "Shell_SecondaryTrayWnd" or "NotifyIconOverflowWindow" or "TopLevelWindowForOverflowXamlIsland") return;
+            _returnTarget = hwnd;
         }
+
+        [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        static extern int GetClassName(IntPtr hWnd, System.Text.StringBuilder name, int max);
 
         IntPtr OnWindowMessage(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
         {
@@ -207,8 +219,8 @@ namespace Clip.UI
                 handled = true;
                 return IntPtr.Zero;
             }
-            if (msg == WM_ACTIVATE && (int)wParam != 0 && lParam != IntPtr.Zero && lParam != hwnd)
-                _returnTarget = lParam;
+            if (msg == WM_ACTIVATE && (int)wParam != 0 && lParam != hwnd)
+                RememberTarget(lParam);
             return IntPtr.Zero;
         }
 

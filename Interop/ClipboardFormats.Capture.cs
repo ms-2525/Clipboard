@@ -15,7 +15,20 @@ namespace Clip.Interop
         internal const uint DibId = 8;
 
         /// <summary>One open attempt, no waiting: the capture thread owns the backoff policy.</summary>
-        internal static bool TryOpen() => OpenClipboard(IntPtr.Zero);
+        internal static bool TryOpen() => OpenClipboard(ThreadOwner());
+
+        [ThreadStatic] static System.Windows.Interop.HwndSource t_owner;
+
+        /// <summary>
+        /// A message-only window on the calling (dispatcher) thread to own its clipboard sessions. Measured: an
+        /// ownerless OpenClipboard(NULL) reported success while Windows' own reader held the clipboard, and the
+        /// next read failed with ERROR_CLIPBOARD_NOT_OPEN, so burst copies were dropped silently. With a window
+        /// the open fails honestly and the caller's backoff retries. Only pumping threads call this (UI, capture,
+        /// clipboard writer), so a WM_DESTROYCLIPBOARD sent to an owner never waits on a dead loop.
+        /// </summary>
+        internal static IntPtr ThreadOwner() =>
+            (t_owner ??= new System.Windows.Interop.HwndSource(new System.Windows.Interop.HwndSourceParameters("Clip clipboard")
+                { ParentWindow = new IntPtr(-3), WindowStyle = 0 })).Handle; // HWND_MESSAGE: invisible, never a broadcast target
 
         internal static void Close() => CloseClipboard();
 

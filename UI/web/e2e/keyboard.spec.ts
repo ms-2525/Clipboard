@@ -685,3 +685,10 @@ test('a dark-source clip draws no black band in the row, and the editor keeps it
   await page.keyboard.press('Escape')
   await expect(overlay).toHaveCount(0)
 })
+
+test('the global plain-paste hotkey forwarded by the host pastes the selected row', async ({ page }) => {
+  // RegisterHotKey swallows Ctrl+Shift+V system-wide; the host replays it as a `plainPaste` event.
+  const id = Number(await selectedRow(page).getAttribute('data-id'))
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('clip:mock-event', { detail: { event: 'plainPaste' } })))
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __mockPasteIds: number[] }).__mockPasteIds)).toEqual([id])
+})

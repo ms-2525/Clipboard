@@ -14,10 +14,8 @@ namespace Clip.Host
     /// </summary>
     internal sealed partial class ClipHost
     {
-        /// <summary>Bridge method "listTabs": the same strip init ships, plus the built-in Pinned id.</summary>
-        object ListTabs(JsonElement p) => ListTabs(_store, _pinnedTabId);
-
-        /// <summary>Order is the store's <c>sort_order, id</c>: Pinned first, then custom tabs by creation.</summary>
+        /// <summary>Bridge method "listTabs" (queued on the reader thread): the strip init ships, plus the built-in Pinned id.
+        /// Order is the store's <c>sort_order, id</c>: Pinned first, then custom tabs by creation.</summary>
         internal static object ListTabs(ClipboardStore store, long pinnedTabId) => new
         {
             tabs = store.ListTabs()

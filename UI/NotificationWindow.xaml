@@ -17,6 +17,7 @@
       <Grid.RowDefinitions>
         <RowDefinition Height="Auto"/>
         <RowDefinition Height="Auto"/>
+        <RowDefinition Height="Auto"/>
       </Grid.RowDefinitions>
 
       <Grid Grid.Row="0">
@@ -53,6 +54,11 @@
       <TextBlock Grid.Row="1" x:Name="Body" Foreground="{DynamicResource Fg75}" FontSize="{DynamicResource FontToastBodySize}"
                  LineHeight="{DynamicResource FontToastBodyLine}"
                  Margin="0,2,0,0" TextWrapping="Wrap" TextTrimming="CharacterEllipsis"/>
+
+      <!-- Shape of what did not fit ("18 rows × 8 columns"): its own line, so the body cap never hides it. -->
+      <TextBlock Grid.Row="2" x:Name="Foot" Foreground="{DynamicResource Muted}" FontSize="{DynamicResource FontToastBodySize}"
+                 LineHeight="{DynamicResource FontToastBodyLine}"
+                 TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" Visibility="Collapsed"/>
     </Grid>
   </Border>
 </Window>

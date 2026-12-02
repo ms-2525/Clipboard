@@ -59,6 +59,42 @@ namespace Clip.UI
             }
             _resetWhileHidden.Stop();
             _resetWhileHidden.Start();
+            ArmLowMemory();
+        }
+
+        // A tray app is hidden almost all day: after a minute hidden the browser drops its caches and graphics
+        // memory (WebView2's documented "Low" target), and goes back to "Normal" on the next open.
+        const double LowMemoryAfterSeconds = 60;
+        DispatcherTimer _lowMemoryWhileHidden;
+
+        void ArmLowMemory()
+        {
+            if (_lowMemoryWhileHidden == null)
+            {
+                _lowMemoryWhileHidden = new DispatcherTimer { Interval = TimeSpan.FromSeconds(LowMemoryAfterSeconds) };
+                _lowMemoryWhileHidden.Tick += (s, e) =>
+                {
+                    _lowMemoryWhileHidden.Stop();
+                    if (IsVisible || _warming || Web.CoreWebView2 == null) return;
+                    Web.CoreWebView2.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Low;
+                    // Multi-MB bodies read for a paste or preview sit in the large-object heap until a full,
+                    // compacting collection; hidden and idle is the one time that pause costs nothing.
+                    long before = GC.GetTotalMemory(false);
+                    System.Runtime.GCSettings.LargeObjectHeapCompactionMode = System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+                    GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+                    DiagLog.Write("shell", $"hidden {LowMemoryAfterSeconds:0} s: browser memory target set to low; .NET heap {before >> 20} -> {GC.GetTotalMemory(false) >> 20} MB");
+                };
+            }
+            _lowMemoryWhileHidden.Stop();
+            _lowMemoryWhileHidden.Start();
+        }
+
+        void RestoreNormalMemory()
+        {
+            _lowMemoryWhileHidden?.Stop();
+            var web = Web.CoreWebView2;
+            if (web != null && web.MemoryUsageTargetLevel != CoreWebView2MemoryUsageTargetLevel.Normal)
+                web.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Normal;
         }
         readonly List<string> _hotkeyFailures = new List<string>();
 
@@ -106,6 +142,9 @@ namespace Clip.UI
             // A parked warm window reports visible while sitting offscreen: a demand show
             // during warming is a real hidden->shown transition, not a no-op.
             bool wasHidden = !IsVisible || _warming;
+            // The 200 ms poll can lag an Alt-Tab right before the hotkey: sample the paste target now.
+            if (wasHidden) WatchForeground();
+            RestoreNormalMemory();
             if (_warming)
             {
                 // A demanded show owns the foreground: EndWarm must not hand it back below.

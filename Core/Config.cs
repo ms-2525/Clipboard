@@ -87,7 +87,7 @@ namespace Clip.Core
             "CanUploadToCloudClipboard"
         };
         public int MinTextLength { get; set; } = 1;
-        public long MaxImageBytes { get; set; } = 5242880;
+        public long MaxImageBytes { get; set; } = 10485760; // 10 MB PNG: owner decision 2026-12-02 (was 5 MB)
         // Per-item budget for the stored all-formats blobs (see ClipboardFormats.Snapshot).
         public long MaxItemBytes { get; set; } = 10485760;
         // Plain-text ceiling: a copy whose UTF-16 size passes it is never read into a managed

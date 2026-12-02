@@ -83,6 +83,34 @@ namespace Clip.Tests
         }
 
         [Fact]
+        public void SymbolTerm_PrefilteredScan_StaysExact()
+        {
+            var mail = Text(new string('z', 2000) + " write to anna@gmail.com today");
+            var other = Text(new string('z', 2000) + " gmail com but no address");
+            _store.Insert(mail);
+            _store.Insert(other);
+
+            Assert.Equal("\"gmail\" AND \"com\"*", ClipSearch.ToFtsPrefilter("anna@gmail.com")); // leading word may be mid-token
+            Assert.Equal("\"com\"*", ClipSearch.ToFtsPrefilter("ail.com"));
+            Assert.Null(ClipSearch.ToFtsPrefilter("C:"));
+            Assert.Equal("\"x²y\"*", ClipSearch.ToFtsPrefilter("@x²y")); // ² stays inside the token, as unicode61 keeps it
+            using var conn = OpenRead();
+            Assert.Equal(new HashSet<long> { mail.Id }, Fts(conn, "anna@gmail.com"));
+            Assert.Equal(new HashSet<long> { mail.Id }, Fts(conn, "ail.com")); // mid-token start still found
+            Assert.Equal(new HashSet<long> { mail.Id }, Fts(conn, "@gmail.co"));
+        }
+
+        [Fact]
+        public void Diacritics_AreSignificant_LikeContains()
+        {
+            var row = Text(new string('q', 2000) + " café");
+            _store.Insert(row);
+            using var conn = OpenRead();
+            Assert.Equal(new HashSet<long> { row.Id }, Fts(conn, "café"));
+            Assert.Empty(Fts(conn, "cafe"));
+        }
+
+        [Fact]
         public void Insert_Update_Delete_Restore_KeepIndexInStep()
         {
             var row = Text("original word here");

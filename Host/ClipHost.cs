@@ -111,7 +111,7 @@ namespace Clip.Host
                 // closure holds plain values.
                 if (method == "init" || method == "getItems" || method == "search"
                     || method == "getItem" || method == "getItemPreview" || method == "getThumb" || method == "getImage"
-                    || method == "getImagePreview")
+                    || method == "getImagePreview" || method == "counts" || method == "listTabs")
                 {
                     Queue(method, id, p);
                     return;
@@ -182,9 +182,6 @@ namespace Clip.Host
                 case "openDataFolder":
                     return OpenDataFolder(p);
 
-                case "counts":
-                    return Counts();
-
                 case "delete":
                     return Delete(p);
 
@@ -196,9 +193,6 @@ namespace Clip.Host
 
                 case "moveToTab":
                     return MoveToTab(p);
-
-                case "listTabs":
-                    return ListTabs(p);
 
                 case "createTab":
                     return CreateTab(p);
@@ -228,8 +222,17 @@ namespace Clip.Host
                     return new { };
 
                 case "previewNotification":
-                    // The owner sees the real toast, at the real coordinates, with his current settings.
-                    _previewToast?.Invoke();
+                    // The owner sees the real toast, at the real coordinates, with the sliders as they stand
+                    // now (saved or not): the draft is applied for this one toast — it sizes itself
+                    // synchronously in ShowFor — and the saved values come straight back.
+                    var n = _cfg.Notification;
+                    var saved = (n.Width, n.Height, n.MaxLines, n.DurationMs, n.Position, n.MainMonitorOnly);
+                    try
+                    {
+                        ApplyNotification(p);
+                        _previewToast?.Invoke();
+                    }
+                    finally { (n.Width, n.Height, n.MaxLines, n.DurationMs, n.Position, n.MainMonitorOnly) = saved; }
                     return new { shown = _previewToast != null };
 
                 default:
@@ -252,7 +255,7 @@ namespace Clip.Host
             }
         }
 
-        // ---- UI-thread helpers ----------------------------------------------------------------
+        // ---- store helpers (thread-safe; the reader thread calls them too) ----------------------------------------------------------------
 
         int Total(long? tabId)
         {

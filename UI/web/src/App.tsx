@@ -19,7 +19,6 @@ import { isTableText } from './tsvTable'
 import type { TimeFormat } from './format'
 import {
   IconCheck,
-  IconClipboard,
   IconClose,
   IconEmptyStack,
   IconMoon,
@@ -27,6 +26,7 @@ import {
   IconSettings,
   IconSun,
   IconWarning,
+  LogoGlyph,
 } from './icons'
 
 const params = new URLSearchParams(window.location.search)
@@ -549,9 +549,14 @@ export default function App() {
   // The Inbox list hides image clips when the setting is off (the Images tab keeps them);
   // shortcut: hidden images still occupy the loaded page, so a full page can show fewer rows.
   const searched = found?.items ?? items
-  const visible = !showImagesInAll && tab === null && !images
-    ? searched.filter((clip) => clip.kind !== 'image' && !clip.hasImage)
-    : searched
+  // Memoised: a fresh array every render re-ran the list's effects and bucketing on every arrow press.
+  const visible = useMemo(
+    () =>
+      !showImagesInAll && tab === null && !images
+        ? searched.filter((clip) => clip.kind !== 'image' && !clip.hasImage)
+        : searched,
+    [searched, showImagesInAll, tab, images],
+  )
   const visibleRef = useRef(visible)
   visibleRef.current = visible
   const itemsRef = useRef(items)
@@ -768,16 +773,24 @@ export default function App() {
     [host, showToast],
   )
 
+  // Read at call time, not closed over: an action that awaits the host before reloading (restore, pin)
+  // may finish after a tab switch, and must reload the view on screen then, not the one it started in.
+  const viewRef = useRef({ tab, query })
+  viewRef.current = { tab, query }
   const reload = useCallback(async (): Promise<ClipItem[]> => {
+    const { tab, query } = viewRef.current
+    // A tab switch or new search while this is in flight owns the view: a late reply must not paint
+    // (or cache) this tab's rows under the next one. No sequence bump: that would cancel the switch's own load.
+    const stillShown = () => viewRef.current.tab === tab && viewRef.current.query === query
     if (query) {
       const result = await host.search({ query, tabId: tab, limit: 500 })
-      setFound({ query, ...result })
+      if (stillShown()) setFound({ query, ...result })
       return result.items
     }
     const rows = await host.getItems({ tabId: tab, offset: 0, limit: 1000 })
-    setItems(rows)
+    if (stillShown()) setItems(rows)
     return rows
-  }, [host, query, tab])
+  }, [host])
 
   const createTab = useCallback(
     async (name: string) => {
@@ -1358,6 +1371,12 @@ export default function App() {
           resetToMain()
           return
         }
+        if (event === 'plainPaste') {
+          // The global hotkey swallowed the page's own Ctrl+Shift+V: replay it through the one key matrix.
+          const at = document.activeElement instanceof HTMLElement ? document.activeElement : document.body
+          at.dispatchEvent(new KeyboardEvent('keydown', { key: 'V', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }))
+          return
+        }
         if (event === 'captured') {
           const item = data as ClipItem | undefined
           if (!item || typeof item.id !== 'number') return
@@ -1413,6 +1432,11 @@ export default function App() {
           if (next === 'dark' || next === 'light') setTheme(next)
           return
         }
+        if (event === 'clearFailed') {
+          const reason = (data as { reason?: string } | undefined)?.reason
+          showToast('Could not clear history', reason || 'Nothing was removed. Try again.', true)
+          return
+        }
         if (event === 'cleared') {
           // Counts and tabs live in init, not in a list page: reload the surface, not just the rows.
           void load()
@@ -1451,7 +1475,7 @@ export default function App() {
         <header className={clsx('topbar', !searchOpen && 'search-collapsed')}>
           <div className="brand">
             <span className="brand-mark">
-              <IconClipboard size={17} />
+              <LogoGlyph size={28} />
             </span>
             <div className="brand-text">
               <div className="brand-name">Clip</div>
@@ -1766,8 +1790,8 @@ export default function App() {
         onStorageUsage={host.storageUsage}
         onOpenDataFolder={() => void openDataFolder()}
         onReadSettings={host.getConfig}
-        onPreviewToast={() => {
-          host.previewNotification().catch((error) => showToast('Preview failed', messageOf(error), true))
+        onPreviewToast={(draft) => {
+          host.previewNotification(draft).catch((error) => showToast('Preview failed', messageOf(error), true))
         }}
         returnFocus={settingsReturn}
       />

@@ -49,19 +49,18 @@ namespace Clip.Host
             }
             if (ids.Count == 0) throw new ArgumentException("id required");
 
-            var found = new List<(long id, ClipboardItem item)>();
-            foreach (long id in ids)
-            {
-                var item = ReadFullItem(_dbPath, id);
-                if (item != null) found.Add((id, item));
-            }
+            // Metadata first: only the last 5 non-image rows are ever kept for undo, so only those bodies are read
+            // (a multi-select of photos or big tables used to load every blob on the UI thread just to drop it).
+            var found = ids.Select(id => (id, row: RowState(_dbPath, id))).Where(e => e.row.exists).ToList();
             if (found.Count == 0) throw new ArgumentException("no clip with id " + ids[0]);
+            var undo = found.Where(e => e.row.kind != "image").TakeLast(5)
+                .Select(e => ReadFullItem(_dbPath, e.id)).Where(item => item != null).ToList();
 
             var delIds = found.Select(e => e.id).ToList();
             _store.DeleteMany(delIds);
-            foreach (var (id, item) in found)
+            _deleted.AddRange(undo);
+            foreach (long id in delIds)
             {
-                if (item.Kind != "image") _deleted.Add(item);
                 // Queued so the reply lands first and the page has already dropped the row when the event arrives.
                 long emitId = id;
                 OnUi(() => Emit("deleted", new { id = emitId }));
@@ -91,11 +90,11 @@ namespace Clip.Host
         object TogglePin(JsonElement p)
         {
             long id = Long(p, "id");
-            var (exists, _) = RowState(_dbPath, id);
+            var (exists, _, _) = RowState(_dbPath, id);
             if (!exists) throw new ArgumentException("no clip with id " + id);
 
             _store.TogglePin(id);
-            var (_, tabId) = RowState(_dbPath, id);
+            var (_, tabId, _) = RowState(_dbPath, id);
             return new { pinned = tabId == _pinnedTabId };
         }
 
@@ -103,7 +102,7 @@ namespace Clip.Host
         {
             long id = Long(p, "id");
             long? tabId = Tab(p);
-            var (exists, _) = RowState(_dbPath, id);
+            var (exists, _, _) = RowState(_dbPath, id);
             if (!exists) throw new ArgumentException("no clip with id " + id);
             if (tabId.HasValue && !_store.ListTabs().Any(t => t.id == tabId.Value))
                 throw new ArgumentException("no tab with id " + tabId);
@@ -161,12 +160,11 @@ namespace Clip.Host
 
         async Task PasteAsync(string id, long clipId, bool plain, IntPtr target, string db, long begun)
         {
-            bool hidden = false;
             bool onClipboard = false;
             void Fail(string message)
             {
                 DiagLog.Write("paste", $"FAILED ({DiagLog.Ms(begun)} ms since Enter): {message}");
-                if (hidden) _show(); // a toast on a hidden page is invisible
+                _show(); // a toast on a hidden page is invisible; a click-away may have hidden it before our own _hide
                 Reply(Ok(id, new { pasted = false, error = message }));
             }
 
@@ -184,7 +182,7 @@ namespace Clip.Host
                 DiagLog.Write("paste", $"start id {item.Id} {item.Kind}{(plain ? " (plain)" : "")}, {item.SizeBytes:N0} bytes, " +
                     $"{item.Formats?.Count ?? 0} formats -> target {Describe(target)}; read {DiagLog.Ms(begun)} ms");
 
-                uint seq = await WriteClipboardAsync(item, plain, dib, "paste");
+                uint seq = await WriteClipboardAsync(item, plain, dib, "paste", ClipboardFormats.RetryDelaysMs);
                 onClipboard = true;
                 SuppressCapture?.Invoke(seq);
                 DiagLog.Write("paste", $"clipboard written (sequence {seq}) {DiagLog.Ms(begun)} ms since Enter");
@@ -193,7 +191,6 @@ namespace Clip.Host
                 if (BlockedByElevation(target)) { Fail(ElevatedPasteError); return; }
 
                 _hide();
-                hidden = true;
                 if (!await ModifiersReleasedAsync(ModifierReleaseBudgetMs))
                     DiagLog.Write("paste", "a modifier is still held after " + ModifierReleaseBudgetMs + " ms: its key-up goes with the chord");
                 if (!await FocusReadyAsync(target, FocusBudgetMs))
@@ -219,20 +216,20 @@ namespace Clip.Host
 
         /// <summary>
         /// Writes the clip, waiting out a busy clipboard instead of failing on it (Excel renders for a while with our
-        /// own capture snapshot holding it open). Probes first so WPF's own 1 s sleeping retry is never entered; waits
-        /// <see cref="ClipboardFormats.RetryDelaysMs"/> (500 ms in all) without blocking the UI thread; logs every retry.
-        /// Throws <see cref="PasteInjector.ClipboardWriteError"/> when the window is spent.
+        /// own capture snapshot holding it open). The probe and the write both run on the clipboard writer STA, so
+        /// WPF's own sleeping retry never blocks the UI thread; the waits (<paramref name="delays"/>) stay on the
+        /// caller's async path and every retry is logged. Throws <see cref="PasteInjector.ClipboardWriteError"/> when
+        /// the window is spent.
         /// </summary>
-        static async Task<uint> WriteClipboardAsync(ClipboardItem item, bool plain, byte[] dib, string area)
+        static async Task<uint> WriteClipboardAsync(ClipboardItem item, bool plain, byte[] dib, string area, int[] delays)
         {
-            var delays = ClipboardFormats.RetryDelaysMs;
             for (int attempt = 0; ; attempt++)
             {
                 string why;
-                if (!ClipboardFormats.IsFree()) why = "clipboard is held by another app";
+                if (!await ClipboardFormats.OnWriterAsync(() => ClipboardFormats.IsFree())) why = "clipboard is held by another app";
                 else
                 {
-                    try { return PasteInjector.WriteClipboard(item, plain, dib); }
+                    try { return await ClipboardFormats.OnWriterAsync(() => PasteInjector.WriteClipboard(item, plain, dib)); }
                     catch (InvalidOperationException ex) when (ex.Message == PasteInjector.ClipboardWriteError) { why = "write did not land"; }
                 }
                 if (attempt >= delays.Length) throw new InvalidOperationException(PasteInjector.ClipboardWriteError);
@@ -244,8 +241,7 @@ namespace Clip.Host
         /// <summary>
         /// Ctrl+C: read on a pool worker, write on the clipboard STA, reply async. Dispatch returns at once so the
         /// page can hide immediately; a busy clipboard (~1.5 s of <see cref="CaptureRetry"/> backoff) never stalls
-        /// input. A failure re-shows the shell so the page's toast is seen. Separate from paste's helper on purpose:
-        /// paste's write stays on its proven path.
+        /// input. A failure re-shows the shell so the page's toast is seen.
         /// </summary>
         void BeginCopy(string id, JsonElement p)
         {
@@ -284,7 +280,7 @@ namespace Clip.Host
                 {
                     // Decoded here (proven pool-safe by paste); the write itself needs the STA below.
                     byte[] dib = item.Kind == "image" && !plain ? PasteInjector.BuildDib(item.Image) : null;
-                    uint seq = await WriteCopyAsync(item, plain, dib);
+                    uint seq = await WriteClipboardAsync(item, plain, dib, "copy", CaptureRetry.LockBackoffMs);
                     SuppressCapture?.Invoke(seq);
                     DiagLog.Write("copy", $"clipboard written (sequence {seq}) {DiagLog.Ms(begun)} ms since Ctrl+C");
                     TouchAndNotify(item.Id);
@@ -303,30 +299,6 @@ namespace Clip.Host
                 _show(); // the page hid already; bring it back so the failure toast is seen
                 Reply(Ok(id, new { copied = false, error = reason }));
             });
-        }
-
-        /// <summary>
-        /// Same policy as paste's <see cref="WriteClipboardAsync"/> — probe first so WPF's own sleeping retry is never
-        /// entered — but the probe and the write both run on the writer STA while the waits stay on the pool worker.
-        /// The raw restore's own short retry covers a hold that starts mid-write; the budget is still ~1.5 s, then a
-        /// visible failure instead of a silent one.
-        /// </summary>
-        static async Task<uint> WriteCopyAsync(ClipboardItem item, bool plain, byte[] dib)
-        {
-            var delays = CaptureRetry.LockBackoffMs;
-            for (int attempt = 0; ; attempt++)
-            {
-                string why;
-                if (!await ClipboardFormats.OnWriterAsync(() => ClipboardFormats.IsFree())) why = "clipboard is held by another app";
-                else
-                {
-                    try { return await ClipboardFormats.OnWriterAsync(() => PasteInjector.WriteClipboard(item, plain, dib)); }
-                    catch (InvalidOperationException) { why = "write did not land"; }
-                }
-                if (attempt >= delays.Length) throw new InvalidOperationException(PasteInjector.ClipboardWriteError);
-                DiagLog.Write("copy", $"clipboard retry {attempt + 1}/{delays.Length} in {delays[attempt]} ms: {why}");
-                await Task.Delay(delays[attempt]);
-            }
         }
 
         /// <summary>Alt (or Ctrl/Shift) from the hotkey can still be physically down: wait for the release, never fake it.</summary>
@@ -381,47 +353,20 @@ namespace Clip.Host
         {
             using var step = DiagLog.Step("plainhotkey", "global plain-text paste", 0);
             DiagLog.Write("plainhotkey", $"{_cfg.HotkeyPlain} pressed");
-            string text;
-            long newestId = 0;
-            try
-            {
-                // Over the history text limit: refuse before GetText copies hundreds of MB from Excel.
-                if (LargeClipPolicy.IsTooLargePeek(ClipboardFormats.PeekUnicodeTextBytes(), _cfg.MaxTextBytes))
-                {
-                    DiagLog.Write("plainhotkey", "NOT pasted: clipboard text over the size limit");
-                    return;
-                }
-                text = System.Windows.Clipboard.GetText();
-                // A file copied in Explorer has no text: paste its path(s), same join as the stored "files" row.
-                if (string.IsNullOrEmpty(text) && System.Windows.Clipboard.ContainsFileDropList())
-                    text = string.Join(Environment.NewLine, System.Windows.Clipboard.GetFileDropList().Cast<string>());
-                if (string.IsNullOrEmpty(text)) { DiagLog.Write("plainhotkey", "NOT pasted: clipboard holds no text or files"); return; }
-                var recent = _store.GetRecent(1); // list metadata only; the full-body comparison runs off-thread below
-                if (recent.Count > 0) newestId = recent[0].Id;
-            }
-            catch (Exception ex)
-            {
-                // clipboard locked or store busy: a hotkey must never throw
-                DiagLog.Write("plainhotkey", $"NOT pasted: {ex.GetType().Name}: {ex.Message}");
-                return;
-            }
-
             IntPtr fg;
             try { fg = NativeMethods.GetForegroundWindow(); }
             catch { return; }
             uint pid = 0;
             try { NativeMethods.GetWindowThreadProcessId(fg, out pid); }
-            catch { }
-            bool self = fg != IntPtr.Zero && pid == (uint)Environment.ProcessId;
-
-            if (self)
+            catch { } // pid stays 0: treated as a foreign window
+            if (fg != IntPtr.Zero && pid == (uint)Environment.ProcessId)
             {
-                // The popup already owns the keys: its own Ctrl+Shift+V pastes the selected
-                // row as plain text. A global latest-paste here would double-paste over it.
-                DiagLog.Write("plainhotkey", "ignored: Clip's own window is in front (the popup handles it)");
+                // RegisterHotKey swallows the keystroke system-wide, so the popup never sees its own
+                // Ctrl+Shift+V: hand it to the page, which pastes the selected row as plain text.
+                DiagLog.Write("plainhotkey", "Clip's own window is in front: forwarded to the popup");
+                Emit("plainPaste", new { });
                 return;
             }
-
             IntPtr direct = fg;
             if (direct == IntPtr.Zero || !IsWindow(direct))
             {
@@ -430,20 +375,41 @@ namespace Clip.Host
                 else { DiagLog.Write("plainhotkey", "NOT pasted: no target window"); return; }
             }
             if (BlockedByElevation(direct)) { DiagLog.Write("plainhotkey", "NOT pasted: target runs as administrator"); return; }
-            DiagLog.Write("plainhotkey", $"pasting {text.Length:N0} chars -> {Describe(direct)}");
-            _ = PasteLatestPlainNow(text, newestId);
+            _ = PasteLatestPlainNow(direct);
         }
 
         /// <summary>
-        /// Direct plain-text write + Ctrl+V for the global hotkey: no reply, no shell, never throws. The hotkey's own
-        /// Ctrl+Shift is usually still down, so the chord waits for the release instead of faking key-ups.
+        /// Reads the clipboard text on the writer STA (Excel's delayed render and WPF's sleeping retry must never
+        /// stall the UI thread), then writes it back plain and sends Ctrl+V: no reply, no shell, never throws.
+        /// The hotkey's own Ctrl+Shift is usually still down, so the chord waits for the release instead of faking key-ups.
         /// </summary>
-        async Task PasteLatestPlainNow(string text, long newestId)
+        async Task PasteLatestPlainNow(IntPtr target)
         {
             try
             {
+                string text = await ClipboardFormats.OnWriterAsync(() =>
+                {
+                    // Over the history text limit: refuse before GetText copies hundreds of MB from Excel.
+                    if (LargeClipPolicy.IsTooLargePeek(ClipboardFormats.PeekUnicodeTextBytes(), _cfg.MaxTextBytes))
+                    {
+                        DiagLog.Write("plainhotkey", "NOT pasted: clipboard text over the size limit");
+                        return null;
+                    }
+                    string t = System.Windows.Clipboard.GetText();
+                    // A file copied in Explorer has no text: paste its path(s), same join as the stored "files" row.
+                    if (string.IsNullOrEmpty(t) && System.Windows.Clipboard.ContainsFileDropList())
+                        t = string.Join(Environment.NewLine, System.Windows.Clipboard.GetFileDropList().Cast<string>());
+                    if (string.IsNullOrEmpty(t)) { DiagLog.Write("plainhotkey", "NOT pasted: clipboard holds no text or files"); return null; }
+                    return t;
+                });
+                if (text == null) return;
+                // Off the writer thread: the store lock can be held for seconds (Clear, a big insert), and the writer
+                // owns Clip's last clipboard write, so it must stay free to answer other apps.
+                var recent = await Task.Run(() => _store.GetRecent(1)); // list metadata only
+                long newestId = recent.Count > 0 ? recent[0].Id : 0;
+                DiagLog.Write("plainhotkey", $"pasting {text.Length:N0} chars -> {Describe(target)}");
                 var item = new ClipboardItem { Kind = "text", Text = text };
-                uint seq = await WriteClipboardAsync(item, true, null, "plainhotkey");
+                uint seq = await WriteClipboardAsync(item, true, null, "plainhotkey", ClipboardFormats.RetryDelaysMs);
                 SuppressCapture?.Invoke(seq);
                 if (!await ModifiersReleasedAsync(ModifierReleaseBudgetMs))
                     DiagLog.Write("plainhotkey", "a modifier is still held: its key-up goes with the chord");
@@ -686,15 +652,15 @@ FROM items WHERE id = $id";
         }
 
         /// <summary>Existence + current tab, without loading blobs (pin/move validation).</summary>
-        static (bool exists, long? tabId) RowState(string dbPath, long id)
+        static (bool exists, long? tabId, string kind) RowState(string dbPath, long id)
         {
             using var conn = OpenRead(dbPath);
             using var cmd = conn.CreateCommand();
-            cmd.CommandText = "SELECT tab_id FROM items WHERE id = $id";
+            cmd.CommandText = "SELECT tab_id, kind FROM items WHERE id = $id";
             cmd.Parameters.AddWithValue("$id", id);
             using var r = cmd.ExecuteReader();
-            if (!r.Read()) return (false, null);
-            return (true, r.IsDBNull(0) ? (long?)null : r.GetInt64(0));
+            if (!r.Read()) return (false, null, null);
+            return (true, r.IsDBNull(0) ? (long?)null : r.GetInt64(0), r.GetString(1));
         }
 
         // ---- Win32 ------------------------------------------------------------

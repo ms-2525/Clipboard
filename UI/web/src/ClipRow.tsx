@@ -115,7 +115,8 @@ function RowImage({ id, title, getThumb, onSizeChange }: { id: number; title: st
     let alive = true
     getThumb(id)
       .then((url) => {
-        thumbCache.set(id, url)
+        // No answer yet (a just-captured image still being written) is not an answer: ask again next mount.
+        if (url) thumbCache.set(id, url)
         if (alive) setSrc(url)
       })
       .catch(() => {})

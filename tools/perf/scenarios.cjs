@@ -19,12 +19,11 @@ async function openShell(c) {
   const before = await c.P.now();
   const r = await c.py({ op: 'open' });
   if (!r.fg) return null;
-  const painted = await c.P.wait("s.ev==='paint'", before, 3000);
-  if (!painted) return null;
+  // A reopen with nothing changed need not repaint (memoised rows): keys landing is the signal, not a paint.
   for (let a = 0; a < 2; a++) {
     const k = await c.py({ op: 'keys', seq: [{ k: 'home' }] });
     if (!k.times.length) return null;
-    const hit = await c.P.wait("s.ev==='key' && s.key==='Home'", painted.t, 3000);
+    const hit = await c.P.wait("s.ev==='key' && s.key==='Home'", before, 3000);
     if (hit) return hit.t - before;
   }
   return null;
@@ -201,7 +200,7 @@ async function search(c) {
         const key = JSON.stringify([s.rows, s.first, s.count]);
         const t = await c.P.now();
         if (key === last) {
-          if (t - steady >= 500) { done = t; break; }
+          if (t - steady >= 500) { done = steady; break; } // settled when the rows last changed, not when we stopped watching
         } else { last = key; steady = t; }
         await sleep(100);
       }

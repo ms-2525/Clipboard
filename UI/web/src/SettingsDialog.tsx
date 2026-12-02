@@ -32,14 +32,14 @@ interface Props {
    */
   onReadSettings?: () => Promise<HostSettings>
   /** Shows the real native toast at its real coordinates with the current settings. */
-  onPreviewToast: () => void
+  /** Previews with the unsaved sliders, so a size can be judged before Save. */
+  onPreviewToast: (draft: { width: number; height: number; durationSec: number; mainMonitorOnly: boolean }) => void
   /** The Settings button; Radix has no Trigger here, so close restores focus to it explicitly. */
   returnFocus?: RefObject<HTMLElement | null>
 }
 
 const ZOOM_MIN = 75
 const ZOOM_MAX = 100
-const MAX_LINES = 10
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 /**
@@ -107,7 +107,6 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
   const [cap, setCap] = useState(settings.maxItems)
   const [rowLines, setRowLines] = useState(settings.previewLines)
   const [showImagesInAll, setShowImagesInAll] = useState(settings.showImagesInAll)
-  const [lines, setLines] = useState(settings.notification.maxLines)
   const [seconds, setSeconds] = useState(settings.notification.durationSec)
   const [notifWidth, setNotifWidth] = useState(settings.notification.width)
   const [notifHeight, setNotifHeight] = useState(settings.notification.height)
@@ -148,7 +147,6 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
       setCap(settings.maxItems)
       setRowLines(settings.previewLines)
       setShowImagesInAll(settings.showImagesInAll)
-      setLines(settings.notification.maxLines)
       setSeconds(settings.notification.durationSec)
       setNotifWidth(settings.notification.width)
       setNotifHeight(settings.notification.height)
@@ -269,7 +267,7 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
         hotkeyPlain: plainHotkey,
         startOnLogin: autostart,
         diagnosticLogs,
-        notification: { durationSec: seconds, maxLines: lines, width: notifWidth, height: notifHeight, mainMonitorOnly },
+        notification: { durationSec: seconds, width: notifWidth, height: notifHeight, mainMonitorOnly },
       })
       if (result.hotkeyError) {
         // The host kept the bindings that still work; say which ones are live and leave the dialog open.
@@ -594,7 +592,7 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
                     <>
                       <div className="settings-pane-head">
                         <div className="t-title">Notifications</div>
-                        <div className="t-sec">The toast that confirms each capture. Preview shows the real one — each click shows the next case: short text, long text, then image.</div>
+                        <div className="t-sec">The toast that confirms each capture. Preview shows the real one — with the sliders as set here, even before Save. Each click shows the next case: short text, long text, a table, then an image.</div>
                       </div>
                       <div className="set-group">
                         <div className="set-row">
@@ -612,19 +610,6 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
                         </div>
                         <div className="set-row">
                           <div className="grow">
-                            <div className="label">Lines to display</div>
-                            <div className="t-sec">Longest toast body; the toast itself still auto-fits.</div>
-                          </div>
-                          <Slider.Root className="slider" min={1} max={MAX_LINES} step={1} value={[lines]} onValueChange={([value]) => setLines(value)} aria-label="Lines to display">
-                            <Slider.Track className="slider-track">
-                              <Slider.Range className="slider-range" />
-                            </Slider.Track>
-                            <Slider.Thumb className="slider-thumb" />
-                          </Slider.Root>
-                          <span className="set-value">{lines}</span>
-                        </div>
-                        <div className="set-row">
-                          <div className="grow">
                             <div className="label">Maximum width</div>
                             <div className="t-sec">Widest the toast may grow.</div>
                           </div>
@@ -639,7 +624,7 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
                         <div className="set-row">
                           <div className="grow">
                             <div className="label">Maximum height</div>
-                            <div className="t-sec">Tallest the toast may grow.</div>
+                            <div className="t-sec">Text shows as many whole lines as fit; short text stays short. Images get 1.8× this.</div>
                           </div>
                           <Slider.Root className="slider" min={60} max={700} step={10} value={[notifHeight]} onValueChange={([value]) => setNotifHeight(value)} aria-label="Maximum height">
                             <Slider.Track className="slider-track">
@@ -663,7 +648,7 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
                             <div className="label">Preview toast</div>
                             <div className="t-sec">Shows the real native toast — each click shows the next case.</div>
                           </div>
-                          <button className="btn ghost sm" onClick={onPreviewToast} type="button">
+                          <button className="btn ghost sm" onClick={() => onPreviewToast({ width: notifWidth, height: notifHeight, durationSec: seconds, mainMonitorOnly })} type="button">
                             Preview
                           </button>
                         </div>

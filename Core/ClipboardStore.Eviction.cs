@@ -74,8 +74,12 @@ namespace Clip.Core
         /// pass retries for a while because a busy checkpoint or a missed lock is transient; giving up leaves
         /// rows already gone, just a larger file until the next Clear or delete re-triggers. Best-effort throughout.
         /// </summary>
+        int _compacting, _compactAgain;
+
         void CompactInBackground()
         {
+            // One shrink pass at a time; a request during it re-runs the pass once it ends, so none is lost.
+            if (Interlocked.Exchange(ref _compacting, 1) == 1) { Volatile.Write(ref _compactAgain, 1); return; }
             string path = _path;
             System.Threading.Tasks.Task.Run(() =>
             {
@@ -117,6 +121,11 @@ namespace Clip.Core
                     }
                 }
                 catch { } // advisory only
+                finally
+                {
+                    Volatile.Write(ref _compacting, 0);
+                    if (Interlocked.Exchange(ref _compactAgain, 0) == 1 && !_disposed) CompactInBackground();
+                }
             });
         }
 

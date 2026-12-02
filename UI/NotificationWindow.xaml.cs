@@ -26,8 +26,8 @@ namespace Clip.UI
         const double EdgeGap = 12;
         // The narrowest a short toast can get; content decides between this and the configured cap.
         const double ToastMinWidth = 240;
-        // Image-toast decode cap, in pixels: the 1.5x box is ~630 DIP wide, so 1600 stays sharp to
-        // 150 % DPI while a 4K screenshot decodes ~6x fewer pixels. Full-res decode + GPU upload on
+        // Image-toast decode cap, in pixels: the 1.8x box is ~756 DIP wide, so 1600 stays sharp to
+        // 200 % DPI while a 4K screenshot decodes ~6x fewer pixels. Full-res decode + GPU upload on
         // the UI thread froze the toast (black flash, late dismiss) on every screenshot copy.
         const int ToastImageDecodePx = 1600;
 
@@ -111,6 +111,8 @@ namespace Clip.UI
             // The window instance is reused for every capture, so each body starts on the toast's own
             // face; only the spreadsheet branch below switches to monospace for its padded grid.
             Body.FontFamily = new FontFamily("Segoe UI"); // not Sora: blotchy at toast sizes (see XAML note)
+            Body.TextWrapping = TextWrapping.Wrap;
+            Foot.Visibility = Visibility.Collapsed;
 
             bool image = item.Kind == "image";
             // The toast shows the full image, not the 96px list thumbnail, so a screenshot
@@ -168,24 +170,39 @@ namespace Clip.UI
                 // Large-range guard: ParseRows allocates per cell, so a 50k-row body would hitch the
                 // toast for seconds. Detect + format on a 50-line sample only, then name the full shape.
                 string body = item.Text ?? "";
+                bool large = LargeClipPolicy.IsToastLarge(body);
+                var (rows, cols) = large ? LargeClipPolicy.Shape(body) : (0, 0);
+                if (large) body = LargeClipPolicy.SampleForToast(body);
+                // The height setting alone sizes text: as many whole lines as it holds, footer included.
+                int lines = LinesThatFit();
+                string grid = TextGrid.Format(body, lines, out int shown, out int parsed);
                 string summary = null;
-                bool grid;
-                if (LargeClipPolicy.IsToastLarge(body))
+                if (grid != null)
                 {
-                    var (rows, cols) = LargeClipPolicy.Shape(body);
-                    body = LargeClipPolicy.SampleForToast(body);
-                    // The × columns suffix only names a real grid: the rendered sample decides,
-                    // so tab-indented code never prints a column count it does not have.
-                    grid = TextGrid.IsTabular(body);
-                    summary = rows > 0
-                        ? $"… + {rows:N0} rows{(cols > 1 && grid ? $" × {cols} columns" : "")} ({FormatSize(item.SizeBytes)}{(LargeClipPolicy.IsTextOnly(item.Text) ? ", plain text" : "")})"
-                        : null;
+                    if (!large) (rows, cols) = (parsed, LargeClipPolicy.Shape(body).cols);
+                    // Hidden rows get named, in the same "R rows × C columns" words as the list row; the
+                    // footer takes one of the lines, so the grid gives one row back to make room for it.
+                    if (rows > shown && lines >= 2)
+                    {
+                        grid = TextGrid.Format(body, lines - 1, out _, out _);
+                        summary = $"{rows:N0} rows × {cols} columns";
+                    }
                 }
-                else grid = TextGrid.IsTabular(body);
+                else if (large && rows > 1 && lines >= 2) summary = $"{rows:N0} lines";
+                else if (!large && body.StartsWith("\"") && TextGrid.ParseRows(body) is { Count: 1 } one && one[0].Count == 1)
+                    body = one[0][0]; // one Excel cell holding a line break: show the cell, not Excel's quoting
+                if (large && summary != null)
+                    summary += $" · {FormatSize(item.SizeBytes)}{(LargeClipPolicy.IsTextOnly(item.Text) ? ", plain text" : "")}";
+                int bodyLines = summary != null ? lines - 1 : lines;
+
                 // Padding only aligns in a monospace face; every other body keeps the system face, never Sora.
-                Body.FontFamily = grid ? (FontFamily)FindResource("MonoFont") : new FontFamily("Segoe UI");
-                SetBody(body, n.MaxLines, spreadsheet: grid);
-                if (summary != null) Body.Text += "\n" + summary;
+                Body.FontFamily = grid != null ? (FontFamily)FindResource("MonoFont") : new FontFamily("Segoe UI");
+                // A grid row must never wrap: a wrapped row lands under the next one and scrambles every
+                // column (the reported table defect). Too wide a row ends in "…" at the toast's edge instead.
+                Body.TextWrapping = grid != null ? TextWrapping.NoWrap : TextWrapping.Wrap;
+                SetBody(grid ?? Readable(body), bodyLines);
+                Foot.Text = summary ?? "";
+                Foot.Visibility = summary != null ? Visibility.Visible : Visibility.Collapsed;
             }
 
             Present();
@@ -196,23 +213,40 @@ namespace Clip.UI
         /// caps visual lines through Body.MaxHeight, so the
         /// body is never cut mid-line. A one-line copy gets a short toast; a long one stops at the height.
         /// </summary>
-        void SetBody(string text, int maxLines, bool spreadsheet = false)
+        void SetBody(string text, int maxLines)
         {
-            // System messages pass int.MaxValue: they clip nothing.
-            Body.MaxHeight = maxLines >= 1000 ? double.PositiveInfinity : LineHeight() * Math.Max(1, maxLines) + 1;
-            if (spreadsheet)
-            {
-                string grid = TextGrid.Format(text, Math.Max(1, maxLines));
-                if (grid != null)
-                {
-                    string g = grid.TrimEnd();
-                    Body.Text = g.Length > 2000 ? g.Substring(0, 2000) : g;
-                    return;
-                }
-            }
+            Body.MaxHeight = LineHeight() * Math.Max(1, maxLines) + 1;
+            // Trim the line breaks and spaces around the text, never a grid's leading empty cells' padding.
+            string t = (text ?? "").Trim('\r', '\n').TrimEnd();
+            Body.Text = t.Length > 4000 ? t.Substring(0, 4000) : t;
+        }
 
-            string t = (text ?? "").Trim();
-            Body.Text = t.Length > 2000 ? t.Substring(0, 2000) : t;
+        /// <summary>
+        /// Whole body lines the configured height holds under the header, measured on the live chrome
+        /// (header shown or hidden, current DPI and fonts), so the window edge never slices a line in half.
+        /// </summary>
+        int LinesThatFit()
+        {
+            var n = _cfg.Notification;
+            Foot.Visibility = Visibility.Collapsed;
+            Body.MaxHeight = double.PositiveInfinity;
+            Body.Text = "X";
+            MeasureRoot(n.Width);
+            double spare = n.Height - Math.Ceiling(Root.DesiredSize.Height);
+            return Math.Max(1, 1 + (int)Math.Floor(spare / LineHeight()));
+        }
+
+        /// <summary>
+        /// Plain text as a short toast can show it: blank lines dropped (web/Word copies are full of them and
+        /// each one ate a third of the toast), and tabs as a fixed gap. WPF's 48 px tab stops let a single
+        /// copied sheet row print "Rent5,000" with no visible space between the cells.
+        /// </summary>
+        static string Readable(string text)
+        {
+            var kept = new System.Collections.Generic.List<string>();
+            foreach (string line in text.Replace("\r\n", "\n").Split('\n', '\r'))
+                if (line.Trim().Length > 0) kept.Add(line.TrimEnd().Replace("\t", "    "));
+            return string.Join("\n", kept).TrimStart();
         }
 
         /// <summary>Toast identity for burst-echo suppression: text by body, an image by payload size.</summary>
@@ -281,8 +315,9 @@ namespace Clip.UI
             ThumbImg.Visibility = Visibility.Collapsed;
             Body.Foreground = (Brush)FindResource("Fg75");
             Body.FontFamily = new FontFamily("Segoe UI"); // not Sora: blotchy at toast sizes (see XAML note) // the toast is reused: never inherit a grid face
+            Body.TextWrapping = TextWrapping.Wrap; // the toast is reused: never inherit a grid's no-wrap
             Body.Visibility = Visibility.Visible;
-            SetBody(message ?? "", int.MaxValue, false);
+            SetBody(message ?? "", LinesThatFit());
             Present();
         }
 
@@ -326,7 +361,7 @@ namespace Clip.UI
 
             double capW = Math.Min(n.Width, target.DipWidth - EdgeGap * 2);
             double capH = Math.Min(n.Height, target.DipHeight - EdgeGap * 2);
-            // Image toasts get the 1.5x box; the window itself must use the image
+            // Image toasts get the 1.8x box; the window itself must use the image
             // caps too, or the enlarged MaxWidth/MaxHeight below would be clipped
             // back to the text size by the Height/Width math underneath.
             double boxW = capW, boxH = capH;

@@ -179,10 +179,10 @@ CREATE TRIGGER IF NOT EXISTS tr_items_bodies AFTER DELETE ON items
 BEGIN DELETE FROM item_bodies WHERE item_id = old.id; END;
 -- Word index over item bodies: one FTS lookup per search term instead of a full-body scan per term.
 -- One indexed column only: app/uris/title already ride in the list row, so only the body past
--- PreviewChars needs an index. unicode61 defaults (diacritics significant) match the ordinal
+-- PreviewChars needs an index. remove_diacritics 0 keeps 'cafe' from matching 'café', like the ordinal
 -- case-insensitive rule SearchService.Contains uses. Content lives in item_bodies now, so the
 -- triggers fire there; rowids are the item ids, so joins and ORDER BY sort_seq are unchanged.
-CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(text, content='item_bodies', content_rowid='item_id', tokenize='unicode61');
+CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(text, content='item_bodies', content_rowid='item_id', tokenize='unicode61 remove_diacritics 0');
 CREATE TRIGGER IF NOT EXISTS items_fts_ai AFTER INSERT ON item_bodies BEGIN
   INSERT INTO items_fts(rowid, text) VALUES (new.item_id, new.text);
 END;

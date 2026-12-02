@@ -209,7 +209,7 @@ namespace Clip.Interop
             // Names an app never needs to be told twice, and which we cannot honestly reconstruct.
             if (!WithClipboardRetry(() =>
                 {
-                    if (!OpenClipboard(IntPtr.Zero)) throw new COMException("clipboard busy");
+                    if (!OpenClipboard(ThreadOwner())) throw new COMException("clipboard busy");
                     try
                     {
                         // A fresh clipboard: no leftovers from whatever the previous owner wrote.
@@ -245,7 +245,7 @@ namespace Clip.Interop
         /// <summary>One open/close probe, no waiting: false while another process owns the clipboard.</summary>
         internal static bool IsFree()
         {
-            if (!OpenClipboard(IntPtr.Zero)) return false;
+            if (!OpenClipboard(ThreadOwner())) return false;
             CloseClipboard();
             return true;
         }
@@ -468,7 +468,7 @@ namespace Clip.Interop
         {
             for (int attempt = 0; attempt < RetryAttempts; attempt++)
             {
-                if (OpenClipboard(IntPtr.Zero)) return true;
+                if (OpenClipboard(ThreadOwner())) return true;
             }
             return false;
         }

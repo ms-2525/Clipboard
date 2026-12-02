@@ -239,6 +239,11 @@ a {
   place-items: center;
   box-shadow: var(--shadow-sm);
 }
+/* The logo glyph fills its tile at every size the compact breakpoint gives it, like the app icon. */
+.brand-mark svg {
+  width: 100%;
+  height: 100%;
+}
 .brand-name {
   font-size: 15px;
   line-height: 22px;

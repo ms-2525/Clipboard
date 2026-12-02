@@ -203,7 +203,7 @@ not a promise. Small, blurred or stylised text is missed more often.
 
 - Copies shorter than 3 characters are ignored silently.
 - Copies a password manager (or any app) marks "do not process" are never read.
-- Pictures over 5 MB are skipped with a toast (*Image not saved: … over the 5 MB limit*).
+- Pictures over 10 MB are skipped with a toast (*Image not saved: … over the 10 MB limit*).
 - A single clip's saved formats are capped at 10 MB: if a copy carries more than that, Clip keeps
   what fits and toasts *Part of the copy was not saved*.
 - Copying the same thing twice does not make two rows — the existing clip moves back to the top.
@@ -250,11 +250,11 @@ sections down the left: **General**, **Shortcuts**, **Capture**, **Appearance**,
     **Ctrl +** and **Ctrl −** step it, **Ctrl+0** returns to 100%.
 - **Notifications** — the toast that confirms each capture.
   - *Seconds to display* (1–10) — how long the toast stays on screen.
-  - *Lines to display* (1–10) — how many wrapped lines of the copy the toast shows; longer
-    copies are cut with an ellipsis.
   - *Maximum width* (240–900) and *Maximum height* (60–700) — the largest the toast may
     grow. A short copy gets a narrow, short toast; a long one widens to the maximum, wraps,
-    and stops at the line cap. Image copies preview large, up to 1.5x those maximums
+    and shows as many whole lines as the height holds, ending in "…". A table shows whole rows
+    with its columns lined up, and names its full size ("30 rows × 12 columns") on the last
+    line when not every row fits. Image copies preview large, up to 1.8x those maximums
     (clamped to the monitor), so the picture stays recognizable.
     **Preview** shows the real toast, where it will appear, with your current settings. Each click
     shows the next case — short text, long text, then an image — so every limit can be judged.

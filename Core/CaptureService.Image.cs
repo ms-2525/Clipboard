@@ -14,7 +14,7 @@ namespace Clip.Core
         const long MaxPixels = 50_000_000;
         const int MaxDimension = 16384;
         const int ThumbMaxPx = 96;
-        // Toast preview size, larger side in pixels: the image toast box is ~630 DIP, so 1600 stays sharp to 150 % DPI.
+        // Toast preview size, larger side in pixels: the image toast box is ~756 DIP (1.8x), so 1600 stays sharp to 200 % DPI.
         const int ToastMaxPx = 1600;
 
         /// <summary>

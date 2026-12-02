@@ -60,6 +60,11 @@ The owner found the app unusable:
 
 ## Pending (in order)
 
+0. **Check the whole codebase first.** Many agents edited files in parallel, so integration gaps are likely.
+   - Run `git status` and `git diff --stat` to list every changed and new file.
+   - Run the Release build, `dotnet test tests/Clip.Tests`, and `npm.cmd run typecheck` / `build` / `e2e` in `UI\web`.
+   - Review the full uncommitted diff for: conflicting edits between agents, dead or duplicate code, broken call sites, line endings, files over the 400-line budget, missing DiagLog lines, and AGENTS.md rule breaks.
+   - Fix what you find before any measuring.
 1. **Verify in the real app first.**
    - Install the stress DB, build the probe, run the harness, and read `%APPDATA%\ClipProbe\logs\diag.log` for FREEZE lines.
    - Test real Enter-paste of random items: around the 899th, the last item, 20,000-row tables, photos, and plain text via Ctrl+Shift+V.
@@ -91,7 +96,10 @@ Benchmark: the app must run very smoothly on Windows 11, 8 GB RAM, 256 GB SSD, i
 with ~1000 Excel tables (up to 25,000 rows) + ~1000 photos + pinned items.
 
 Do, in order:
-1. Verify in the REAL app first: install the stress DB into the isolated probe
+0. First review the ENTIRE codebase and the full uncommitted diff (many agents edited in
+   parallel): build, run all tests, find conflicts/broken call sites/dead code/rule
+   breaks, and fix them before measuring.
+1. Then verify in the REAL app: install the stress DB into the isolated probe
    (tools\StressDb\install-probe.ps1), build the probe, run tools\perf\run.ps1 on it
    (CPU limited to 4 threads), read %APPDATA%\ClipProbe\logs\diag.log for FREEZE lines,
    and test real Enter-paste of random items (incl. ~899th, last, 20,000-row tables,

@@ -205,6 +205,37 @@ namespace Clip.Tests
             Assert.Equal(2, Lines(grid).Length);
         }
 
+        [Fact]
+        public void Amounts_RightAlign_SoTheUnitsDigitsStack()
+        {
+            var lines = Lines(TextGrid.Format("Rent\t5,000\r\nSalary\t12,00,000\r\nLoss\t(750)\r\n", 5));
+            Assert.Equal(lines[0].Length, lines[1].Length);
+            Assert.Equal(lines[1].Length, lines[2].Length);
+            Assert.EndsWith(" 5,000", lines[0]);
+            Assert.False(TextGrid.IsAmount("13-Jun-20"));
+            Assert.False(TextGrid.IsAmount("03/10/2024"));
+        }
+
+        [Fact]
+        public void LongCell_IsCutWithEllipsis_SoLaterColumnsStayOnScreen()
+        {
+            var text = "Being amount paid towards annual maintenance contract\t5,000\r\nRent\t900\r\n";
+            var lines = Lines(TextGrid.Format(text, 5));
+            Assert.Contains("…", lines[0]);
+            Assert.True(lines[0].Length <= 30, lines[0]);
+            Assert.Equal(lines[0].IndexOf("5,000") + 2, lines[1].IndexOf("900"));
+        }
+
+        [Fact]
+        public void HiddenRows_DoNotWidenTheShownColumns_AndAreCounted()
+        {
+            var text = "a\t1\r\nb\t2\r\nvery very long hidden cell\t3\r\n";
+            var grid = TextGrid.Format(text, 2, out int shown, out int total);
+            Assert.Equal(2, shown);
+            Assert.Equal(3, total);
+            Assert.Equal("a  1", Lines(grid)[0]);
+        }
+
         // ---- which payloads count as a table (the rule three surfaces now share) -----------------
 
         [Theory]

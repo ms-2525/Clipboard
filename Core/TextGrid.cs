@@ -63,11 +63,23 @@ namespace Clip.Core
         /// The grid body as toast lines: at most <paramref name="maxLines"/> lines, whole rows only.
         /// Returns null when the payload is not tabular, so the caller keeps its existing text path.
         /// </summary>
-        public static string Format(string text, int maxLines)
+        public static string Format(string text, int maxLines) => Format(text, maxLines, out _, out _);
+
+        /// <summary>As <see cref="Format(string,int)"/>, also naming how many rows fit and how many exist.</summary>
+        public static string Format(string text, int maxLines, out int rowsShown, out int rowsTotal)
         {
+            rowsShown = rowsTotal = 0;
             if (!IsTabular(text)) return null;
-            return FormatRows(ParseRows(text), maxLines);
+            var rows = ParseRows(text);
+            rowsTotal = rows.Count;
+            return FormatRows(rows, maxLines, out rowsShown);
         }
+
+        /// <summary>
+        /// Widest a column may render, in cells. One long narration cell used to push every column after it
+        /// off the toast's right edge; past this it ends in an ellipsis. Display only — the stored text is whole.
+        /// </summary>
+        const int MaxCellWidth = 18; // a 5-column ledger (date, narration, voucher, debit, credit) fits the default 420 px toast
 
         /// <summary>
         /// The payload's rows of cells. <see cref="ClipExport.ParseRows"/> already carries Excel's quoting rule
@@ -77,51 +89,83 @@ namespace Clip.Core
         internal static List<List<string>> ParseRows(string text) => ClipExport.ParseRows(text);
 
         /// <summary>
-        /// The rendered grid. Each row is padded per column to the widest line that column holds, in the
-        /// whole payload, so every row shares one set of column starts. Rows past the budget are dropped
-        /// whole; the last kept row is not cut.
+        /// The rendered grid. Each row is padded per column to the widest line that column holds among the
+        /// rows actually shown (a long cell in a hidden row must not open a gap on screen), so every shown
+        /// row shares one set of column starts. Rows past the budget are dropped whole; the last kept row
+        /// is not cut.
         /// </summary>
-        internal static string FormatRows(List<List<string>> rows, int maxLines)
+        internal static string FormatRows(List<List<string>> rows, int maxLines) => FormatRows(rows, maxLines, out _);
+
+        internal static string FormatRows(List<List<string>> rows, int maxLines, out int shown)
         {
+            shown = 0;
             if (rows.Count == 0) return string.Empty;
 
             // A cell may itself hold line breaks; count the columns from the whole payload first.
             int columns = 0;
             foreach (var row in rows) if (row.Count > columns) columns = row.Count;
 
-            var widths = new int[columns];
-            foreach (var row in rows)
+            // Whole rows only: a row that would cross the budget is dropped instead of cut, because
+            // cutting it would omit the cells on its remaining lines. The first row is always kept
+            // whole, so a tall cell can never leave the toast empty.
+            int cap = maxLines <= 0 ? int.MaxValue : maxLines;
+            for (int lines = 0; shown < rows.Count; shown++)
             {
-                for (int c = 0; c < columns; c++)
-                {
+                int height = 1;
+                foreach (string cell in rows[shown]) height = System.Math.Max(height, cell.Split('\n').Length);
+                if (shown > 0 && lines + height > cap) break;
+                lines += height;
+            }
+
+            var widths = new int[columns];
+            for (int r = 0; r < shown; r++)
+            {
+                var row = rows[r];
+                for (int c = 0; c < row.Count; c++)
                     // A cell that holds its own line break contributes each of its lines to its column.
-                    string value = c < row.Count ? row[c] : string.Empty;
-                    foreach (string line in value.Split('\n'))
-                    {
-                        int width = WidthOf(line);
-                        if (width > widths[c]) widths[c] = width;
-                    }
-                }
+                    foreach (string line in row[c].Split('\n'))
+                        widths[c] = System.Math.Max(widths[c], WidthOf(Fit(line)));
             }
 
             var body = new StringBuilder();
-            int lines = 0;
-            int cap = maxLines <= 0 ? int.MaxValue : maxLines;
-            foreach (var row in rows)
-            {
-                var rowLines = RenderRow(row, columns, widths);
-                // Whole rows only: a row that would cross the budget is dropped instead of cut, because
-                // cutting it would omit the cells on its remaining lines. The first row is always kept
-                // whole, so a tall cell can never leave the toast empty.
-                if (lines > 0 && lines + rowLines.Count > cap) break;
-                foreach (var line in rowLines)
+            for (int r = 0; r < shown; r++)
+                foreach (var line in RenderRow(rows[r], columns, widths))
                 {
                     if (body.Length > 0) body.Append('\n');
                     body.Append(line);
-                    lines++;
                 }
-            }
             return body.ToString();
+        }
+
+        /// <summary>A cell line cut to <see cref="MaxCellWidth"/> cells, ending in "…" when it was longer.</summary>
+        internal static string Fit(string value)
+        {
+            if (WidthOf(value) <= MaxCellWidth) return value;
+            int width = 0, i = 0;
+            while (i < value.Length)
+            {
+                int step = char.IsHighSurrogate(value[i]) && i + 1 < value.Length ? 2 : 1; // never halve an emoji
+                int w = WidthOf(value.Substring(i, step));
+                if (width + w > MaxCellWidth - 1) break;
+                width += w;
+                i += step;
+            }
+            return value.Substring(0, i) + "…";
+        }
+
+        /// <summary>
+        /// An amount-shaped cell (digits with Indian/Western grouping, sign, brackets, %, currency):
+        /// right-aligned like Excel shows it, so the units digits stack. Dates hold letters or '/' and stay left.
+        /// </summary>
+        internal static bool IsAmount(string value)
+        {
+            bool digit = false;
+            foreach (char c in value)
+            {
+                if (char.IsDigit(c)) digit = true;
+                else if (",.-+()% ₹$€£".IndexOf(c) < 0) return false;
+            }
+            return digit;
         }
 
         /// <summary>
@@ -147,12 +191,13 @@ namespace Clip.Core
                 for (int c = 0; c < columns; c++)
                 {
                     string[] parts = cellLines[c];
-                    string value = line < parts.Length ? parts[line] : string.Empty;
+                    string value = Fit(line < parts.Length ? parts[line] : string.Empty);
                     if (c > 0) sb.Append(Gap);
-                    // The last column is never padded: its own trailing width carries no alignment.
-                    sb.Append(c == columns - 1 ? value : PadTo(value, widths[c]));
+                    if (IsAmount(value)) sb.Append(' ', widths[c] - WidthOf(value)).Append(value);
+                    // The last text column is never padded: its own trailing width carries no alignment.
+                    else sb.Append(c == columns - 1 ? value : PadTo(value, widths[c]));
                 }
-                lines.Add(sb.ToString());
+                lines.Add(sb.ToString().TrimEnd());
             }
             return lines;
         }

@@ -17,19 +17,27 @@ namespace Clip.Host
             {
                 case "init":
                 {
-                    // Counting and the tab strip are index-only and sub-millisecond; only the page is deferred.
-                    var counts = Counts();
-                    var tabs = Tabs();
+                    // Counts and tabs take the store lock, which a big capture can hold: read them on the
+                    // reader thread with the page, never on the UI thread.
                     var config = ConfigDto();
                     _reads.Post(method, ReadLane.List, () => Finish(id, () => new
                     {
-                        counts,
-                        tabs,
+                        counts = Counts(),
+                        tabs = Tabs(),
                         config,
                         items = ReadPage(_dbPath, _pinnedTabId, maxItems, null, 0, 200, null, 0).Items
                     }));
                     return;
                 }
+
+                // The page asks for both after every capture, exactly when the next capture may hold the store lock.
+                case "counts":
+                    _reads.Post(method, ReadLane.List, () => Finish(id, Counts));
+                    return;
+
+                case "listTabs":
+                    _reads.Post(method, ReadLane.List, () => Finish(id, () => ListTabs(_store, _pinnedTabId)));
+                    return;
 
                 case "getItems":
                 {
@@ -37,10 +45,10 @@ namespace Clip.Host
                     int offset = Int(p, "offset", 0);
                     int limit = Int(p, "limit", 200);
                     string query = String(p, "query");
-                    // A query's total comes from its hits on the worker; an unfiltered page needs one cheap count.
-                    int total = string.IsNullOrWhiteSpace(query) ? Total(tabId) : 0;
+                    // A query's total comes from its hits; an unfiltered page needs one count (store lock: reader thread).
                     _reads.Post(method, ReadLane.List, () => Finish(id, () =>
-                        ReadPage(_dbPath, _pinnedTabId, maxItems, tabId, offset, limit, query, total)));
+                        ReadPage(_dbPath, _pinnedTabId, maxItems, tabId, offset, limit, query,
+                            string.IsNullOrWhiteSpace(query) ? Total(tabId) : 0)));
                     return;
                 }
 
@@ -52,7 +60,9 @@ namespace Clip.Host
                     string query = String(p, "query");
                     // A count probe (limit 1) never replaces a real search; a real one replaces the waiting one of its view.
                     string key = limit > 1 ? "search:" + (tabId?.ToString() ?? "main") : null;
-                    _reads.Post(method, ReadLane.Search, () => Finish(id, () =>
+                    // Count probes (the tag dropdown's ~20 at once) wait behind the search the user is typing.
+                    var lane = limit > 1 ? ReadLane.Search : ReadLane.Blob;
+                    _reads.Post(method, lane, () => Finish(id, () =>
                         ReadSearch(_dbPath, _pinnedTabId, maxItems, tabId, offset, limit, query)),
                         key, () => OnUi(() => Reply(Error(id, new OperationCanceledException("replaced by a newer search")))));
                     return;

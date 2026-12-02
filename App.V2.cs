@@ -76,11 +76,37 @@ namespace Clip
 
             _notif = new NotificationWindow(_cfg);
             // Settings' Preview shows the real toast at the real coordinates, not a picture of one.
-            // Each click cycles short text -> long text -> image, so every cap can be judged as-is.
+            // Each click cycles short text -> long text -> table -> image, so every cap can be judged as-is.
             int previewStep = 0;
             _shell = new ShellWindow(_store, _cfg, db, () =>
             {
-                int step = previewStep++ % 3;
+                int step = previewStep++ % 4;
+                if (step == 2)
+                {
+                    // An Excel ledger copy (tab-separated cells): aligned columns, right-aligned amounts, and
+                    // a "rows × columns" footer once the height cannot hold every row.
+                    string ledger = "Date\tParticulars\tVch No.\tDebit\tCredit\r\n" +
+                        "01-Apr-25\tBeing rent paid for the month of April 2025\t101\t25,000\t\r\n" +
+                        "02-Apr-25\tSalary\t102\t1,20,000\t\r\n" +
+                        "03-Apr-25\tSales to ABC Traders Pvt Ltd\t103\t\t3,45,600\r\n" +
+                        "04-Apr-25\tElectricity\t104\t4,250\t\r\n" +
+                        "05-Apr-25\tPurchase of stationery\t105\t1,850\t\r\n" +
+                        "06-Apr-25\tReceived from XYZ Ltd\t106\t\t75,000\r\n" +
+                        "07-Apr-25\tBank charges\t107\t236\t\r\n" +
+                        "08-Apr-25\tGST payment\t108\t18,450\t\r\n" +
+                        "09-Apr-25\tSales to PQR Enterprises\t109\t\t1,12,000\r\n" +
+                        "10-Apr-25\tTelephone\t110\t1,199\t\r\n";
+                    _notif?.ShowFor(new ClipboardItem
+                    {
+                        Kind = "text",
+                        Text = ledger,
+                        AppName = "Excel",
+                        WindowTitle = "Notification preview (table)",
+                        CapturedAt = ClipboardItem.Stamp(),
+                        SizeBytes = ledger.Length * 2
+                    });
+                    return;
+                }
                 if (step == 0)
                     _notif?.ShowFor(new ClipboardItem
                     {
@@ -95,7 +121,7 @@ namespace Clip
                     _notif?.ShowFor(new ClipboardItem
                     {
                         Kind = "text",
-                        Text = "This is a long copied paragraph. It should stretch the toast all the way to your Maximum width, then wrap onto the next visual line instead of stopping narrow.\nA second long line proves the wrap repeats and the toast keeps growing downward line by line.\nA third long line keeps pushing until the Lines and Maximum height caps stop it.\nA fourth line is past most Lines settings, so it is cut with an ellipsis.\nA fifth line only shows when Lines is set high.\nA sixth line almost never shows.",
+                        Text = "This is a long copied paragraph. It should stretch the toast all the way to your Maximum width, then wrap onto the next visual line instead of stopping narrow.\nA second long line proves the wrap repeats and the toast keeps growing downward line by line.\nA third long line keeps pushing until the Maximum height stops it.\nA fourth line shows only when the height leaves room for it.\nA fifth line needs a taller toast still.\nA sixth line almost never shows; whatever does not fit ends in an ellipsis.",
                         AppName = Product,
                         WindowTitle = "Notification preview (long)",
                         CapturedAt = ClipboardItem.Stamp(),
@@ -377,8 +403,11 @@ namespace Clip
             var target = MonitorPlacement.Cursor();
             double scale = target.Scale;
             var cursor = System.Windows.Forms.Cursor.Position;
-            double dipX = cursor.X / scale;
-            double dipY = cursor.Y / scale;
+            // The tray icon sits ON the taskbar, so the cursor is outside the work area. Anchor at the cursor
+            // clamped into the work area: the menu then stands on the taskbar's edge instead of covering it
+            // (measured: the old cursor-point anchor overlapped a bottom taskbar by 43 px at 150 %).
+            double dipX = Math.Clamp(cursor.X, target.WorkLeft, target.WorkLeft + target.WorkWidth) / scale;
+            double dipY = Math.Clamp(cursor.Y, target.WorkTop, target.WorkTop + target.WorkHeight) / scale;
             // An unparented menu never takes foreground, so outside clicks and Esc go to the
             // app below and WPF light-dismiss never fires. The cached 1px helper owns foreground instead.
             // Reused across opens (Hide on Closed): no new Window, no new HWND, no re-registration.
@@ -388,9 +417,10 @@ namespace Clip
             host.Left = dipX;
             host.Top = dipY;
             menu.PlacementTarget = host;
-            menu.Placement = System.Windows.Controls.Primitives.PlacementMode.AbsolutePoint;
-            menu.HorizontalOffset = dipX;
-            menu.VerticalOffset = dipY;
+            // Above the anchor, like Windows' own tray menus; WPF flips it below when a top taskbar leaves no room.
+            menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Top;
+            menu.HorizontalOffset = 0;
+            menu.VerticalOffset = 0;
             // Light-dismiss: a programmatically opened menu keeps StaysOpen=true, so a click
             // elsewhere or Esc would leave it hanging. False hands dismissal back to WPF.
             menu.StaysOpen = false;

@@ -60,7 +60,8 @@ export const ClipList = forwardRef<ClipListHandle, Props>(function ClipList(
     getScrollElement: () => scrollRef.current,
     estimateSize: () => 84,
     overscan: 4,
-    getItemKey: (i) => clips[i].id,
+    // Stable per clips array: a new closure each render made the virtualizer re-measure every row on every arrow press.
+    getItemKey: useCallback((i: number) => clips[i].id, [clips]),
   })
 
   // Live capture: remember which row is at the top of the viewport, so a prepend can be

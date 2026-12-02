@@ -158,7 +158,8 @@ DELETE FROM item_formats WHERE item_id = $id";
                 cmd.Parameters.AddWithValue("$thash", (object)thash ?? DBNull.Value);
                 cmd.Parameters.AddWithValue("$at", now);
                 cmd.Parameters.AddWithValue("$id", it.Id);
-                cmd.ExecuteNonQuery();
+                // Zero rows: the clip was evicted or deleted while the editor was open; never report a save that did not happen.
+                if (cmd.ExecuteNonQuery() == 0) return false;
                 tx.Commit();
             }
             it.CapturedAt = now;
@@ -399,11 +400,16 @@ ORDER BY sort_seq DESC, id DESC LIMIT $m";
             foreach (string term in terms)
             {
                 var ids = new HashSet<long>();
+                // Symbol terms (emails, paths, URLs) scan only bodies the word index says can hold them:
+                // a full scan pushes every long body (hundreds of MB at stress scale) through the callback.
+                string pre = ClipSearch.ToFtsPrefilter(term);
                 using var cmd = conn.CreateCommand();
                 cmd.CommandText = @"
 SELECT b.item_id FROM item_bodies b JOIN items i ON i.id = b.item_id WHERE " + (tabId.HasValue ? "i.tab_id = $tab" : "i.tab_id IS NULL") + @"
-  AND length(b.text) > $preview AND clip_search_match(b.text, $q) = 1
+  AND length(b.text) > $preview" + (pre != null ? " AND b.item_id IN (SELECT rowid FROM items_fts WHERE items_fts MATCH $pre)" : "") + @"
+  AND clip_search_match(b.text, $q) = 1
 ORDER BY i.sort_seq DESC, i.id DESC LIMIT $m";
+                if (pre != null) cmd.Parameters.AddWithValue("$pre", pre);
                 if (tabId.HasValue) cmd.Parameters.AddWithValue("$tab", tabId.Value);
                 cmd.Parameters.AddWithValue("$preview", PreviewChars);
                 cmd.Parameters.AddWithValue("$q", term);

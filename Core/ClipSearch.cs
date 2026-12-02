@@ -140,6 +140,39 @@ namespace Clip.Core
             return words.Count == 1 ? "\"" + phrase + "\"*" : "\"" + phrase + "\"";
         }
 
+        /// <summary>
+        /// For a term <see cref="ToFtsTerm"/> cannot express ("a@gmail.com", "C:\x", "foo_bar"): an FTS AND of the
+        /// words that are certainly whole index tokens in any matching text, so the exact scan only runs over
+        /// those candidates instead of every long body. A word preceded by a symbol inside the term is a
+        /// token start; followed by a symbol it is a whole token, at the term's end a token prefix. The
+        /// leading word can sit mid-token ("ail.com" in "gmail.com"), so it never filters. Null = no safe
+        /// word: the caller scans everything, exactly as before.
+        /// </summary>
+        public static string ToFtsPrefilter(string term)
+        {
+            if (string.IsNullOrEmpty(term)) return null;
+            var parts = new List<string>();
+            int i = 0;
+            while (i < term.Length)
+            {
+                if (!IsTokenChar(term[i])) { i++; continue; }
+                int start = i;
+                while (i < term.Length && IsTokenChar(term[i])) i++;
+                if (start == 0) continue; // may be the tail of a longer token
+                string word = term.Substring(start, i - start);
+                parts.Add(i == term.Length ? "\"" + word + "\"*" : "\"" + word + "\"");
+            }
+            return parts.Count == 0 ? null : string.Join(" AND ", parts);
+        }
+
+        // unicode61 keeps letters, numbers (incl. ² ½ Ⅷ), marks, private-use and non-BMP characters inside a
+        // token; everything else separates. Erring towards "token" only merges words, which keeps the filter safe.
+        static bool IsTokenChar(char c) =>
+            char.IsLetterOrDigit(c) || char.IsSurrogate(c) || System.Globalization.CharUnicodeInfo.GetUnicodeCategory(c) is
+                System.Globalization.UnicodeCategory.NonSpacingMark or System.Globalization.UnicodeCategory.SpacingCombiningMark
+                or System.Globalization.UnicodeCategory.EnclosingMark or System.Globalization.UnicodeCategory.OtherNumber
+                or System.Globalization.UnicodeCategory.LetterNumber or System.Globalization.UnicodeCategory.PrivateUse;
+
         // ---- grammar ----------------------------------------------------------------------------
 
         /// <summary>A digit, or '.' then a digit, at <paramref name="i"/>: the start of an amount.</summary>

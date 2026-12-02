@@ -121,7 +121,7 @@ namespace Clip.Core
             if (_suppressed != 0 && NativeMethods.GetClipboardSequenceNumber() == _suppressed) return; // intentional: own paste never toasts
 
             foreach (var format in _cfg.IgnoreFormats)
-                if (IsClipboardFormatAvailable(NativeMethods.RegisterClipboardFormat(format))) return; // intentional: password-manager opt-out, no history row
+                if (!IsDwordOptOut(format) && IsClipboardFormatAvailable(NativeMethods.RegisterClipboardFormat(format))) return; // intentional: password-manager opt-out, no history row
 
             // Excel fast-path first: even asking for the byte size forces Excel to render the delayed formats
             // (10-15 s freeze on a 3M+ cell range), so an over-budget selection skips before the clipboard is touched.
@@ -136,6 +136,7 @@ namespace Clip.Core
             long opened = Stopwatch.GetTimestamp();
             try
             {
+                if (OptedOutOpen()) return; // intentional: the copying app said 0 = keep out of clipboard history
                 if (LargeClipPolicy.IsTooLargePeek(ClipboardFormats.SizeOpen(13), _cfg.MaxTextBytes)) { Skipped?.Invoke(TooLarge()); return; }
                 string text = ClipboardFormats.ReadTextOpen();
                 // Length checks run BEFORE Trim: Trim copies a 5 MB range just to test emptiness.
@@ -170,10 +171,16 @@ namespace Clip.Core
                     if (files != null)
                     {
                         string list = string.Join(Environment.NewLine, files);
+                        // The path list rides in every list row (uris): a 100k-file copy must obey the text budget too.
+                        if (LargeClipPolicy.IsTooLarge(list, _cfg.MaxTextBytes)) { Skipped?.Invoke(TooLarge()); return; }
                         item = NewItem("files", list);
                         item.Uris = list;
                     }
-                    else if ((rawImage = ReadImageBytes()) == null) return;
+                    else if ((rawImage = ReadImageBytes()) == null)
+                    {
+                        DiagLog.Write("capture", $"nothing stored: no text, files or image (text {(text == null ? "absent" : text.Length + " chars")}, {CountClipboardFormats()} formats)");
+                        return;
+                    }
                 }
             }
             finally
@@ -186,6 +193,29 @@ namespace Clip.Core
             // A newer copy landed while this one was read: it owns the clipboard now and its debounce already runs.
             if (Superseded(generation)) { DiagLog.Write("capture", "dropped: a newer copy arrived during the read"); return; }
             Save(item, image, dropped);
+        }
+
+        // Windows' history opt-outs are DWORDs, not markers: 0 = keep out, 1 = explicitly allowed.
+        static bool IsDwordOptOut(string format) =>
+            format == "CanIncludeInClipboardHistory" || format == "CanUploadToCloudClipboard";
+
+        /// <summary>Clipboard open: true when a configured DWORD opt-out format is present and holds 0.</summary>
+        bool OptedOutOpen()
+        {
+            foreach (var format in _cfg.IgnoreFormats)
+            {
+                if (!IsDwordOptOut(format)) continue;
+                uint id = NativeMethods.RegisterClipboardFormat(format);
+                if (!IsClipboardFormatAvailable(id)) continue;
+                var value = ClipboardFormats.ReadOpen(id);
+                if (value == null || value.Length < 4)
+                {
+                    DiagLog.Write("capture", $"not saved: {format} present but unreadable, treated as the app's opt-out");
+                    return true; // privacy first: an app that set the marker most likely meant "keep out"
+                }
+                if (BitConverter.ToUInt32(value, 0) == 0) return true;
+            }
+            return false;
         }
 
         ClipboardItem NewItem(string kind, string text)
@@ -208,13 +238,18 @@ namespace Clip.Core
             if (dropped != null && dropped.Count > 0)
                 Skipped?.Invoke($"Part of the copy was not saved: {string.Join(", ", dropped)} over the {Megabytes(_cfg.MaxItemBytes)} MB clip limit");
             var write = DiagLog.Step("capture", "database write", 0);
+            bool republished = false;
             try
             {
                 // A data page that opens but fails on write recovers once inside the store instead of crash-looping (AUDIT P1).
                 _store.WriteWithRecovery(() =>
                 {
                     // Exact match already in history: that row takes the fresh snapshot and moves to the top instead of a second copy.
-                    if (!_store.TryDedupeMoveToTop(item)) _store.InsertWithFormats(item);
+                    // Newest main-history row BEFORE the write: the last copy, or the clip Clip itself just pasted/copied.
+                    var top = _store.GetRecent(1);
+                    long newest = top.Count > 0 ? top[0].Id : 0;
+                    if (_store.TryDedupeMoveToTop(item)) republished = item.Id == newest;
+                    else _store.InsertWithFormats(item);
                     _store.EnforceCap(_cfg.MaxItems);
                 });
             }
@@ -225,6 +260,14 @@ namespace Clip.Core
                 return;
             }
             finally { write.Dispose(); }
+            if (republished)
+            {
+                // Same content as the clip already at the top: Outlook and Office re-publish their copy when the
+                // selection changes or on paste (OleFlushClipboard), also after Clip's own Enter-paste or Ctrl+C.
+                // The row is refreshed; a second toast would announce nothing new.
+                DiagLog.Write("capture", $"id {item.Id} re-published by its source: refreshed silently, no toast");
+                return;
+            }
             DiagLog.Write("capture", $"stored id {item.Id} {item.Kind}, {item.SizeBytes:N0} bytes, {item.Formats?.Count ?? 0} formats, " +
                 $"{(item.Text?.Length ?? 0):N0} chars | copy-to-saved {DiagLog.Ms(_changedAt)} ms");
             Captured?.Invoke(item, toastImage);
@@ -254,5 +297,8 @@ namespace Clip.Core
         [DllImport("user32.dll")]
         [return: MarshalAs(UnmanagedType.Bool)]
         static extern bool IsClipboardFormatAvailable(uint format);
+
+        [DllImport("user32.dll")]
+        static extern int CountClipboardFormats();
     }
 }

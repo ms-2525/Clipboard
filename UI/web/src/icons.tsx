@@ -62,14 +62,24 @@ export const IconSearch = () => draw(Search, 16)
 export const IconInfo = () => draw(Info, 16)
 export const IconClipboard = ({ size = 16 }: { size?: number }) => draw(Clipboard, size)
 export const IconImage = ({ size = 16 }: { size?: number }) => draw(ImageGlyph, size)
-/** Empty-state art: three loose clip cards, drawn in Clip's 1.5 px stroke, never a font glyph. */
-export const IconEmptyStack = ({ size = 28 }: { size?: number }) => (
-  <svg width={size} height={size} viewBox="0 0 28 28" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    <rect x="5.5" y="8.5" width="15" height="15" rx="2.5" />
-    <path d="M8.5 8.5V6.5A2 2 0 0 1 10.5 4.5h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-2" opacity="0.55" />
-    <path d="M9.5 14h7M9.5 17.5h5" />
+/**
+ * The app logo's glyph, drawn on the 256 grid Assets\clip.ico is generated from, so the topbar mark is the
+ * same drawing as the tray and taskbar icon. The orange tile is the .brand-mark box behind it.
+ */
+export const LogoGlyph = ({ size = 28 }: { size?: number }) => (
+  <svg width={size} height={size} viewBox="0 0 256 256" aria-hidden="true">
+    <rect x="66" y="64" width="124" height="152" rx="18" fill="var(--on-accent)" />
+    <rect x="89" y="31" width="78" height="60" rx="27" fill="var(--accent)" />
+    <rect x="98" y="40" width="60" height="42" rx="18" fill="var(--on-accent)" />
+    <g fill="var(--accent-soft)">
+      <rect x="94" y="110" width="68" height="16" rx="8" />
+      <rect x="94" y="142" width="68" height="16" rx="8" />
+      <rect x="94" y="174" width="42" height="16" rx="8" />
+    </g>
   </svg>
 )
+/** Empty-state art: Lucide's stacked cards, in the same 1.5 px stroke as every other icon. */
+export const IconEmptyStack = ({ size = 28 }: { size?: number }) => draw(Copy, size)
 export const IconSun = () => draw(Sun, 16)
 export const IconMoon = () => draw(Moon, 16)
 export const IconMonitor = () => draw(Monitor, 16)

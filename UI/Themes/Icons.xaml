@@ -1,9 +1,10 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
 
-  <!-- The toast's close mark. Paths carry no colour and no fill; the host Path supplies
-       Stroke and StrokeThickness. The rest of the icon set lives in the React page. -->
+  <!-- The toast's close mark: Lucide's "x" path data (lucide-react, 24 px grid), copied verbatim because
+       WPF cannot load the library — the page uses the same icon set. Paths carry no colour and no fill;
+       the host Path supplies Stroke and StrokeThickness. -->
 
-  <PathGeometry x:Key="IconClose" Figures="M5,5 L19,19 M19,5 L5,19"/>
+  <PathGeometry x:Key="IconClose" Figures="M18,6 L6,18 M6,6 L18,18"/>
 
 </ResourceDictionary>

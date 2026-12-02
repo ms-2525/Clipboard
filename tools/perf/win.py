@@ -160,6 +160,7 @@ def clip_image_size():
 def sample(pid, out):
     """One WM_NULL per thread every 50 ms; a reply slower than 30 ms is logged as a stall."""
     res = ctypes.c_size_t()
+    pumped, idle_workers = set(), set()  # a thread that never answered is a worker whose WPF objects made a dispatcher window it never pumps
     with open(out, 'a', buffering=1) as f:
         while True:
             threads = {}
@@ -167,7 +168,11 @@ def sample(pid, out):
                 threads.setdefault(u.GetWindowThreadProcessId(h, None), h)
             if not threads and not windows_of(pid): time.sleep(0.5)
             for tid, h in threads.items():
+                if tid in idle_workers: continue
                 t0 = now(); ok = u.SendMessageTimeoutW(h, 0, 0, 0, 0, 5000, ctypes.byref(res)); ms = now() - t0
+                if ok: pumped.add(tid)
+                elif tid not in pumped:
+                    idle_workers.add(tid); f.write(json.dumps({'t': round(t0), 'tid': tid, 'win': title(h), 'unpumped': True}) + chr(10)); continue
                 if ms > 30 or not ok:
                     f.write(json.dumps({'t': round(t0), 'ms': round(ms), 'tid': tid, 'win': title(h), 'timeout': not ok}) + '\n')
             time.sleep(0.05)
@@ -232,7 +237,7 @@ def serve(db):
     threading.Thread(target=lambda: [cmds.put(l) for l in sys.stdin], daemon=True).start()
     con = sqlite3.connect(f'file:{db}?mode=ro', uri=True)
 
-    def target_hwnd(): return u.FindWindowW(None, 'PerfTarget')
+    def target_hwnd(): return state.get('target') or u.FindWindowW(None, 'PerfTarget')  # settarget: e.g. a real Word window
 
     def focus():
         # Attach to the foreground thread (same trick as the app's ForegroundApp.Force). Never tap Alt:
@@ -243,11 +248,13 @@ def serve(db):
             attached = other and other != me and u.AttachThreadInput(me, other, True)
             u.BringWindowToTop(h); u.SetForegroundWindow(h)
             if attached: u.AttachThreadInput(me, other, False)
-        txt.focus_force(); root.update()
+        if not state.get('target'): txt.focus_force()  # an external target (Word) must keep the foreground
+        root.update()
         return fg_info()
 
     def ours():
         p = W.DWORD(); u.GetWindowThreadProcessId(u.GetForegroundWindow(), ctypes.byref(p))
+        if state.get('target'): return p.value in (state.get('app'), state.get('targetpid'))  # never the harness's own window
         return p.value in (os.getpid(), state.get('app'))
 
     def norm(s): return (s or '').replace('\r\n', '\n').replace('\r', '\n').rstrip()
@@ -262,6 +269,7 @@ def serve(db):
                 times.append(now())
                 k = item['k']
                 if k == 'hot': hotkey()
+                elif k == 'plainpaste': send([(0x11, False), (0x10, False), (0x56, False), (0x56, True), (0x10, True), (0x11, True)])  # Ctrl+Shift+V
                 elif k in VK: tap(k)
                 else: send([('u', ch, up) for ch in k for up in (False, True)])
                 idle(item.get('gap') or 0)
@@ -276,6 +284,10 @@ def serve(db):
                 idle(2)
             return {'hot': t_hot, 'fg': None, 'last': fg_info()}
         if op == 'focus': return focus()
+        if op == 'settarget':  # hwnd 0 = back to the harness's own PerfTarget window
+            h = c.get('hwnd') or None; state['target'] = h; p = W.DWORD()
+            if h: u.GetWindowThreadProcessId(h, ctypes.byref(p))
+            state['targetpid'] = p.value or None; return {'pid': p.value}
         if op == 'procs':
             r = procs(c.get('mask', 0)); state['app'] = r.get('pid'); return r
         if op == 'sample':  # hang sampler on a daemon thread of this same process
@@ -291,23 +303,26 @@ def serve(db):
         if op == 'clear':
             txt.delete('1.0', 'end'); root.update(); txt.edit_modified(False); state['modified_at'] = None; return {}
         if op == 'pasted':  # wait until the target text is stable, then compare with the DB row
-            end = now() + c.get('timeout', 15000); last, stable = -1, 0
+            row = con.execute('select text from item_bodies where item_id=?', (c['id'],)).fetchone()
+            want = norm(row[0] if row else None)
+            # Done when the text matches, or once it has held still for 2 s at full length: a stray early
+            # character must not end the wait before the paste lands (seen: "got 1 chars, want 407").
+            end = now() + c.get('timeout', 15000); last, since = -1, now()
             while now() < end:
                 root.update(); n = len(txt.get('1.0', 'end-1c'))
-                stable = stable + 1 if n == last and n > 0 else 0; last = n
-                if stable >= 6: break
+                if n != last: last, since = n, now()
+                elif n >= len(want) and now() - since > 2000: break
+                if n == len(want) and norm(txt.get('1.0', 'end-1c')) == want: break
                 idle(50)
             got = txt.get('1.0', 'end-1c')
-            row = con.execute('select text from items where id=?', (c['id'],)).fetchone()
-            want = norm(row[0] if row else None)
             return {'arrived': state['modified_at'], 'len': len(got), 'want': len(want), 'match': norm(got) == want}
         if op == 'clipimage':
-            row = con.execute('select image from items where id=?', (c['id'],)).fetchone()
+            row = con.execute('select image from item_bodies where item_id=?', (c['id'],)).fetchone()
             png = row[0] if row and row[0] else b''
             want = list(struct.unpack('>II', png[16:24])) if len(png) >= 24 else None
             return {'got': clip_image_size(), 'want': want}
         if op == 'clipfiles':  # files rows paste as CF_HDROP: compare the clipboard path list, not target text
-            row = con.execute('select text from items where id=?', (c['id'],)).fetchone()
+            row = con.execute('select text from item_bodies where item_id=?', (c['id'],)).fetchone()
             want = [os.path.normcase(p.strip()) for p in norm(row[0] if row and row[0] else '').split('\n') if p.strip()]
             got = []
             if _open():

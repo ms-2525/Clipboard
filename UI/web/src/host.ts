@@ -173,8 +173,8 @@ export interface Host {
   /** Persists the custom-tab strip order after a drag; Pinned stays first on the host. */
   reorderTabs(params: { order: number[] }): Promise<void>
   hide(): Promise<void>
-  /** Shows the real native toast at its real coordinates: the Settings preview. */
-  previewNotification(): Promise<{ shown: boolean }>
+  /** The draft is the Settings sliders as they stand, unsaved: applied to this one toast only. */
+  previewNotification(draft?: Partial<{ width: number; height: number; durationSec: number; mainMonitorOnly: boolean }>): Promise<{ shown: boolean }>
   exportClip(params: { id: number; format: string }): Promise<ExportResult>
   openInApp(params: { id: number }): Promise<OpenInAppResult>
   saveConfig(patch: SettingsPatch): Promise<SaveConfigResult>
@@ -471,8 +471,8 @@ class WebViewHost implements Host {
   }
 
   /** Shows the real native toast at its real coordinates: the Settings preview. */
-  previewNotification = async (): Promise<{ shown: boolean }> => {
-    const result = await this.send<{ shown?: boolean }>('previewNotification')
+  previewNotification = async (draft: Partial<{ width: number; height: number; durationSec: number; mainMonitorOnly: boolean }> = {}): Promise<{ shown: boolean }> => {
+    const result = await this.send<{ shown?: boolean }>('previewNotification', draft)
     return { shown: result?.shown === true }
   }
 
