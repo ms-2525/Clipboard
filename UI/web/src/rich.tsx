@@ -7,9 +7,9 @@
  * is never held. The body is fetched lazily per mounted row (see ClipList); the full table belongs
  * to the editor and info views only.
  */
-import { useEffect, useMemo, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import clsx from 'clsx'
-import type { ClipBody, ClipItem, ItemPreview } from './host'
+import type { ClipBody, ClipItem, ClipLink, ItemPreview } from './host'
 import { PREVIEW_COLS, previewRows, toRichHtml } from './richHtml'
 import { ByteLru, strBytes } from './lru'
 import { tsvPreviewHtml } from './tsvTable'
@@ -26,12 +26,14 @@ export function pathsOf(text: string): string[] {
 type GetItem = (id: number) => Promise<ClipBody | null>
 type GetPreview = (id: number, maxRows?: number) => Promise<ItemPreview | null>
 
-/** What a row paints: sanitised table / rich markup (empty = plain text), the text, and whether more exists. */
+/** What a row paints: sanitised table / rich markup (empty = plain text), the text, whether more exists, and its links. */
 export interface RowView {
   lines: number
   html: string
   plain: string
   cut: boolean
+  /** The host's addresses behind the words (getItem); empty for plain, large and older-host rows. */
+  links: ClipLink[]
 }
 
 /** Plain text kept for display / tooltip: a row clamps to <= 20 lines, so the head is all it can show. */
@@ -60,10 +62,14 @@ export function loadPreview(id: number, getPreview: GetPreview, maxRows = 50): P
 }
 
 // ---- row view cache -------------------------------------------------------------------------
-const rowViews = new ByteLru<number, RowView>(16 << 20, (view) => strBytes(view.html, view.plain) + 64)
+const rowViews = new ByteLru<number, RowView>(16 << 20, (view) => strBytes(view.html, view.plain) + view.links.length * 160 + 64)
 const rowInflight = new Map<string, Promise<RowView>>()
 /** Mounted rows of a clip that was just edited, so the row rebuilds instead of keeping the old view. */
 const forgotten = new Set<(id: number) => void>()
+/** Per-clip "its cached view changed" listeners: the link chip rides these, so a body arriving never re-renders ClipRow. */
+const viewWatchers = new Map<number, Set<() => void>>()
+const notifyView = (id: number): void => viewWatchers.get(id)?.forEach((callback) => callback())
+const NO_LINKS: ClipLink[] = []
 let epoch = 0
 
 /** A saved edit changes the totals; drop the cached head so the footer refetches. */
@@ -79,6 +85,7 @@ export function forgetBody(id: number): void {
   for (const key of rowInflight.keys()) if (key.startsWith(`${id}:`)) rowInflight.delete(key)
   forgetPreview(id)
   for (const listener of forgotten) listener(id)
+  notifyView(id)
 }
 
 export function isRich(clip: ClipItem): boolean {
@@ -101,13 +108,33 @@ const tidy = (text: string) => text.slice(0, PLAIN_MAX).replace(/\r\n/g, '\n').r
 /** A tab-separated grid with no HTML table beside it still renders as a real table; anything else is text. */
 function textView(text: string, lines: number): RowView {
   const grid = tsvPreviewHtml(text, previewRows(lines), PREVIEW_COLS)
-  return { lines, html: grid?.html ?? '', plain: tidy(text), cut: grid?.cut ?? false }
+  return { lines, html: grid?.html ?? '', plain: tidy(text), cut: grid?.cut ?? false, links: [] }
 }
 
 function bodyView(body: ClipBody | null, clip: ClipItem, lines: number): RowView {
   const text = body?.text || clip.text || clip.title || ''
   const rich = body?.html ? toRichHtml(body.html, previewRows(lines)) : null
-  return rich?.html ? { lines, html: rich.html, plain: tidy(text), cut: rich.cut } : textView(text, lines)
+  const links = body?.links ?? []
+  return rich?.html ? { lines, html: rich.html, plain: tidy(text), cut: rich.cut, links } : { ...textView(text, lines), links }
+}
+
+/** The links of a row that has loaded its body (any line setting); empty until then. The row menu reads this. */
+export function peekLinks(id: number): ClipLink[] {
+  return rowViews.get(id)?.links ?? NO_LINKS // stable identities: useSyncExternalStore compares snapshots by reference
+}
+
+/** The links of one clip's cached view, re-read only when that clip's view changes (loaded or forgotten). */
+export function useRowLinks(id: number): ClipLink[] {
+  const subscribe = useCallback((callback: () => void) => {
+    const set = viewWatchers.get(id) ?? new Set<() => void>()
+    set.add(callback)
+    viewWatchers.set(id, set)
+    return () => {
+      set.delete(callback)
+      if (set.size === 0 && viewWatchers.get(id) === set) viewWatchers.delete(id)
+    }
+  }, [id])
+  return useSyncExternalStore(subscribe, () => peekLinks(id))
 }
 
 /** The cached view for this clip at this line setting, if one was built. */
@@ -130,7 +157,10 @@ export function loadRow(clip: ClipItem, lines: number, getItem: GetItem, getPrev
   const request = work
     .catch(() => ({ view: textView(clip.text || clip.title || '', lines), keep: false })) // not pinned: the next mount retries
     .then(({ view, keep }) => {
-      if (keep && started === epoch) rowViews.set(clip.id, view)
+      if (keep && started === epoch) {
+        rowViews.set(clip.id, view)
+        notifyView(clip.id)
+      }
       return view
     })
     .finally(() => rowInflight.delete(key))
@@ -236,15 +266,12 @@ export function clearTitle(e: ReactMouseEvent<HTMLElement>): void {
   e.currentTarget.removeAttribute('title')
 }
 
-/** The row body: rich HTML when the clip has a safe body, plain preview until it arrives. */
-export function RowBody({ clip, getItem, getItemPreview, highlight, maxLines, onSize }: { clip: ClipItem; getItem: GetItem; getItemPreview?: GetPreview; highlight?: string[]; maxLines?: number; onSize?: () => void }) {
-  // 10 lines = 10 wrapped visual lines of this clip's body in its row (not 10 rows in the window).
-  const lines = clampLines(maxLines)
+/**
+ * The loaded view of one fetching row (undefined until it arrives, and for rows that never fetch).
+ * RowBody holds this one subscription; the link chip listens to the per-clip notifier instead.
+ */
+function useRowView(clip: ClipItem, lines: number, getItem: GetItem, getItemPreview?: GetPreview): RowView | undefined {
   const fetches = rowFetches(clip, !!getItemPreview)
-  // A fetching row paints ONE table: the cached view when warm, else a fixed-height skeleton
-  // until the loaded view arrives. Painting the list-text table first and swapping it for the
-  // loaded one laid the row out twice on every mount — the arrow-key hitch.
-  const quick = useMemo(() => (fetches ? null : textView(clip.text || clip.title || '', lines)), [clip.text, clip.title, lines, fetches])
   const [view, setView] = useState<RowView | undefined>(() => (fetches ? peekRow(clip.id, lines) : undefined))
   const [recall, setRecall] = useState(0)
 
@@ -276,6 +303,19 @@ export function RowBody({ clip, getItem, getItemPreview, highlight, maxLines, on
       alive = false
     }
   }, [clip, lines, fetches, getItem, getItemPreview, recall])
+  return view
+}
+
+/** The row body: rich HTML when the clip has a safe body, plain preview until it arrives. */
+export function RowBody({ clip, getItem, getItemPreview, highlight, maxLines, onSize }: { clip: ClipItem; getItem: GetItem; getItemPreview?: GetPreview; highlight?: string[]; maxLines?: number; onSize?: () => void }) {
+  // 10 lines = 10 wrapped visual lines of this clip's body in its row (not 10 rows in the window).
+  const lines = clampLines(maxLines)
+  const view = useRowView(clip, lines, getItem, getItemPreview)
+  const fetches = rowFetches(clip, !!getItemPreview)
+  // A fetching row paints ONE table: the cached view when warm, else a fixed-height skeleton
+  // until the loaded view arrives. Painting the list-text table first and swapping it for the
+  // loaded one laid the row out twice on every mount — the arrow-key hitch.
+  const quick = useMemo(() => (fetches ? null : textView(clip.text || clip.title || '', lines)), [clip.text, clip.title, lines, fetches])
 
   const shown = view ?? quick
   // The skeleton reserved a fixed height; the loaded table is whatever it is — re-measure so the

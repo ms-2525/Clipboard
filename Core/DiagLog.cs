@@ -19,6 +19,9 @@ namespace Clip.Core
         const int MaxFiles = 3;                      // diag.log, diag.1.log, diag.2.log: never more than 45 MB on disk
         const int MaxQueued = 20_000;        // a runaway caller drops lines instead of growing memory
         const int FreezeLogMs = 100;          // UI answer slower than this is a visible hitch
+        const int SnapshotAfterMs = 5000;     // a freeze this long gets one process dump per run
+        const int MemEveryMs = 60_000;        // [mem] heartbeat interval
+        const string DumpName = "freeze.dmp"; // overwritten, never accumulates
 
         static readonly ConcurrentQueue<string> Queue = new ConcurrentQueue<string>();
         static readonly AutoResetEvent Wake = new AutoResetEvent(false);
@@ -31,19 +34,51 @@ namespace Clip.Core
         static int _uiThreadId = -1;
         static int _dropped;
 
-        /// <summary>What the UI thread is doing right now; a freeze line names it.</summary>
-        static volatile string _uiActivity = "idle";
+        /// <summary>The explicit <see cref="Step"/> label on the UI thread, if any; a freeze line names it first.</summary>
+        static volatile string _uiActivity;
+        static IFreezeProbe _probe;
+        static bool _snapshotTaken; // one dump per app run, across on/off switches
+
+        /// <summary>The dispatcher operation running on the UI thread (set by the probe's dispatcher hooks); null between operations.</summary>
+        public static volatile string UiOperation;
+
+        /// <summary>
+        /// Windows/WPF readings the watchdog adds to freeze lines. Implemented in Interop (FreezeProbe) so this file stays
+        /// plain BCL. Every member is called from the watchdog thread and must never wait on the UI thread.
+        /// </summary>
+        public interface IFreezeProbe
+        {
+            /// <summary>Hooks (or unhooks) the UI dispatcher so <see cref="UiOperation"/> names the running operation.</summary>
+            void Track(bool on);
+            /// <summary>This process's page-fault count (soft + hard), cumulative.</summary>
+            long PageFaults();
+            /// <summary>Short system memory state for a freeze line.</summary>
+            string SystemState();
+            /// <summary>Whether the WebView2 browser window is pumping messages; empty when unknown.</summary>
+            string Browser();
+            /// <summary>The [mem] heartbeat line body.</summary>
+            string Memory();
+            /// <summary>Writes a minidump of this process to <paramref name="path"/>; returns "N MB, took M ms" or the failure reason.</summary>
+            string WriteDump(string path, out bool ok);
+        }
+
+        /// <summary>What the UI thread is doing: a Step label, else the dispatcher operation, else it is outside any operation.</summary>
+        static string UiActivity() => _uiActivity ?? UiOperation ?? "outside dispatcher (native message loop)";
+
+        /// <summary>Cheap "is diagnostics on" check, so callers can skip building a message nobody will log.</summary>
+        public static bool Enabled => _running;
 
         /// <summary>The logs folder (data folder\logs); the tray's "Open logs folder" opens it.</summary>
         public static string Folder { get; private set; }
 
         /// <summary>Called once at startup; <paramref name="enabled"/> is the saved on/off choice.</summary>
-        public static void Start(string dataDir, int uiThreadId, Action<Action> pingUi, bool enabled)
+        public static void Start(string dataDir, int uiThreadId, Action<Action> pingUi, bool enabled, IFreezeProbe probe = null)
         {
             Folder = Path.Combine(dataDir, "logs");
             _path = Path.Combine(Folder, "diag.log");
             _pingUi = pingUi;
             _uiThreadId = uiThreadId;
+            _probe = probe;
             SetEnabled(enabled);
         }
 
@@ -54,15 +89,19 @@ namespace Clip.Core
             if (!on)
             {
                 Write("diag", "logging turned off");
+                _probe?.Track(false);
                 _running = false;
                 _generation++;
                 Wake.Set(); // the writer flushes that last line, then exits
+                DeleteDumps(Folder, _ => true); // a dump holds private memory (copied clips): off means gone
                 return;
             }
             try { Directory.CreateDirectory(Folder); }
             catch (Exception) { return; } // no writable folder: the app runs without diagnostics
+            DeleteOldDumps(Folder, DateTime.UtcNow);
             int generation = ++_generation;
             _running = true;
+            _probe?.Track(true);
             new Thread(() => WriteLoop(generation)) { IsBackground = true, Name = "Clip diag log", Priority = ThreadPriority.BelowNormal }.Start();
             new Thread(() => WatchLoop(generation)) { IsBackground = true, Name = "Clip UI watchdog" }.Start();
             Write("diag", "logging turned on");
@@ -116,26 +155,93 @@ namespace Clip.Core
         /// </summary>
         static void WatchLoop(int generation)
         {
+            long nextMem = 0;
             // A fresh event per ping: a late Set from an earlier ping must never answer a newer one.
             while (_running && generation == _generation)
             {
                 Thread.Sleep(250);
-                var answered = new ManualResetEventSlim(false);
-                long start = Stopwatch.GetTimestamp();
-                try { _pingUi(answered.Set); }
-                catch (Exception) { return; } // dispatcher shut down: nothing left to watch
-                if (answered.Wait(FreezeLogMs)) continue;
-                string during = _uiActivity;
-                long nextReport = 2000;
-                while (!answered.Wait(100))
-                {
-                    if (generation != _generation) return;
-                    if (Ms(start) < nextReport) continue;
-                    Write("FREEZE", $"UI thread still frozen after {Ms(start)} ms (during {during}, now {_uiActivity})");
-                    nextReport += 2000;
-                }
-                Write("FREEZE", $"UI thread blocked {Ms(start)} ms (during {during})");
+                try { if (!WatchOnce(generation, ref nextMem)) return; }
+                catch (Exception ex) { ProbeFailed(ex); } // a diagnostics failure must never end this thread's loop or the process
             }
+        }
+
+        /// <summary>One ping round; false when the dispatcher is gone or this generation was replaced.</summary>
+        static bool WatchOnce(int generation, ref long nextMem)
+        {
+            if (_probe != null && Stopwatch.GetTimestamp() >= nextMem)
+            {
+                nextMem = Stopwatch.GetTimestamp() + Stopwatch.Frequency * MemEveryMs / 1000; // first: a failing probe is not retried every tick
+                try { Write("mem", _probe.Memory()); }
+                catch (Exception ex) { ProbeFailed(ex); } // reading memory counters is optional detail
+            }
+            var answered = new ManualResetEventSlim(false);
+            long faults = 0;
+            try { faults = _probe?.PageFaults() ?? 0; }
+            catch (Exception ex) { ProbeFailed(ex); } // freeze detection still works without the fault count
+            long start = Stopwatch.GetTimestamp(), answeredAt = 0;
+            // The UI thread stamps its own answer: the blocked time stays exact even while this thread was busy writing a dump.
+            try { _pingUi(() => { answeredAt = Stopwatch.GetTimestamp(); answered.Set(); }); }
+            catch (Exception) { return false; } // dispatcher shut down: nothing left to watch
+            if (answered.Wait(FreezeLogMs)) return true;
+            string during = UiActivity();
+            long nextReport = 2000;
+            while (!answered.Wait(100))
+            {
+                if (generation != _generation) return false;
+                if (!_snapshotTaken && _probe != null && Ms(start) >= SnapshotAfterMs)
+                {
+                    _snapshotTaken = true;
+                    string dump = Path.Combine(Folder, DumpName), now = UiActivity();
+                    bool ok = false;
+                    string result;
+                    try { result = _probe.WriteDump(dump, out ok); }
+                    catch (Exception ex) { result = $"{ex.GetType().Name}: {ex.Message}"; } // a dump failure must not stop the watchdog
+                    Write("FREEZE", ok ? $"snapshot written: {dump}, {result} (during {now})" : $"snapshot failed: {result}");
+                    if (generation != _generation) DeleteDumps(Folder, _ => true); // switched off while it was being written
+                    continue; // the dump took seconds: re-check the answer before reporting the freeze as still running
+                }
+                if (Ms(start) < nextReport) continue;
+                Write("FREEZE", $"UI thread still frozen after {Ms(start)} ms (during {during}, now {UiActivity()}){Context(faults)}");
+                nextReport += 2000;
+            }
+            long blocked = (long)Stopwatch.GetElapsedTime(start, answeredAt).TotalMilliseconds;
+            Write("FREEZE", $"UI thread blocked {blocked} ms (during {during}){Context(faults)}");
+            return true;
+        }
+
+        static int _probeFailures;
+
+        /// <summary>A probe that throws is logged once per run; the watchdog carries on without that detail.</summary>
+        static void ProbeFailed(Exception ex)
+        {
+            if (Interlocked.Increment(ref _probeFailures) == 1) Write("diag", $"probe failed (reported once): {ex.GetType().Name}: {ex.Message}");
+        }
+
+        /// <summary>System memory, this process's page faults since the freeze began and the browser's state: paging stall vs blocking call.</summary>
+        static string Context(long faultsAtStart)
+        {
+            if (_probe == null) return "";
+            try
+            {
+                string browser = _probe.Browser();
+                return $" | {_probe.SystemState()}, page faults +{_probe.PageFaults() - faultsAtStart}{(browser.Length > 0 ? ", " + browser : "")}";
+            }
+            catch (Exception ex) { ProbeFailed(ex); return ""; } // the freeze line is still written, just without the extras
+        }
+
+        /// <summary>Freeze dumps hold private memory, so ones older than 2 days are removed when logging starts; the current one is overwritten anyway.</summary>
+        internal static void DeleteOldDumps(string folder, DateTime nowUtc) =>
+            DeleteDumps(folder, file => nowUtc - file.LastWriteTimeUtc > TimeSpan.FromDays(2));
+
+        static void DeleteDumps(string folder, Func<FileInfo, bool> when)
+        {
+            try
+            {
+                foreach (var file in new DirectoryInfo(folder).EnumerateFiles("*.dmp"))
+                    if (when(file)) file.Delete();
+            }
+            catch (IOException) { } // a dump open in a debugger stays until next start; harmless
+            catch (UnauthorizedAccessException) { } // same: cleanup must never stop logging
         }
 
         /// <summary>Writes what is queued now; called on exit so the last lines before a shutdown are kept.</summary>

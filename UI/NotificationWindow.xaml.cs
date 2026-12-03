@@ -160,93 +160,11 @@ namespace Clip.UI
             }
             else
             {
-                // A spreadsheet copy is cells joined by tabs. WPF's tab stops are fixed 48 px, unrelated
-                // to the sheet's columns, so the raw text staggers (measured: header at 48/96/192, data
-                // at 48/144/240 on the owner's own capture 51). A padded grid is the only way plain text
-                // can line values up under their headers. The test is the payload's own shape
-                // (TextGrid.IsTabular), not which app produced it, so Word, Sheets, web tables and a
-                // spreadsheet whose Biff blob was over the clip budget all align too — and the same rule
-                // gates the list rows and the editor.
-                // Large-range guard: ParseRows allocates per cell, so a 50k-row body would hitch the
-                // toast for seconds. Detect + format on a 50-line sample only, then name the full shape.
-                string body = item.Text ?? "";
-                bool large = LargeClipPolicy.IsToastLarge(body);
-                var (rows, cols) = large ? LargeClipPolicy.Shape(body) : (0, 0);
-                if (large) body = LargeClipPolicy.SampleForToast(body);
-                // The height setting alone sizes text: as many whole lines as it holds, footer included.
-                int lines = LinesThatFit();
-                string grid = TextGrid.Format(body, lines, out int shown, out int parsed);
-                string summary = null;
-                if (grid != null)
-                {
-                    if (!large) (rows, cols) = (parsed, LargeClipPolicy.Shape(body).cols);
-                    // Hidden rows get named, in the same "R rows × C columns" words as the list row; the
-                    // footer takes one of the lines, so the grid gives one row back to make room for it.
-                    if (rows > shown && lines >= 2)
-                    {
-                        grid = TextGrid.Format(body, lines - 1, out _, out _);
-                        summary = $"{rows:N0} rows × {cols} columns";
-                    }
-                }
-                else if (large && rows > 1 && lines >= 2) summary = $"{rows:N0} lines";
-                else if (!large && body.StartsWith("\"") && TextGrid.ParseRows(body) is { Count: 1 } one && one[0].Count == 1)
-                    body = one[0][0]; // one Excel cell holding a line break: show the cell, not Excel's quoting
-                if (large && summary != null)
-                    summary += $" · {FormatSize(item.SizeBytes)}{(LargeClipPolicy.IsTextOnly(item.Text) ? ", plain text" : "")}";
-                int bodyLines = summary != null ? lines - 1 : lines;
-
-                // Padding only aligns in a monospace face; every other body keeps the system face, never Sora.
-                Body.FontFamily = grid != null ? (FontFamily)FindResource("MonoFont") : new FontFamily("Segoe UI");
-                // A grid row must never wrap: a wrapped row lands under the next one and scrambles every
-                // column (the reported table defect). Too wide a row ends in "…" at the toast's edge instead.
-                Body.TextWrapping = grid != null ? TextWrapping.NoWrap : TextWrapping.Wrap;
-                SetBody(grid ?? Readable(body), bodyLines);
-                Foot.Text = summary ?? "";
-                Foot.Visibility = summary != null ? Visibility.Visible : Visibility.Collapsed;
+                using var step = DiagLog.Step("toast", "body text", 30);
+                FillText(item);
             }
 
             Present();
-        }
-
-        /// <summary>
-        /// Auto-fit (DESIGN-language): the configured height is the maximum. Sets the full text and
-        /// caps visual lines through Body.MaxHeight, so the
-        /// body is never cut mid-line. A one-line copy gets a short toast; a long one stops at the height.
-        /// </summary>
-        void SetBody(string text, int maxLines)
-        {
-            Body.MaxHeight = LineHeight() * Math.Max(1, maxLines) + 1;
-            // Trim the line breaks and spaces around the text, never a grid's leading empty cells' padding.
-            string t = (text ?? "").Trim('\r', '\n').TrimEnd();
-            Body.Text = t.Length > 4000 ? t.Substring(0, 4000) : t;
-        }
-
-        /// <summary>
-        /// Whole body lines the configured height holds under the header, measured on the live chrome
-        /// (header shown or hidden, current DPI and fonts), so the window edge never slices a line in half.
-        /// </summary>
-        int LinesThatFit()
-        {
-            var n = _cfg.Notification;
-            Foot.Visibility = Visibility.Collapsed;
-            Body.MaxHeight = double.PositiveInfinity;
-            Body.Text = "X";
-            MeasureRoot(n.Width);
-            double spare = n.Height - Math.Ceiling(Root.DesiredSize.Height);
-            return Math.Max(1, 1 + (int)Math.Floor(spare / LineHeight()));
-        }
-
-        /// <summary>
-        /// Plain text as a short toast can show it: blank lines dropped (web/Word copies are full of them and
-        /// each one ate a third of the toast), and tabs as a fixed gap. WPF's 48 px tab stops let a single
-        /// copied sheet row print "Rent5,000" with no visible space between the cells.
-        /// </summary>
-        static string Readable(string text)
-        {
-            var kept = new System.Collections.Generic.List<string>();
-            foreach (string line in text.Replace("\r\n", "\n").Split('\n', '\r'))
-                if (line.Trim().Length > 0) kept.Add(line.TrimEnd().Replace("\t", "    "));
-            return string.Join("\n", kept).TrimStart();
         }
 
         /// <summary>Toast identity for burst-echo suppression: text by body, an image by payload size.</summary>
@@ -270,36 +188,6 @@ namespace Clip.UI
             _lastSignature = signature;
             _lastSignatureUtc = DateTime.UtcNow;
             return false;
-        }
-
-        /// <summary>Bytes for the toast suffix, same 1024-based shape as Clip Info ("1.2 KB").</summary>
-        static string FormatSize(long bytes)
-        {
-            if (bytes <= 0) return "0 B";
-            string[] units = { "B", "KB", "MB", "GB", "TB" };
-            double value = bytes;
-            int unit = 0;
-            while (value >= 1024 && unit < units.Length - 1) { value /= 1024; unit++; }
-            double rounded = value >= 100 ? System.Math.Round(value) : System.Math.Round(value * 10) / 10;
-            return $"{rounded} {units[unit]}";
-        }
-
-        /// <summary>One visual line in DIP: the XAML line height, or 1.32x the font size as fallback.</summary>
-        double LineHeight()
-        {
-            double lh = Body.LineHeight;
-            return (!double.IsNaN(lh) && lh > 0) ? lh : Body.FontSize * 1.32;
-        }
-
-        /// <summary>
-        /// Measures the toast content at <paramref name="width"/>. The half-DIP pass is deliberate: WPF reuses
-        /// cached child sizes when the constraint is unchanged, so a text change would otherwise measure stale.
-        /// </summary>
-        void MeasureRoot(double width)
-        {
-            Root.InvalidateMeasure();
-            Root.Measure(new Size(Math.Max(1, width - 0.5), double.PositiveInfinity));
-            Root.Measure(new Size(width, double.PositiveInfinity));
         }
 
         /// <summary>A plain message (first run, skipped capture, hotkey conflict) in the same reused toast.</summary>
@@ -353,63 +241,70 @@ namespace Clip.UI
             // way the HWND is moved to the chosen monitor FIRST, so the DIP Left/Top written below are
             // interpreted at that monitor's scale; the old cursor-screen DIP math used another monitor's
             // scale and straddled the seam on a mixed-DPI setup.
-            var target = n.MainMonitorOnly
-                ? global::Clip.Interop.MonitorPlacement.Primary()
-                : global::Clip.Interop.MonitorPlacement.Active();
-            double sc = target.Scale;
-            global::Clip.Interop.MonitorPlacement.MoveTo(this, target);
-
-            double capW = Math.Min(n.Width, target.DipWidth - EdgeGap * 2);
-            double capH = Math.Min(n.Height, target.DipHeight - EdgeGap * 2);
-            // Image toasts get the 1.8x box; the window itself must use the image
-            // caps too, or the enlarged MaxWidth/MaxHeight below would be clipped
-            // back to the text size by the Height/Width math underneath.
-            double boxW = capW, boxH = capH;
-            if (ThumbImg.Visibility == Visibility.Visible)
+            global::Clip.Interop.MonitorPlacement.Monitor target;
+            using (DiagLog.Step("toast", "move to monitor", 30))
             {
-                (boxW, boxH) = ToastLayout.ImageCaps(n.Width, n.Height, target.DipWidth - EdgeGap * 2, target.DipHeight - EdgeGap * 2);
-                // Box math lives in Core.ToastLayout and is unit-tested: keep this call,
-                // don't re-inline the numbers here.
-                var (imgMaxW, imgMaxH) = ToastLayout.ImageBounds(boxW, boxH);
-                ThumbImg.MaxWidth = imgMaxW;
-                ThumbImg.MaxHeight = imgMaxH;
+                target = n.MainMonitorOnly
+                    ? global::Clip.Interop.MonitorPlacement.Primary()
+                    : global::Clip.Interop.MonitorPlacement.Active();
+                global::Clip.Interop.MonitorPlacement.MoveTo(this, target);
             }
-            MeasureRoot(boxW);
-            double width = Math.Min(boxW, Math.Max(ToastMinWidth, Math.Ceiling(Root.DesiredSize.Width)));
-            // Whole physical pixels: a fractional edge softens the hairline and corners at 150 %.
-            Width = Math.Ceiling(width * sc) / sc;
-            MeasureRoot(width);
-            Height = Math.Ceiling(Math.Min(boxH, Math.Ceiling(Root.DesiredSize.Height)) * sc) / sc;
-
-            string pos = (n.Position ?? "").ToLowerInvariant();
-
-            double dipRight = target.DipLeft + target.DipWidth;
-            double dipBottom = target.DipTop + target.DipHeight;
-
-            // Offsets are DIP so the 16 DIP gap stays a gap at every display scale.
-            Left = pos switch
+            double sc = target.Scale;
+            using (DiagLog.Step("toast", "measure", 30))
             {
-                "top-right" or "bottom-right" => dipRight - n.OffsetX - Width,
-                "center" => target.DipLeft + (target.DipWidth - Width) / 2,
-                _ => target.DipLeft + n.OffsetX,
-            };
+                double capW = Math.Min(n.Width, target.DipWidth - EdgeGap * 2);
+                double capH = Math.Min(n.Height, target.DipHeight - EdgeGap * 2);
+                // Image toasts get the 1.8x box; the window itself must use the image
+                // caps too, or the enlarged MaxWidth/MaxHeight below would be clipped
+                // back to the text size by the Height/Width math underneath.
+                double boxW = capW, boxH = capH;
+                if (ThumbImg.Visibility == Visibility.Visible)
+                {
+                    (boxW, boxH) = ToastLayout.ImageCaps(n.Width, n.Height, target.DipWidth - EdgeGap * 2, target.DipHeight - EdgeGap * 2);
+                    // Box math lives in Core.ToastLayout and is unit-tested: keep this call,
+                    // don't re-inline the numbers here.
+                    var (imgMaxW, imgMaxH) = ToastLayout.ImageBounds(boxW, boxH);
+                    ThumbImg.MaxWidth = imgMaxW;
+                    ThumbImg.MaxHeight = imgMaxH;
+                }
+                MeasureRoot(boxW);
+                double width = Math.Min(boxW, Math.Max(ToastMinWidth, Math.Ceiling(Root.DesiredSize.Width)));
+                // Whole physical pixels: a fractional edge softens the hairline and corners at 150 %.
+                Width = Math.Ceiling(width * sc) / sc;
+                MeasureRoot(width);
+                Height = Math.Ceiling(Math.Min(boxH, Math.Ceiling(Root.DesiredSize.Height)) * sc) / sc;
 
-            Top = pos switch
-            {
-                "bottom-left" or "bottom-right" => dipBottom - n.OffsetY - Height,
-                "center" => target.DipTop + (target.DipHeight - Height) / 2,
-                _ => target.DipTop + n.OffsetY,
-            };
+                string pos = (n.Position ?? "").ToLowerInvariant();
 
-            // Breathing room: an extreme offset can never pin the toast to (or past) a screen edge.
-            Left = Math.Min(Math.Max(Left, target.DipLeft + EdgeGap), dipRight - Width - EdgeGap);
-            Top = Math.Min(Math.Max(Top, target.DipTop + EdgeGap), dipBottom - Height - EdgeGap);
+                double dipRight = target.DipLeft + target.DipWidth;
+                double dipBottom = target.DipTop + target.DipHeight;
 
-            // Same pixel snap as the popup: a fractional DIP origin blurs the whole toast.
-            Left = Math.Round(Left * sc) / sc;
-            Top = Math.Round(Top * sc) / sc;
+                // Offsets are DIP so the 16 DIP gap stays a gap at every display scale.
+                Left = pos switch
+                {
+                    "top-right" or "bottom-right" => dipRight - n.OffsetX - Width,
+                    "center" => target.DipLeft + (target.DipWidth - Width) / 2,
+                    _ => target.DipLeft + n.OffsetX,
+                };
 
-            Show();
+                Top = pos switch
+                {
+                    "bottom-left" or "bottom-right" => dipBottom - n.OffsetY - Height,
+                    "center" => target.DipTop + (target.DipHeight - Height) / 2,
+                    _ => target.DipTop + n.OffsetY,
+                };
+
+                // Breathing room: an extreme offset can never pin the toast to (or past) a screen edge.
+                Left = Math.Min(Math.Max(Left, target.DipLeft + EdgeGap), dipRight - Width - EdgeGap);
+                Top = Math.Min(Math.Max(Top, target.DipTop + EdgeGap), dipBottom - Height - EdgeGap);
+
+                // Same pixel snap as the popup: a fractional DIP origin blurs the whole toast.
+                Left = Math.Round(Left * sc) / sc;
+                Top = Math.Round(Top * sc) / sc;
+            }
+
+            using (DiagLog.Step("toast", "show window", 30))
+                Show();
 
             if (!Motion.On || alreadyUp)
             {
@@ -485,6 +380,7 @@ namespace Clip.UI
             Root.Opacity = 0;
             try
             {
+                WarmText();
                 Show();
                 UpdateLayout();
             }

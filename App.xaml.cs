@@ -46,8 +46,9 @@ namespace Clip
                 try
                 {
                     MessageBox.Show(
-                        "Clip could not start because its data folder is not writable:" +
-                        Environment.NewLine + Environment.NewLine + Config.DataDir,
+                        "Clip could not start because it cannot save to its data folder:" +
+                        Environment.NewLine + Environment.NewLine + Config.DataDir + Environment.NewLine + Environment.NewLine +
+                        "Make sure the folder is not read-only, then start Clip again.",
                         Product, MessageBoxButton.OK, MessageBoxImage.Error);
                 }
                 catch (Exception) { } // no message pump yet: a silent exit beats a second crash

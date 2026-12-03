@@ -14,7 +14,7 @@ import { createHost, messageOf, toSettings, type ClipItem, type HostConfig, type
 import { useClipboardKeys } from './useClipboardKeys'
 import { afterPaint, diag, elapsed, setDiagEnabled } from './diag'
 import { stopDialogEscape } from './useDialogBehaviour'
-import { forgetBody } from './rich'
+import { forgetBody, peekLinks } from './rich'
 import { isTableText } from './tsvTable'
 import type { TimeFormat } from './format'
 import {
@@ -86,8 +86,8 @@ function allCountOf(init: InitResult): number {
   return init.items?.length ?? 0
 }
 
-/** The next-slice bridge methods answer "unknown method"; that is a gap, not a failure. */
-const isNotReady = (error: unknown) => /unknown method|not wired|not ready|phase 2/i.test(messageOf(error))
+/** The host's "a paste is already running" refusal (Host\ClipHost.Actions.cs replies pasted=false, code="busy"). */
+const isPasteBusy = (code: string | undefined) => code === 'busy'
 /** The virtual Images tab's id; never a DB tab id (the store starts at 1). */
 const IMAGES_TAB = -1
 
@@ -218,8 +218,7 @@ export default function App() {
     setDiagEnabled(next.diagnosticLogs !== false)
   }, [])
 
-  /** listTabs is the only live tab source: the host emits no tabs event. */
-  const refreshTabs = useCallback(async () => {
+  const fetchTabsOnce = useCallback(async () => {
     try {
       const result = await host.listTabs()
       setTabRows(result.tabs)
@@ -241,6 +240,33 @@ export default function App() {
     }
   }, [host, showToast])
 
+  /**
+   * listTabs is the only live tab source: the host emits no tabs event. One refresh in flight at a
+   * time: focus flaps 3-5 times per show, and each used to queue its own listTabs+counts behind a busy host.
+   * A show (`reuse`) shares the running refresh; a mutation marks it stale so it reruns once when done.
+   */
+  const tabsRefresh = useRef<{ run: Promise<void>; again: boolean } | null>(null)
+  const refreshTabs = useCallback((reuse = false): Promise<void> => {
+    const running = tabsRefresh.current
+    if (running) {
+      if (!reuse) running.again = true
+      return running.run
+    }
+    const state = { run: Promise.resolve(), again: false }
+    tabsRefresh.current = state
+    state.run = (async () => {
+      try {
+        do {
+          state.again = false
+          await fetchTabsOnce()
+        } while (state.again)
+      } finally {
+        tabsRefresh.current = null // a throw must not leave every later refresh waiting on a dead run
+      }
+    })()
+    return state.run
+  }, [fetchTabsOnce])
+
   const load = useCallback(() => {
     const seq = ++tabSeq.current
     // A cleared history wipes every row: cached pages from before it are lies.
@@ -254,7 +280,7 @@ export default function App() {
       .then((result) => {
         const rows = result.items ?? []
         diag('load', `init rows=${rows.length} tabs=${(result.tabs ?? []).length} ${elapsed(t0)}ms`)
-        afterPaint((p) => diag('load', `init painted ${p}ms`))
+        afterPaint((p) => diag('load', `init painted ${p}`))
         setInit(result)
         setTabRows(result.tabs ?? [])
         setAllCount(allCountOf(result))
@@ -378,7 +404,7 @@ export default function App() {
           return
         }
         setFound({ query, ...result })
-        afterPaint((p) => diag('search', `len=${query.length} hits=${result.total} rows=${result.items.length} reply ${reply}ms painted ${p}ms`))
+        afterPaint((p) => diag('search', `len=${query.length} hits=${result.total} rows=${result.items.length} reply ${reply}ms painted ${p}`))
         // Focus is selection: a hit list with no selected row cannot be pasted or edited by keyboard.
         // The Images view has per-tab memory like every tab: restore it, never the Inbox cursor.
         if (query.trim().toLowerCase() === 'tag:image') {
@@ -398,7 +424,7 @@ export default function App() {
         if (seq !== searchSeq.current) return
         setSearching(false)
         setFound({ query, items: [], total: 0, unknownTags: [] })
-        showToast('Search failed', messageOf(error), true)
+        showToast('Could not search', messageOf(error), true)
       })
   }, [query, tab, host, showToast])
 
@@ -437,7 +463,7 @@ export default function App() {
       // First visit in this window picks the 1st row; later visits restore the remembered cursor.
       const cached = itemsCache.current.get(cacheKeyOf(next))
       diag('tab', `${images ? 'images' : cacheKeyOf(previous)} -> ${cacheKeyOf(next)} cached=${cached?.length ?? 0}`)
-      if (cached) afterPaint((p) => diag('tab', `${cacheKeyOf(next)} cached rows painted ${p}ms`))
+      if (cached) afterPaint((p) => diag('tab', `${cacheKeyOf(next)} cached rows painted ${p}`))
       if (cached) {
         const pick = remembered != null && cached.some((row) => row.id === remembered) ? remembered : (cached[0]?.id ?? null)
         setItems(cached)
@@ -457,7 +483,7 @@ export default function App() {
           if (servedTab.current?.seq === seq) servedTab.current = null
           if (seq !== tabSeq.current) return
           const fetched = elapsed(t0)
-          afterPaint((p) => diag('tab', `${cacheKeyOf(next)} fetch ${fetched}ms rows=${rows.length} painted ${p}ms`))
+          afterPaint((p) => diag('tab', `${cacheKeyOf(next)} fetch ${fetched}ms rows=${rows.length} painted ${p}`))
           setItems(rows)
           const pick = remembered != null && rows.some((row) => row.id === remembered) ? remembered : (rows[0]?.id ?? null)
           setSelectedId(pick)
@@ -521,6 +547,8 @@ export default function App() {
     lastQuery.current = ''
     // Trailing space: the tag is done, so the `tag:` list stays closed.
     setSearchProgrammatic('tag:image ')
+    // First visit has nothing cached to show: skip the typing debounce so the search starts now, not 120 ms later.
+    if (!cached) setQuery('tag:image')
   }, [images, selectedId, setSearchProgrammatic, tab])
 
   const chooseTab = useCallback(
@@ -738,20 +766,41 @@ export default function App() {
         showToast('Copied to clipboard', `${clip.app} · ${clip.title}`)
       } catch (error) {
         diag('copy', `id=${clip.id} failed ${elapsed(t0)}ms`)
-        showToast('Copy failed', messageOf(error), true)
+        showToast('Could not copy', messageOf(error), true)
       }
     },
     [host, showToast],
   )
 
+  /** The clip whose paste is still waiting on the host (a slow target app can hold the clipboard for seconds). */
+  const pasteInFlight = useRef<number | null>(null)
+  const busyShown = useRef(false)
   const pasteItem = useCallback(
     async (clip: ClipItem, plain: boolean) => {
+      // A second Enter is not a new paste: sending it only earned a host refusal, and the copy fallback
+      // then overwrote the clipboard right after the real paste landed.
+      if (pasteInFlight.current != null) {
+        // Held Enter auto-repeats: one toast and one diag line per in-flight paste, not one per keydown.
+        if (!busyShown.current) {
+          busyShown.current = true
+          diag('paste', `id=${clip.id} ignored: paste id=${pasteInFlight.current} still running`)
+          showToast('Paste in progress…', 'The previous paste is still finishing.')
+        }
+        return
+      }
+      busyShown.current = false
+      pasteInFlight.current = clip.id
       const t0 = performance.now()
       diag('paste', `id=${clip.id} pos=${visibleRef.current.findIndex((row) => row.id === clip.id)} kind=${clip.kind} plain=${plain}`)
       try {
         const result = await host.paste({ id: clip.id, plain })
         diag('paste', `id=${clip.id} reply pasted=${result?.pasted !== false} ${elapsed(t0)}ms${result?.error ? ` error=${result.error.slice(0, 80)}` : ''}`)
-        if (result && result.pasted === false) throw new Error(result.error || 'Paste did not run')
+        if (result && result.pasted === false && isPasteBusy(result.code)) {
+          // Another paste (the hotkey path, or a page reload mid-paste) owns the clipboard: not this clip's failure.
+          showToast('Paste in progress…', 'The previous paste is still finishing.')
+          return
+        }
+        if (result && result.pasted === false) throw new Error(result.error || 'Nothing was pasted. Try again.')
         showToast(plain ? 'Pasted as plain text' : 'Pasted', `${clip.app} · ${clip.title}`)
       } catch (error) {
         // The host puts the clip on the clipboard before it hides, and re-shows the shell with the reason when
@@ -760,14 +809,16 @@ export default function App() {
           await host.copy({ id: clip.id, plain })
           diag('paste', `id=${clip.id} copied instead ${elapsed(t0)}ms: ${messageOf(error).slice(0, 80)}`)
           showToast(
-            'Copied instead — press Ctrl+V to paste',
-            isNotReady(error) ? `Paste is not ready yet - ${clip.app} · ${clip.title}` : messageOf(error),
+            'Copied instead: press Ctrl+V to paste',
+            messageOf(error),
             true,
           )
         } catch (copyError) {
           diag('paste', `id=${clip.id} failed ${elapsed(t0)}ms: ${messageOf(copyError).slice(0, 80)}`)
-          showToast('Paste failed', messageOf(copyError), true)
+          showToast('Could not paste', messageOf(copyError), true)
         }
+      } finally {
+        pasteInFlight.current = null
       }
     },
     [host, showToast],
@@ -847,7 +898,7 @@ export default function App() {
         diag('move', `id=${clip.id} -> ${cacheKeyOf(tabId)} ok ${elapsed(t0)}ms`)
       } catch (error) {
         diag('move', `id=${clip.id} failed ${elapsed(t0)}ms`)
-        showToast('Move failed', messageOf(error), true)
+        showToast('Could not move the clip', messageOf(error), true)
         return
       }
       if (clip.tabId == null && tabId != null) setAllCount((count) => Math.max(0, count - 1))
@@ -952,7 +1003,7 @@ export default function App() {
       setSelectedId(entries[0].clip.id)
       showToast(entries.length === 1 ? 'Restored' : `Restored ${entries.length} clips`, `${entries[0].clip.app} · ${entries[0].clip.title}`)
     } catch (error) {
-      showToast(isNotReady(error) ? 'Undo not ready yet' : 'Restore failed', messageOf(error), true)
+      showToast('Could not restore the clip', messageOf(error), true)
     }
   }, [host, reload, showToast])
 
@@ -970,7 +1021,7 @@ export default function App() {
       showToast(selected.pinned ? 'Unpinned' : 'Pinned', `${selected.app} · ${selected.title}`)
     } catch (error) {
       diag('pin', `id=${selected.id} failed ${elapsed(t0)}ms`)
-      showToast(isNotReady(error) ? 'Pin not ready yet' : 'Pin failed', messageOf(error), true)
+      showToast('Could not pin or unpin the clip', messageOf(error), true)
     }
   }, [host, refreshTabs, reload, selected, showToast])
 
@@ -978,7 +1029,7 @@ export default function App() {
     try {
       await host.hide()
     } catch (error) {
-      showToast(isNotReady(error) ? 'Hide not ready yet' : 'Hide failed', messageOf(error), true)
+      showToast('Could not hide Clip', messageOf(error), true)
     }
   }, [host, showToast])
 
@@ -992,7 +1043,7 @@ export default function App() {
         .then(() => diag('copy', `Ctrl+C id=${clip.id} kind=${clip.kind} ok ${elapsed(t0)}ms`))
         .catch((error: unknown) => {
           diag('copy', `Ctrl+C id=${clip.id} failed ${elapsed(t0)}ms: ${messageOf(error).slice(0, 80)}`)
-          showToast('Copy failed — press Ctrl+C again', messageOf(error), true)
+          showToast('Could not copy', `${messageOf(error)} Press Ctrl+C to try again.`, true)
         })
     },
     [host, hideWindow, showToast],
@@ -1005,7 +1056,7 @@ export default function App() {
         const result = await host.openInApp({ id: clip.id })
         if (result.launched) showToast('Opened', result.path || `${clip.app} · ${clip.title}`, false, result.path)
       } catch (error) {
-        showToast('Could not open', messageOf(error), true)
+        showToast('Could not open the clip', messageOf(error), true)
       }
     },
     [host, showToast],
@@ -1019,9 +1070,9 @@ export default function App() {
         if (!result.saved) return // cancelled: no toast, no error
         const path = result.path ?? ''
         const name = path.split(/[\\/]/).pop() || 'Clip'
-        showToast(`Saved “${name}”`, path || 'The file was saved.', false, path)
+        showToast(`Exported “${name}”`, path || 'The file was exported.', false, path)
       } catch (error) {
-        showToast('Export failed', messageOf(error), true)
+        showToast('Could not export the clip', messageOf(error), true)
       }
     },
     [host, showToast],
@@ -1045,7 +1096,7 @@ export default function App() {
           // Only the zoom is live here: applying the whole config would undo a theme the dialog is previewing.
           if (seq === zoomSeq.current) setSettings((current) => ({ ...current, uiZoom: result.config.uiZoom }))
         })
-        .catch((error) => showToast('Zoom not saved', messageOf(error), true))
+        .catch((error) => showToast('Could not save the zoom level', messageOf(error), true))
     },
     [host, showToast],
   )
@@ -1085,7 +1136,7 @@ export default function App() {
       // The host emits `cleared`; the event below reloads and reports, so the tray path stays identical.
       await host.clearHistory()
     } catch (error) {
-      showToast('Clear failed', messageOf(error), true)
+      showToast('Could not clear history', messageOf(error), true)
     }
   }, [host, showToast])
 
@@ -1138,7 +1189,7 @@ export default function App() {
       lastDeleted.current = deleted.filter((clip) => clip.kind !== 'image').map(undoEntry)
       if (lastDeleted.current.length === 0) lastDeleted.current = null
       drop(deleted)
-      showToast(deleted.length === 1 ? 'Deleted' : `Deleted ${deleted.length} clips`, lastDeleted.current ? 'Press Ctrl+Z to bring it back' : 'Images cannot be brought back')
+      showToast(deleted.length === 1 ? 'Deleted' : `Deleted ${deleted.length} clips`, lastDeleted.current ? 'Press Ctrl+Z to restore it' : 'Deleted images cannot be restored')
     } catch (error) {
       diag('delete', `id=${clips[0].id} n=${clips.length} failed ${elapsed(t0)}ms`)
       if (deleted.length > 0) {
@@ -1147,12 +1198,12 @@ export default function App() {
         drop(deleted)
         showToast(
           `Deleted ${deleted.length} of ${clips.length}`,
-          'The other clips could not be deleted. Press Ctrl+Z to bring back the ones that were.',
+          'The other clips could not be deleted. Press Ctrl+Z to restore the ones that were deleted.',
           true,
         )
       } else {
         lastDeleted.current = null
-        showToast(isNotReady(error) ? 'Delete not ready yet' : 'Delete failed', messageOf(error), true)
+        showToast('Could not delete the clip', messageOf(error), true)
       }
     }
   }, [host, showToast])
@@ -1221,7 +1272,7 @@ export default function App() {
     // copy made while hidden is already the 1st row.
     const cached = itemsCache.current.get(cacheKeyOf(null))
     if (cached && cached.length > 0) {
-      afterPaint((p) => diag('reset', `inbox row 1 painted from cache ${p}ms rows=${cached.length}`))
+      afterPaint((p) => diag('reset', `inbox row 1 painted from cache ${p} rows=${cached.length}`))
       setItems(cached)
       const first = cached[0].id
       setSelectedId(first)
@@ -1242,7 +1293,7 @@ export default function App() {
         if (servedTab.current?.seq === seq) servedTab.current = null
         if (seq !== tabSeq.current) return
         const fetched = elapsed(t0)
-        afterPaint((p) => diag('reset', `inbox fetch ${fetched}ms rows=${rows.length} painted ${p}ms`))
+        afterPaint((p) => diag('reset', `inbox fetch ${fetched}ms rows=${rows.length} painted ${p}`))
         setItems(rows)
         const first = rows[0]?.id ?? null
         setSelectedId(first)
@@ -1260,26 +1311,18 @@ export default function App() {
         if (servedTab.current?.seq === seq) servedTab.current = null
         window.setTimeout(() => listRef.current?.focusSelected(), 50)
       })
-    void refreshTabs()
+    void refreshTabs(true)
   }, [host, refreshTabs, setSearchProgrammatic])
 
   useEffect(() => {
-    const onShow = () => {
+    // diag.ts counts focus/blur flaps; this only acts on them.
+    const onFocus = () => {
       focusRowsOnShow()
       // Every show re-reads the counts: a copy made while the window was hidden is already in the DB.
-      void refreshTabs()
+      void refreshTabs(true)
     }
-    const onFocus = () => {
-      diag('window', 'focus')
-      onShow()
-    }
-    const onBlur = () => diag('window', 'blur')
     window.addEventListener('focus', onFocus)
-    window.addEventListener('blur', onBlur)
-    return () => {
-      window.removeEventListener('focus', onFocus)
-      window.removeEventListener('blur', onBlur)
-    }
+    return () => window.removeEventListener('focus', onFocus)
   }, [focusRowsOnShow, refreshTabs])
 
   // A warm window is already focused when the page mounts, so no focus event follows: do it once.
@@ -1402,7 +1445,7 @@ export default function App() {
         }
         if (event === 'skipped') {
           const reason = (data as { reason?: string } | undefined)?.reason
-          showToast('Skipped', reason || 'The image was too large to capture.')
+          showToast('Not saved', reason || 'This copy was not saved.')
           return
         }
         if (event === 'storage') {
@@ -1418,8 +1461,8 @@ export default function App() {
         if (event === 'hotkeyFailed') {
           const combo = (data as { combo?: string } | undefined)?.combo
           showToast(
-            'Hotkey unavailable',
-            combo ? `${combo} is already used by another app.` : 'That shortcut is already used by another app.',
+            'Shortcut unavailable',
+            combo ? `${combo} is already used by another app. Choose a different one in Settings.` : 'That shortcut is already used by another app. Choose a different one in Settings.',
           )
           return
         }
@@ -1440,13 +1483,13 @@ export default function App() {
         if (event === 'cleared') {
           // Counts and tabs live in init, not in a list page: reload the surface, not just the rows.
           void load()
-          showToast('History cleared', 'Pinned clips and tabs stay.')
+          showToast('History cleared', 'Pinned clips and clips in your own tabs were kept.')
           return
         }
         if (event === 'corruptionRecovered') {
           // The host reloads the page in the same breath; this quiet note is for the moment before it does.
           const notice = (data as { notice?: string } | undefined)?.notice
-          showToast('History recovered', notice || 'Clip history could not be read and was moved aside. A fresh history has started.')
+          showToast('History recovered', notice || 'Clip could not read its history file, so it started a new, empty history. The old file was kept in the data folder.')
           return
         }
         if (event === 'deleted') {
@@ -1692,7 +1735,7 @@ export default function App() {
                     <IconEmptyStack />
                   </span>
                   <div className="empty-title">Loading history…</div>
-                  <div className="empty-sub">Reading clips from the local store.</div>
+                  <div className="empty-sub">Reading your saved clips.</div>
                 </div>
               </div>
             </div>
@@ -1745,13 +1788,13 @@ export default function App() {
 
           <div className="footer">
             <div className="footer-left">
-              <span className="t-meta">{images ? 'Image results' : searchActive ? `Results for "${query}"` : tab === null ? 'Clipboard history' : `${tabLabel} history`}</span>
+              <span className="t-meta">{images ? 'Image results' : searchActive ? `Results for “${query}”` : tab === null ? 'Clipboard history' : `${tabLabel} history`}</span>
               {activeSearch && activeSearch.unknownTags.length > 0 && (
                 <span
                   className="tag-hint"
-                  title={`No tag named ${activeSearch.unknownTags.map((tag) => `“${tag}”`).join(', ')} — searched as text`}
+                  title={`No tag named ${activeSearch.unknownTags.map((tag) => `“${tag}”`).join(', ')}. Searched as text.`}
                 >
-                  no tag named {activeSearch.unknownTags.map((tag) => `“${tag}”`).join(', ')} — searched as text
+                  No tag named {activeSearch.unknownTags.map((tag) => `“${tag}”`).join(', ')}. Searched as text.
                 </span>
               )}
             </div>
@@ -1791,7 +1834,7 @@ export default function App() {
         onOpenDataFolder={() => void openDataFolder()}
         onReadSettings={host.getConfig}
         onPreviewToast={(draft) => {
-          host.previewNotification(draft).catch((error) => showToast('Preview failed', messageOf(error), true))
+          host.previewNotification(draft).catch((error) => showToast('Could not preview the notification', messageOf(error), true))
         }}
         returnFocus={settingsReturn}
       />
@@ -1811,6 +1854,14 @@ export default function App() {
           y={rowMenu.y}
           canSave={exportOptions(rowMenu.clip).length > 0}
           canOpen={rowMenu.clip.kind !== 'files'}
+          links={peekLinks(rowMenu.clip.id)}
+          onCopyLink={(text, what) => {
+            setRowMenu(null)
+            host.copyText(text).then(
+              () => showToast('Link copied', what),
+              (error) => showToast('Could not copy the link', messageOf(error), true),
+            )
+          }}
           onEdit={() => {
             setRowMenu(null)
             setEditorOpen(true)
@@ -1946,6 +1997,10 @@ export default function App() {
           onSave={(html, text) => host.saveEditor({ id: editorClip.id, html, text })}
           onSaveAs={(format) => saveClip(editorClip, format)}
           onOpenInApp={() => openInApp(editorClip)}
+          onCopyText={(text) => host.copyText(text)}
+          onOpenLink={(href) =>
+            host.openLink(href).catch((error) => showToast('Could not open the link', messageOf(error), true))
+          }
           onReOcr={editorClip.kind === 'image' ? () => host.reOcr({ id: editorClip.id }) : undefined}
           onSaved={() => {
             // The row is still mounted with the pre-edit body; drop it before the reload.
@@ -1971,7 +2026,7 @@ export default function App() {
               // clears the 24 px circle). Enlarge if the toast layout densifies.
               style={{ width: 20, height: 20 }}
               onClick={() => setToasts((current) => current.filter((entry) => entry.id !== toast.id))}
-              aria-label="Dismiss toast"
+              aria-label="Dismiss notification"
             >
               <IconClose />
             </button>

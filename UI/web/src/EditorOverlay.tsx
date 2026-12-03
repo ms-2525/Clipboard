@@ -12,7 +12,9 @@ import { ExcelTableCell, ExcelTableHeader, ExcelTableRow, primeSheetFrom } from 
 import TaskList from '@tiptap/extension-task-list'
 import TaskItem from '@tiptap/extension-task-item'
 import { EditorToolbar, type EditorPop } from './EditorToolbar'
+import { EditorConfirm } from './EditorConfirm'
 import { BreakMarks, handleBreakBackspace } from './breakMarks'
+import { EditorLinkCard } from './EditorLinkCard'
 import { cfHtmlFragment } from './rich'
 import { documentTextOf, isTableText, tableShape, tsvTableHtml } from './tsvTable'
 import type { ClipBody, ClipItem, ItemPreview } from './host'
@@ -35,6 +37,10 @@ interface Props {
   onOpenInApp: () => Promise<void>
   /** Re-runs Windows OCR over the stored image; throws with the user-facing reason on failure. */
   onReOcr?: () => Promise<{ text: string; words: number }>
+  /** Link card: plain address on the clipboard; rejects with the user-facing reason. */
+  onCopyText: (text: string) => Promise<void>
+  /** Link card: open a web or mail address; the caller toasts a failure. */
+  onOpenLink: (href: string) => void
   onClose: () => void
   onSaved: () => void
 }
@@ -107,7 +113,7 @@ const ClipBlockFont = Extension.create({
   },
 })
 
-export function EditorOverlay({ clip, timeFormat, getItem, getItemPreview, getImage, onSave, onSaveAs, onOpenInApp, onReOcr, onClose, onSaved }: Props) {
+export function EditorOverlay({ clip, timeFormat, getItem, getItemPreview, getImage, onSave, onSaveAs, onOpenInApp, onReOcr, onCopyText, onOpenLink, onClose, onSaved }: Props) {
   const [dirty, setDirty] = useState(false)
   const [confirmDiscard, setConfirmDiscard] = useState(false)
   const [confirmConvert, setConfirmConvert] = useState(false)
@@ -330,18 +336,15 @@ export function EditorOverlay({ clip, timeFormat, getItem, getItemPreview, getIm
 
   const requestClose = useCallback(() => {
     if (saving) return
-    if (confirmConvert) {
-      setConfirmConvert(false)
-      return
-    }
-    // Same cascade as Esc: the first press offers Discard, the next one discards and closes.
-    // A second press that only repeated the offer left the editor open.
+    // Same cascade as Esc: the first press opens the one leave prompt (it also covers the
+    // file-list-to-text warning), the next one discards and closes. Never more than two presses.
     if (confirmDiscard || !dirty) {
       onClose()
       return
     }
+    setConfirmConvert(false)
     setConfirmDiscard(true)
-  }, [confirmConvert, confirmDiscard, dirty, onClose, saving])
+  }, [confirmDiscard, dirty, onClose, saving])
 
   // F2 toggles the editor: from the list it opens, and here it closes. Only a dirty body asks
   // about discarding; a clean one just closes.
@@ -363,12 +366,9 @@ export function EditorOverlay({ clip, timeFormat, getItem, getItemPreview, getIm
       event.preventDefault()
       stopDialogEscape(event)
       if (pop) setPop(null)
-      else if (confirmConvert) setConfirmConvert(false)
-      else if (confirmDiscard) onClose()
-      else if (dirty) setConfirmDiscard(true)
-      else onClose()
+      else requestClose()
     },
-    [confirmConvert, confirmDiscard, dirty, onClose, pop],
+    [pop, requestClose],
   )
 
   /** Writes the editor body to the store; true when the stored clip now matches the screen. Never closes. */
@@ -376,7 +376,7 @@ export function EditorOverlay({ clip, timeFormat, getItem, getItemPreview, getIm
     if (!editor || saving || loading) return false
     // A large-clip head is read-only by construction: saving 500 rows would destroy the rest.
     if (readOnlyPreview) {
-      setError('Large clips open read-only: use Open in app to see it all. Paste still pastes everything.')
+      setError('Large clips open as a read-only preview. Use Open in app to see all of it. Paste still pastes everything.')
       return false
     }
     if (!dirty) return true
@@ -387,11 +387,11 @@ export function EditorOverlay({ clip, timeFormat, getItem, getItemPreview, getIm
       return false
     }
     if (html.length > MAX_HTML) {
-      setError('The clip is over 2 MB of HTML, so it was not saved.')
+      setError('This clip is too large to save (over 2 MB of formatted text).')
       return false
     }
     if (/<script/i.test(html)) {
-      setError('The clip contains a script, so it was not saved.')
+      setError('Clip cannot save content that contains a script.')
       return false
     }
     setSaving(true)
@@ -411,6 +411,8 @@ export function EditorOverlay({ clip, timeFormat, getItem, getItemPreview, getIm
       setLoadedClip({ id: clip.id, text })
       setDirty(editor.getHTML() !== html)
       setConfirmConvert(false)
+      // A stale leave prompt would turn the next close into a silent discard.
+      setConfirmDiscard(false)
       setSaved(true)
       onSaved()
       setSaving(false)
@@ -432,6 +434,18 @@ export function EditorOverlay({ clip, timeFormat, getItem, getItemPreview, getIm
     }
     await persist()
   }, [clip.kind, confirmConvert, dirty, persist])
+
+  // The leave prompt already says a file list becomes text, so this writes without a second ask.
+  // The prompt hides first so a failed save's error bar is visible and the editor stays open.
+  const saveAndClose = useCallback(async () => {
+    setConfirmDiscard(false)
+    if (await persist()) onClose()
+  }, [persist, onClose])
+
+  const keepEditing = useCallback(() => {
+    setConfirmDiscard(false)
+    editor?.commands.focus()
+  }, [editor])
 
   // Open in app / Export act on the stored clip, so a dirty editor is written first; a failed
   // write aborts before the host is asked. Both callbacks toast and never throw.
@@ -580,7 +594,7 @@ export function EditorOverlay({ clip, timeFormat, getItem, getItemPreview, getIm
                   </button>
                 </>
               )}
-              <button className="btn primary" onClick={() => void save()} disabled={saving || loading || readOnlyPreview} title={readOnlyPreview ? 'Large clips open read-only — paste still pastes everything' : 'Save clip (Ctrl+S)'}>
+              <button className="btn primary" onClick={() => void save()} disabled={saving || loading || readOnlyPreview} title={readOnlyPreview ? 'Large clips open read-only: paste still pastes everything' : 'Save clip (Ctrl+S)'}>
                 {saving ? 'Saving…' : 'Save clip'}
               </button>
             </div>
@@ -593,7 +607,7 @@ export function EditorOverlay({ clip, timeFormat, getItem, getItemPreview, getIm
                 Showing {preview.previewRows.toLocaleString()} of {preview.totalRows.toLocaleString()} rows
                 {preview.totalCols > 1 && isTableText(preview.text ?? '') ? ` × ${preview.totalCols} columns` : ''} ({preview.totalChars.toLocaleString()} characters)
               </span>
-              <span className="banner-sub">Read-only preview — rich editing is off for this size. Data is never truncated: paste still pastes everything; use Open in app to see it all.</span>
+              <span className="banner-sub">Read-only preview: rich editing is off for this size. Nothing is cut off: paste still pastes everything, and Open in app shows all of it.</span>
             </div>
           )}
 
@@ -604,37 +618,11 @@ export function EditorOverlay({ clip, timeFormat, getItem, getItemPreview, getIm
             </div>
           )}
 
-          {confirmConvert ? (
-            <div className="discard-banner" style={flowBanner}>
-              <IconWarning />
-              <span style={{ fontWeight: 600 }}>Save as text?</span>
-              <span className="banner-sub">This file list will become plain text. Pasting will paste file paths as text, not files.</span>
-              <span className="grow" />
-              <button className="btn ghost sm" onClick={() => setConfirmConvert(false)}>
-                Keep editing
-              </button>
-              <button className="btn danger sm" onClick={() => void persist()}>
-                Save as text
-              </button>
-            </div>
-          ) : confirmDiscard ? (
-            <div className="discard-banner" style={flowBanner}>
-              <IconWarning />
-              <span style={{ fontWeight: 600 }}>Discard changes?</span>
-              <span className="banner-sub">You have unsaved edits in this clip.</span>
-              <span className="grow" />
-              <button className="btn ghost sm" onClick={() => setConfirmDiscard(false)}>
-                Keep editing
-              </button>
-              <button className="btn danger sm" onClick={onClose}>
-                Discard and close
-              </button>
-            </div>
-          ) : dirty ? (
+          {dirty && !confirmDiscard && !confirmConvert ? (
             <div className="discard-banner" style={flowBanner}>
               <IconWarning />
               <span style={{ fontWeight: 600 }}>Unsaved changes</span>
-              <span className="banner-sub">Save the clip, or discard and keep the stored version.</span>
+              <span className="banner-sub">Save the clip, or revert to the saved version.</span>
               <span className="grow" />
               <button
                 className="btn ghost sm"
@@ -660,7 +648,7 @@ export function EditorOverlay({ clip, timeFormat, getItem, getItemPreview, getIm
               >
                 <IconCheck />
                 <span style={{ fontWeight: 600 }}>Saved</span>
-                <span className="banner-sub">Your edits are in this clip — keep editing, or press Esc to close.</span>
+                <span className="banner-sub">Your edits are in this clip. Keep editing, or press Esc to close.</span>
               </div>
             )
           )}
@@ -684,7 +672,7 @@ export function EditorOverlay({ clip, timeFormat, getItem, getItemPreview, getIm
                         )}
                       </div>
                       <div className="t-sec" style={{ marginTop: 6 }}>
-                        Text read from the image — edit it below. It stays searchable.
+                        Text read from the image: edit it below. It stays searchable.
                       </div>
                       {onReOcr && (
                         <div style={{ marginTop: 6 }}>
@@ -702,6 +690,7 @@ export function EditorOverlay({ clip, timeFormat, getItem, getItemPreview, getIm
                   )}
                   <div style={{ fontSize: size, lineHeight: 1.6 }}>
                     <EditorContent editor={editor} />
+                    <EditorLinkCard editor={editor} onEdit={() => setPop('link')} onCopy={onCopyText} onOpen={onOpenLink} />
                   </div>
                 </>
               )}
@@ -742,6 +731,53 @@ export function EditorOverlay({ clip, timeFormat, getItem, getItemPreview, getIm
               <span className="keycap" style={{ marginLeft: 8 }}>Esc</span> Close
             </span>
           </div>
+
+          {/* One leave prompt for every close path (Cancel, ×, Esc, F2): all three choices at once. */}
+          {confirmDiscard && dirty && (
+            <EditorConfirm
+              title="Save changes before closing?"
+              description={
+                clip.kind === 'files'
+                  ? 'This clip is a list of files. Saving turns it into plain text, so pasting gives the paths as text, not files.'
+                  : 'Your edits to this clip have not been saved yet.'
+              }
+              onBack={keepEditing}
+              hint={<><span className="keycap">Enter</span> Save · <span className="keycap">Esc</span> Discard</>}
+            >
+              <button className="btn danger" onClick={onClose}>
+                Discard and close
+              </button>
+              <button className="btn primary" autoFocus onClick={() => void saveAndClose()}>
+                {clip.kind === 'files' ? 'Save as text and close' : 'Save and close'}
+              </button>
+            </EditorConfirm>
+          )}
+
+          {/* Ctrl+S / Save clip on a file list: saving stays open, so this only asks about the conversion. */}
+          {confirmConvert && (
+            <EditorConfirm
+              title="Save as text?"
+              description="This clip is a list of files. Saving turns it into plain text, so pasting gives the paths as text, not files."
+              onBack={() => {
+                setConfirmConvert(false)
+                editor.commands.focus()
+              }}
+              hint={<><span className="keycap">Enter</span> Save as text · <span className="keycap">Esc</span> Close the editor</>}
+            >
+              <button
+                className="btn primary"
+                autoFocus
+                onClick={async () => {
+                  // Card first, so a failed save's error bar is not hidden behind it.
+                  setConfirmConvert(false)
+                  await persist()
+                  editor.commands.focus()
+                }}
+              >
+                Save as text
+              </button>
+            </EditorConfirm>
+          )}
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

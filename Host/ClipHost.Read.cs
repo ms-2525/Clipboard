@@ -19,13 +19,20 @@ namespace Clip.Host
                 {
                     // Counts and tabs take the store lock, which a big capture can hold: read them on the
                     // reader thread with the page, never on the UI thread.
-                    var config = ConfigDto();
-                    _reads.Post(method, ReadLane.List, () => Finish(id, () => new
+                    // Settings values are copied here; the Startup-shortcut tick is filled in on the reader thread.
+                    var configOf = ConfigSnapshot();
+                    // Each part logs when it is slow, so a slow start names its step instead of one "ran N ms".
+                    _reads.Post(method, ReadLane.List, () => Finish(id, () =>
                     {
-                        counts = Counts(),
-                        tabs = Tabs(),
-                        config,
-                        items = ReadPage(_dbPath, _pinnedTabId, maxItems, null, 0, 200, null, 0).Items
+                        object counts, tabs, config;
+                        PageResult page;
+                        // The last known tick (filled at app start); a blocking shell read only when none exists yet.
+                        using (DiagLog.Step("reads", "init: config", 50)) config = configOf(Autostart.Known ?? Autostart.ReadAsync().GetAwaiter().GetResult());
+                        using (DiagLog.Step("reads", "init: counts (incl. store lock wait)", 50)) counts = Counts();
+                        using (DiagLog.Step("reads", "init: tabs (incl. store lock wait)", 50)) tabs = Tabs();
+                        using (DiagLog.Step("reads", "init: first page (open read connection + rows + tags)", 50))
+                            page = ReadPage(_dbPath, _pinnedTabId, maxItems, null, 0, 200, null, 0);
+                        return new { counts, tabs, config, items = page.Items };
                     }));
                     return;
                 }
@@ -83,7 +90,7 @@ namespace Clip.Host
                             if (kind == null && image == null)
                             {
                                 var (h2, r2) = ReadRichAt(db, itemId);
-                                if (h2 == null && r2 == null) throw new ArgumentException("no clip with id " + itemId);
+                                if (h2 == null && r2 == null) throw new ArgumentException("That clip no longer exists.");
                             }
                         }
                         var (html, rtf) = ReadRichAt(db, itemId);
@@ -94,6 +101,8 @@ namespace Clip.Host
                             text,
                             html,
                             rtf,
+                            // The addresses behind the words: the row chip and "Copy link address" read these.
+                            links = ClipLinks.Extract(html),
                             formats = info?.Formats ?? new List<string>()
                         };
                     }));
@@ -110,7 +119,7 @@ namespace Clip.Host
                     _reads.Post(method, ReadLane.Body, () => Finish(id, () =>
                     {
                         string full = ReadTextAt(db, itemId);
-                        if (full == null) throw new ArgumentException("no clip with id " + itemId);
+                        if (full == null) throw new ArgumentException("That clip no longer exists.");
                         var (rows, cols) = LargeClipPolicy.Shape(full);
                         string preview = LargeClipPolicy.TakeTopRows(full, maxRows);
                         var (previewRows, _) = LargeClipPolicy.Shape(preview);
@@ -173,7 +182,9 @@ namespace Clip.Host
             string json;
             try
             {
-                json = Ok(id, read());
+                object result = read();
+                // The first reply of a session pays System.Text.Json's cold start (reflection metadata per type).
+                using (DiagLog.Step("reads", "serialize reply", 50)) json = Ok(id, result);
             }
             catch (Exception ex)
             {

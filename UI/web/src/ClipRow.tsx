@@ -6,6 +6,7 @@ import { IconImage, IconPin } from './icons'
 import { clearTitle, isClipped, loadPreview, overflowTitle, pathsOf, RowBody } from './rich'
 import { isTableText, tableShape } from './tsvTable'
 import { ByteLru, strBytes } from './lru'
+import { LinkChip } from './RowLinks'
 
 type GetPreview = (id: number, maxRows?: number) => Promise<ItemPreview | null>
 
@@ -257,14 +258,14 @@ const ClipRow = memo(function ClipRow({ clip, index, count, selected, cursor, ta
           {showChars && (
             <span
               className="prov-count"
-              title={`${totalChars.toLocaleString()} characters stored — paste pastes everything`}
+              title={`Paste always uses the whole clip (${totalChars.toLocaleString()} characters)`}
             >
               {totalChars.toLocaleString()} chars
               <FooterCounts clip={clip} getItemPreview={getItemPreview} />
             </span>
           )}
           {richOnly && (
-            <span className="chip" title="Rich text (RTF) — the list shows its plain text">
+            <span className="chip" title="Rich text: the list shows it as plain text">
               Rich text
             </span>
           )}
@@ -308,6 +309,7 @@ const ClipRow = memo(function ClipRow({ clip, index, count, selected, cursor, ta
                 <span className="chip-unit"> chars</span>
               </span>
             )}
+          {clip.hasHtml && <LinkChip id={clip.id} />}
           <span className="prov-time">{formatStamp(clip.time, timeFormat)}</span>
         </div>
       </div>

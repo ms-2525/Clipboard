@@ -15,7 +15,7 @@ export function shortcutSections(openHotkey: string, plainHotkey: string): Short
       title: 'Global',
       entries: [
         { combo: openHotkey, label: 'Show Clip' },
-        { combo: plainHotkey, label: 'Paste the newest clip as plain text, no window' },
+        { combo: plainHotkey, label: 'Paste the newest clip as plain text, without opening Clip' },
       ],
     },
     {
@@ -52,7 +52,7 @@ export function shortcutSections(openHotkey: string, plainHotkey: string): Short
         { combo: 'Ctrl+P', label: 'Pin or unpin' },
         { combo: 'Ctrl+M', label: 'Move to a tab' },
         { combo: 'Ctrl+T', label: 'Filter by tag' },
-        { combo: 'Ctrl+O', label: 'Open in the default app' },
+        { combo: 'Ctrl+O', label: 'Open in default app' },
         { combo: 'Ctrl+I', label: 'Show clip info' },
       ],
     },
@@ -61,7 +61,7 @@ export function shortcutSections(openHotkey: string, plainHotkey: string): Short
       entries: [
         { combo: 'Ctrl+S', label: 'Save and keep editing' },
         { combo: 'F2', label: 'Close the editor' },
-        { combo: 'Esc', label: 'Close, asking first when dirty' },
+        { combo: 'Esc', label: 'Close the editor (asks first if there are unsaved changes)' },
       ],
     },
     {

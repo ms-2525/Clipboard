@@ -15,7 +15,12 @@ const PAGE = pathToFileURL(fileURLToPath(new URL('../dist/index.html', import.me
 const THROTTLE = Number(process.env.PERF_THROTTLE ?? 4)
 const KEY_P95_MS = 50
 const TAB_MS = 100
-/** The throttled budgets are opt-in (`PERF=1 npm run e2e -- perf`): they report numbers and are not yet met on this machine. */
+/**
+ * The throttled budgets are opt-in (`PERF=1 npm run e2e -- perf`): timing budgets flake on a busy shared machine (runs during
+ * concurrent agent work read 200+ ms). Quiet machine, 4x throttle, Dec 2026, three runs all passing: arrows p50 35-36 ms,
+ * p95 44-47.5 ms (budget 50); tabs: first switch (Images, a real search plus cold code) 91-100 ms, every cached switch 30-67 ms
+ * (budget 100). The owner (2026-12-03) accepts up to ~50 ms over these budgets and no redesign for speed now.
+ */
 const budget = process.env.PERF ? test : test.skip
 
 

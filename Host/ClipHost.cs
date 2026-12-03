@@ -132,10 +132,30 @@ namespace Clip.Host
                     return;
                 }
 
+                if (method == "copyText")
+                {
+                    BeginCopyText(id, p);
+                    return;
+                }
+
                 // OCR takes seconds on a big screenshot; run it on a worker and reply when it lands.
                 if (method == "reOcr")
                 {
                     BeginReOcr(id, p);
+                    return;
+                }
+
+                // The Startup-folder shortcut and config.json are disk work antivirus can hold for seconds:
+                // settings apply in memory here and reply when the worker has written (ClipHost.SaveConfig.cs).
+                if (method == "saveConfig")
+                {
+                    BeginSaveConfig(id, p);
+                    return;
+                }
+
+                if (method == "getConfig")
+                {
+                    BeginGetConfig(id);
                     return;
                 }
 
@@ -164,12 +184,6 @@ namespace Clip.Host
                 case "export":
                     return Export(p);
 
-                case "saveConfig":
-                    return SaveConfig(p);
-
-                case "getConfig":
-                    return GetConfig(p);
-
                 case "saveEditor":
                     return SaveEditor(p);
 
@@ -181,6 +195,9 @@ namespace Clip.Host
 
                 case "openDataFolder":
                     return OpenDataFolder(p);
+
+                case "openLink":
+                    return OpenLink(p);
 
                 case "delete":
                     return Delete(p);

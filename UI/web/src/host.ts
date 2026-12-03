@@ -111,6 +111,13 @@ export interface ClipBody {
   html: string | null
   rtf: string | null
   formats: string[]
+  /** Web and mail addresses behind the words (Core\ClipLinks.cs), in order, each once. Absent on older hosts. */
+  links?: ClipLink[]
+}
+
+export interface ClipLink {
+  text: string
+  href: string
 }
 
 /** Power Query head: top rows for display + exact totals. Paste still uses the full stored body. */
@@ -131,6 +138,8 @@ export interface HostEvent {
 /** Paste can answer `ok` and still report that nothing was injected (no target app). */
 interface PasteResult {
   pasted: boolean
+  /** Machine-readable refusal: "busy" when an earlier paste is still running. */
+  code?: string
   error?: string
 }
 
@@ -161,6 +170,10 @@ export interface Host {
   /** About 520 px copy for list rows (a full photo is megabytes of base64); absent on older hosts. */
   getImagePreview?(id: number): Promise<string | null>
   copy(params: { id: number; plain?: boolean }): Promise<void>
+  /** Plain text on the clipboard (a link address); the window stays open. Throws the user-facing reason. */
+  copyText(text: string): Promise<void>
+  /** Opens a web or mail address in the default app; the host refuses anything else. */
+  openLink(href: string): Promise<void>
   paste(params: { id: number; plain?: boolean }): Promise<PasteResult>
   delete(params: { id: number } | { ids: number[] }): Promise<{ deletedIds?: number[] } | void>
   restore(params: { id: number }): Promise<void>
@@ -185,7 +198,7 @@ export interface Host {
   clearHistory(): Promise<void>
   /** Index-only Inbox/Image totals for the tab strip; never scans the history like a search does. */
   counts(): Promise<HostCounts>
-  /** Current clip.db (+ WAL) bytes and the advisory limit, for the Settings readout. */
+  /** Current clip.db bytes and the advisory limit, for the Settings readout. */
   storageUsage(): Promise<{ bytes: number; limit: number }>
   /** Shows %APPDATA%\Clip (database, config, logs) in Explorer. */
   openDataFolder(): Promise<void>
@@ -300,7 +313,7 @@ class WebViewHost implements Host {
       if (message.ok === false) diag('bridge', `${waiting.method} failed ${ms}ms`)
       else if (ms >= 150) diag('bridge', `${waiting.method} ${ms}ms`)
     }
-    if (message.ok === false) waiting.reject(new Error(message.error || 'Clip host request failed'))
+    if (message.ok === false) waiting.reject(new Error(message.error || 'Something went wrong. Try again.'))
     else waiting.resolve(message.result)
   }
 
@@ -310,8 +323,14 @@ class WebViewHost implements Host {
     return new Promise<T>((resolve, reject) => {
       const timer = window.setTimeout(() => {
         this.pending.delete(id)
-        if (method !== 'log') diag('bridge', `${method} timeout ${timeoutMs}ms`)
-        reject(new Error(`Clip host did not answer ${method}`))
+        // In-flight requests (after this one) tell a frozen host from one slow call.
+        if (method !== 'log') {
+          const byMethod = new Map<string, number>()
+          for (const p of this.pending.values()) byMethod.set(p.method, (byMethod.get(p.method) ?? 0) + 1)
+          const list = [...byMethod].map(([m, n]) => `${m}x${n}`).join(',')
+          diag('bridge', `${method} timeout ${timeoutMs}ms inflight=${this.pending.size}${list ? ` [${list}]` : ''}`)
+        }
+        reject(new Error('Clip did not respond in time. Try again.'))
       }, timeoutMs)
       this.pending.set(id, { resolve: resolve as (value: unknown) => void, reject, timer, method, t0 })
       this.bridge.postMessage({ id, method, params })
@@ -412,16 +431,25 @@ class WebViewHost implements Host {
     })
     // A host that answers without the flag wrote nothing; never claim a copy the clipboard did not take.
     // Fallback text matches PasteInjector.ClipboardWriteError on the host.
-    if (result?.copied !== true) throw new Error(result?.error || 'Could not put this clip on the clipboard.')
+    if (result?.copied !== true) throw new Error(result?.error || 'Could not put this clip on the clipboard. Try again.')
+  }
+
+  copyText = async (text: string) => {
+    const result = await this.send<{ copied?: boolean; error?: string } | null>('copyText', { text })
+    if (result?.copied !== true) throw new Error(result?.error || 'Could not put this clip on the clipboard. Try again.')
+  }
+
+  openLink = async (href: string) => {
+    await this.send('openLink', { href })
   }
 
   paste = async (params: { id: number; plain?: boolean }): Promise<PasteResult> => {
-    const result = await this.send<{ pasted?: boolean; error?: string } | null>('paste', {
+    const result = await this.send<{ pasted?: boolean; code?: string; error?: string } | null>('paste', {
       id: params.id,
       plain: params.plain ?? false,
     })
     // A host that answers without the flag still ran the command; only an explicit false fails.
-    return { pasted: result?.pasted !== false, error: result?.error }
+    return { pasted: result?.pasted !== false, code: result?.code, error: result?.error }
   }
 
   delete = async (params: { id: number } | { ids: number[] }) => {
@@ -509,7 +537,7 @@ class WebViewHost implements Host {
   reOcr = async (params: { id: number }): Promise<ReOcrResult> => {
     // A full-screen capture can sit behind other reads; the ordinary 15s budget was abandoning it.
     const result = await this.send<{ text?: unknown; words?: unknown } | null>('reOcr', params, 60_000)
-    if (typeof result?.text !== 'string') throw new Error('Text recognition did not return any text.')
+    if (typeof result?.text !== 'string') throw new Error('Could not read text from this image.')
     return { text: result.text, words: typeof result.words === 'number' ? result.words : 0 }
   }
 

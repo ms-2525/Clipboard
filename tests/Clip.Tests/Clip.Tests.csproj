@@ -5,6 +5,8 @@
     <Nullable>disable</Nullable>
     <IsPackable>false</IsPackable>
     <RootNamespace>Clip.Tests</RootNamespace>
+    <!-- Linked Windows-only prod files (Autostart: registry + shell COM); this suite only ever runs on Windows. -->
+    <NoWarn>$(NoWarn);CA1416</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>
@@ -32,6 +34,7 @@
     <Compile Include="..\..\Host\ClipHost.ReadQueue.cs" Link="Prod\Host\ClipHost.ReadQueue.cs" />
     <Compile Include="..\..\Core\SearchService.cs" Link="Prod\Core\SearchService.cs" />
     <Compile Include="..\..\Core\ClipSearch.cs" Link="Prod\Core\ClipSearch.cs" />
+    <Compile Include="..\..\Core\ClipLinks.cs" Link="Prod\Core\ClipLinks.cs" />
     <Compile Include="..\..\Core\HtmlToMarkdown.cs" Link="Prod\Core\HtmlToMarkdown.cs" />
     <Compile Include="..\..\Core\HtmlToMarkdown.Inline.cs" Link="Prod\Core\HtmlToMarkdown.Inline.cs" />
     <Compile Include="..\..\Core\HtmlToMarkdown.Blocks.cs" Link="Prod\Core\HtmlToMarkdown.Blocks.cs" />
@@ -41,6 +44,7 @@
          net10.0, so linking them would fail to compile. See SPEC-library-substitution.md slice 1. -->
     <Compile Include="..\..\Core\ClipTags.cs" Link="Prod\Core\ClipTags.cs" />
     <Compile Include="..\..\Core\Config.cs" Link="Prod\Core\Config.cs" />
+    <Compile Include="..\..\Core\ConfigWriter.cs" Link="Prod\Core\ConfigWriter.cs" />
     <Compile Include="..\..\Core\LargeClipPolicy.cs" Link="Prod\Core\LargeClipPolicy.cs" />
     <Compile Include="..\..\Core\ToastLayout.cs" Link="Prod\Core\ToastLayout.cs" />
     <Compile Include="..\..\Core\CaptureHelpers.cs" Link="Prod\Core\CaptureHelpers.cs" />
@@ -49,6 +53,10 @@
     <Compile Include="..\..\Core\OcrQueue.cs" Link="Prod\Core\OcrQueue.cs" />
     <Compile Include="..\..\Interop\ProcessNameCache.cs" Link="Prod\Interop\ProcessNameCache.cs" />
     <Compile Include="..\..\Interop\KeyChords.cs" Link="Prod\Interop\KeyChords.cs" />
+    <!-- Autostart's "write only when it differs" rule; ShortcutLink is its shell-COM dependency (BCL interop only). -->
+    <Compile Include="..\..\Core\Autostart.cs" Link="Prod\Core\Autostart.cs" />
+    <Compile Include="..\..\Core\AutostartLane.cs" Link="Prod\Core\AutostartLane.cs" />
+    <Compile Include="..\..\Interop\ShortcutLink.cs" Link="Prod\Interop\ShortcutLink.cs" />
   </ItemGroup>
 
 </Project>

@@ -26,5 +26,27 @@ namespace Clip.Tests
             }
             finally { Directory.Delete(dir, true); }
         }
+
+        [Fact]
+        public void DeleteOldDumps_RemovesOnlyDumpsOlderThanTwoDays()
+        {
+            string dir = Path.Combine(Path.GetTempPath(), "clip-diag-" + Path.GetRandomFileName());
+            Directory.CreateDirectory(dir);
+            try
+            {
+                var now = System.DateTime.UtcNow;
+                string old = Path.Combine(dir, "freeze.dmp"), fresh = Path.Combine(dir, "other.dmp"), log = Path.Combine(dir, "diag.log");
+                foreach (var f in new[] { old, fresh, log }) File.WriteAllText(f, "x");
+                File.SetLastWriteTimeUtc(old, now.AddDays(-3));
+                File.SetLastWriteTimeUtc(log, now.AddDays(-30));
+
+                DiagLog.DeleteOldDumps(dir, now);
+
+                Assert.False(File.Exists(old));
+                Assert.True(File.Exists(fresh));
+                Assert.True(File.Exists(log)); // logs rotate on their own; only dumps age out here
+            }
+            finally { Directory.Delete(dir, true); }
+        }
     }
 }

@@ -99,7 +99,7 @@ namespace Clip.Core
         }
 
         string TooLarge() =>
-            $"This copy was not saved: too large (over the {Megabytes(_cfg.MaxTextBytes)} MB text limit). Paste directly from the clipboard.";
+            $"This copy was not saved: it is over the {Megabytes(_cfg.MaxTextBytes)} MB text limit. It is still on the clipboard, so Ctrl+V still pastes it.";
 
         /// <summary>Reads the clipboard once and stores what it holds. Runs only on the capture thread.</summary>
         void RunCapture()
@@ -109,7 +109,7 @@ namespace Clip.Core
             {
                 // Nothing may kill the capture thread, and a copy must never vanish silently.
                 DiagLog.Write("capture", "capture FAILED " + ex.GetType().Name + ": " + ex.Message);
-                Skipped?.Invoke("This copy was not saved: it could not be read (" + ex.GetType().Name + ").");
+                Skipped?.Invoke("This copy was not saved: it could not be read. Copy it again.");
             }
         }
 
@@ -236,7 +236,7 @@ namespace Clip.Core
         void Save(ClipboardItem item, BitmapSource toastImage, List<string> dropped)
         {
             if (dropped != null && dropped.Count > 0)
-                Skipped?.Invoke($"Part of the copy was not saved: {string.Join(", ", dropped)} over the {Megabytes(_cfg.MaxItemBytes)} MB clip limit");
+                Skipped?.Invoke($"Part of this copy was not saved: some of its formats were over the {Megabytes(_cfg.MaxItemBytes)} MB limit, so pasting it may lose formatting.");
             var write = DiagLog.Step("capture", "database write", 0);
             bool republished = false;
             try
@@ -256,7 +256,7 @@ namespace Clip.Core
             catch (Microsoft.Data.Sqlite.SqliteException)
             {
                 DiagLog.Write("capture", "database write FAILED (busy/read-only)");
-                Skipped?.Invoke("This clip was not saved: the database is busy. Try copying it again.");
+                Skipped?.Invoke("This copy was not saved: the Clip history file is busy. Copy it again.");
                 return;
             }
             finally { write.Dispose(); }

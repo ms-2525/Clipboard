@@ -309,7 +309,7 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
                 Settings
               </Dialog.Title>
               <Dialog.Description id="settings-desc" className="t-sec tight">
-                Clip runs in the tray and keeps history local to this machine.
+                Clip runs in the tray and keeps your history on this PC.
               </Dialog.Description>
             </div>
             <Dialog.Close asChild>
@@ -349,28 +349,28 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
                         <div className="set-subtitle">Startup</div>
                         <div className="set-row">
                           <div className="grow">
-                            <div className="label">Launch at login</div>
-                            <div className="t-sec">Capture clips as soon as Windows starts.</div>
+                            <div className="label">Start on login</div>
+                            <div className="t-sec">Start Clip automatically when you sign in to Windows.</div>
                           </div>
-                          <Switch.Root className="switch" checked={autostart} onCheckedChange={setAutostart} aria-label="Launch at login">
+                          <Switch.Root className="switch" checked={autostart} onCheckedChange={setAutostart} aria-label="Start on login">
                             <span className="thumbdot" />
                           </Switch.Root>
                         </div>
                         <div className="set-row">
                           <div className="grow">
                             <div className="label">Diagnostic logs</div>
-                            <div className="t-sec">Records timings, freezes and paste results to help fix problems. Turn off to save resources.</div>
+                            <div className="t-sec">Saves technical notes about speed and paste problems to help fix them. Turn off to use fewer resources.</div>
                           </div>
                           <Switch.Root className="switch" checked={diagnosticLogs} onCheckedChange={setDiagnosticLogs} aria-label="Diagnostic logs">
                             <span className="thumbdot" />
                           </Switch.Root>
                         </div>
-                        <div className="set-row" data-disabled="true" title="The v2 shell always starts in the tray">
+                        <div className="set-row" data-disabled="true" title="Clip always starts in the tray">
                           <div className="grow">
                             <div className="label">Start hidden in the tray</div>
-                            <div className="t-sec">The v2 build always starts in the tray; open it with the hotkey.</div>
+                            <div className="t-sec">Clip always starts hidden in the tray. Open it with your shortcut.</div>
                           </div>
-                          <Switch.Root className="switch" checked disabled aria-label="Start hidden">
+                          <Switch.Root className="switch" checked disabled aria-label="Start hidden in the tray">
                             <span className="thumbdot" />
                           </Switch.Root>
                         </div>
@@ -381,7 +381,7 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
                         <div className="set-row">
                           <div className="grow">
                             <div className="label">Time format</div>
-                            <div className="t-sec">List timestamps as 24-hour or 12-hour.</div>
+                            <div className="t-sec">Show times in the list as 24-hour or 12-hour.</div>
                           </div>
                           <RadioGroup.Root
                             className="radio-inline"
@@ -409,15 +409,15 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
                     <>
                       <div className="settings-pane-head">
                         <div className="t-title">Shortcuts</div>
-                        <div className="t-sec">The two global hotkeys, and every key the list answers to.</div>
+                        <div className="t-sec">The two shortcuts that work in any app, and every key the list answers to.</div>
                       </div>
                       <div className="set-group">
                         <div className="set-subtitle">Global</div>
                         <div className="set-row">
                           <div className="grow">
-                            <div className="label">Open Clip hotkey</div>
+                            <div className="label">Open Clip shortcut</div>
                             <div className="t-sec">
-                              {capturing === 'open' ? 'Press the new combination. Esc keeps the current one.' : 'Click the keys, then type the new combination.'}
+                              {capturing === 'open' ? 'Press the new shortcut. Esc keeps the current one.' : 'Click the keys, then press the new shortcut.'}
                             </div>
                             {error && (
                               <div className="t-sec set-error" role="alert">
@@ -435,16 +435,16 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
                             onBlur={() => {
                               if (capturing === 'open') setCapturing(null)
                             }}
-                            aria-label="Change the open Clip hotkey"
+                            aria-label="Change the open Clip shortcut"
                           >
                             <Keycaps combo={capturing === 'open' ? 'Press keys' : hotkey} />
                           </button>
                         </div>
                         <div className="set-row">
                           <div className="grow">
-                            <div className="label">Plain-paste hotkey</div>
+                            <div className="label">Plain-text paste shortcut</div>
                             <div className="t-sec">
-                              {capturing === 'plain' ? 'Press the new combination. Esc keeps the current one.' : 'Pastes the newest clip as plain text, without opening the list.'}
+                              {capturing === 'plain' ? 'Press the new shortcut. Esc keeps the current one.' : 'Pastes the newest clip as plain text, without opening the list.'}
                             </div>
                           </div>
                           <button
@@ -456,7 +456,7 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
                             onBlur={() => {
                               if (capturing === 'plain') setCapturing(null)
                             }}
-                            aria-label="Change the plain-paste hotkey"
+                            aria-label="Change the plain-text paste shortcut"
                           >
                             <Keycaps combo={capturing === 'plain' ? 'Press keys' : plainHotkey} />
                           </button>
@@ -572,7 +572,7 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
                         <div className="set-row">
                           <div className="grow">
                             <div className="label">App size</div>
-                            <div className="t-sec">Scales text and spacing together; 100% is the designed size.</div>
+                            <div className="t-sec">Scales text and spacing together; 100% is the normal size.</div>
                           </div>
                           <Slider.Root className="slider" min={ZOOM_MIN} max={ZOOM_MAX} step={1} value={[settings.uiZoom]} onValueChange={([value]) => pickZoom(value)}>
                             <Slider.Track className="slider-track">
@@ -583,7 +583,7 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
                           </Slider.Root>
                           <span className="set-value">{settings.uiZoom}%</span>
                         </div>
-                        <div className="t-sec">Saved as soon as it changes; Ctrl + / Ctrl − step it, Ctrl 0 resets to 100%.</div>
+                        <div className="t-sec">Saved as soon as it changes. Ctrl++ and Ctrl+− change the size; Ctrl+0 resets it to 100%.</div>
                       </div>
                     </>
                   )}
@@ -592,7 +592,7 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
                     <>
                       <div className="settings-pane-head">
                         <div className="t-title">Notifications</div>
-                        <div className="t-sec">The toast that confirms each capture. Preview shows the real one — with the sliders as set here, even before Save. Each click shows the next case: short text, long text, a table, then an image.</div>
+                        <div className="t-sec">The notification that confirms each copy. Preview shows the real one using the sizes set here, even before you save. Each click shows the next example: short text, long text, a table, then an image.</div>
                       </div>
                       <div className="set-group">
                         <div className="set-row">
@@ -611,7 +611,7 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
                         <div className="set-row">
                           <div className="grow">
                             <div className="label">Maximum width</div>
-                            <div className="t-sec">Widest the toast may grow.</div>
+                            <div className="t-sec">How wide the notification can get.</div>
                           </div>
                           <Slider.Root className="slider" min={240} max={900} step={10} value={[notifWidth]} onValueChange={([value]) => setNotifWidth(value)} aria-label="Maximum width">
                             <Slider.Track className="slider-track">
@@ -624,7 +624,7 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
                         <div className="set-row">
                           <div className="grow">
                             <div className="label">Maximum height</div>
-                            <div className="t-sec">Text shows as many whole lines as fit; short text stays short. Images get 1.8× this.</div>
+                            <div className="t-sec">Text shows as many whole lines as fit, and short text stays short. Images can be 1.8 times this tall.</div>
                           </div>
                           <Slider.Root className="slider" min={60} max={700} step={10} value={[notifHeight]} onValueChange={([value]) => setNotifHeight(value)} aria-label="Maximum height">
                             <Slider.Track className="slider-track">
@@ -637,7 +637,7 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
                         <div className="set-row">
                           <div className="grow">
                             <div className="label">Show on main monitor only</div>
-                            <div className="t-sec">Off: the toast appears on the screen you copied from. On: always your main display.</div>
+                            <div className="t-sec">Off: appears on the monitor you copied from. On: always on your main monitor.</div>
                           </div>
                           <Switch.Root className="switch" checked={mainMonitorOnly} onCheckedChange={setMainMonitorOnly} aria-label="Show on main monitor only">
                             <span className="thumbdot" />
@@ -645,8 +645,8 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
                         </div>
                         <div className="set-row">
                           <div className="grow">
-                            <div className="label">Preview toast</div>
-                            <div className="t-sec">Shows the real native toast — each click shows the next case.</div>
+                            <div className="label">Preview notification</div>
+                            <div className="t-sec">Shows a real notification. Each click shows the next example.</div>
                           </div>
                           <button className="btn ghost sm" onClick={() => onPreviewToast({ width: notifWidth, height: notifHeight, durationSec: seconds, mainMonitorOnly })} type="button">
                             Preview
@@ -660,7 +660,7 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
                     <>
                       <div className="settings-pane-head">
                         <div className="t-title">Storage</div>
-                        <div className="t-sec">Everything stays in a local database on this machine.</div>
+                        <div className="t-sec">Everything stays in a file on this PC.</div>
                       </div>
                       <div className="set-group">
                         <div className="set-subtitle">Local database</div>
@@ -694,8 +694,8 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
                         {confirmClear ? (
                           <div className="set-row">
                             <div className="grow">
-                              <div className="label">Delete all clips in Clipboard and Images?</div>
-                              <div className="t-sec">Pinned clips and tabs stay. This cannot be undone.</div>
+                              <div className="label">Delete all clips in Inbox and Images?</div>
+                              <div className="t-sec">Pinned clips and clips in your own tabs stay. This cannot be undone.</div>
                             </div>
                             <button className="btn ghost sm" onClick={() => setConfirmClear(false)}>
                               Keep clips
@@ -715,7 +715,7 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
                           <div className="set-row">
                             <div className="grow">
                               <div className="label">Clear history</div>
-                              <div className="t-sec">Delete all clips in Clipboard and Images; pinned clips and tabs stay.</div>
+                              <div className="t-sec">Delete all clips in Inbox and Images; pinned clips and clips in your own tabs stay.</div>
                             </div>
                             <button className="btn sm" onClick={() => setConfirmClear(true)}>
                               Clear…
@@ -730,13 +730,13 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
                     <>
                       <div className="settings-pane-head">
                         <div className="t-title">About</div>
-                        <div className="t-sec">Known limits of this build, where they bite.</div>
+                        <div className="t-sec">Known limits of this build.</div>
                       </div>
                       <div className="set-group">
-                        <div className="t-sec">Colour emoji can show as boxes in the preview; the copy itself is untouched.</div>
-                        <div className="t-sec">HTML from Google Docs, Notion or a web page is simplified on the way back into those apps; the words stay.</div>
-                        <div className="t-sec">OCR text is there to find a picture. Never read an amount from it.</div>
-                        <div className="t-sec">Excel turns a leading zero, 007, into 7 when it opens a CSV; Clip writes the file correctly.</div>
+                        <div className="t-sec">Colour emoji may show as boxes in Clip. The copied text is not changed.</div>
+                        <div className="t-sec">Formatting from Google Docs, Notion or a web page is simplified when pasted back into those apps. The words stay.</div>
+                        <div className="t-sec">Text read from images is only there to help you find them. Never rely on it for amounts.</div>
+                        <div className="t-sec">Excel drops leading zeros (007 becomes 7) when it opens a CSV file. Clip saves the file correctly.</div>
                       </div>
                     </>
                   )}

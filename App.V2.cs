@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -33,6 +34,7 @@ namespace Clip
         MenuItem _trayHeader;
         MenuItem _trayNotes;
         MenuItem _trayLogin;
+        int _trayLoginClicks; // UI thread; bumped by each tray click so a stale background read never reverts it
         MenuItem _trayLogs;
 
         void StartV2Shell(string[] args)
@@ -57,15 +59,13 @@ namespace Clip
 
             _cfg = Config.Load();
             DiagLog.Start(Config.DataDir, Dispatcher.Thread.ManagedThreadId,
-                ping => Dispatcher.BeginInvoke(DispatcherPriority.Send, ping), _cfg.DiagnosticLogs);
+                ping => Dispatcher.BeginInvoke(DispatcherPriority.Send, ping), _cfg.DiagnosticLogs, new FreezeProbe(Dispatcher));
             DiagLog.Write("app", $"start {Product} {typeof(App).Assembly.GetName().Version} | {Environment.OSVersion} | {Environment.ProcessorCount} logical CPUs | " +
                 $"maxItems {_cfg.MaxItems}, toast {(_cfg.Notification.Enabled ? "on" : "off")}, hotkey {_cfg.Hotkey}");
-            // Older builds wrote an HKCU Run value; turn it into the visible Startup-folder shortcut once
-            // so there is exactly one way Windows can start Clip.
-            Autostart.MigrateLegacyRunEntry();
-            // A fresh install has no shortcut yet: write it once so the tray tick and the Settings
-            // switch agree from the first right-click.
-            if (_cfg.WasNew) Autostart.Set(true);
+            // Older builds wrote an HKCU Run value; it becomes the visible Startup-folder shortcut once, and a
+            // fresh install gets the shortcut written, so the tray tick and the Settings switch agree from the
+            // first right-click. Shell COM is slow: all of it runs on the shared shortcut queue, never blocking start.
+            Autostart.StartupAsync(_cfg.WasNew);
             ClipboardItem.ClockFormat = _cfg.TimeFormat == "12h" ? "h:mm tt" : "HH:mm";
             _themeSetting = _cfg.Theme;
             _cfg.Theme = ApplyTheme(_themeSetting); // memory only: the page needs light|dark, never "system"
@@ -145,6 +145,7 @@ namespace Clip
             {
                 _store?.Dispose();
                 _store = null;
+                Config.FlushQueued();
                 DiagLog.Write("app", "exit");
                 DiagLog.Flush();
                 Release(_mutex);
@@ -175,7 +176,7 @@ namespace Clip
             _capture.Skipped += reason =>
             {
                 DiagLog.Write("capture", "skipped: " + reason);
-                string text = (reason ?? "").Replace("Image skipped:", "Image not saved:");
+                string text = reason ?? "";
                 Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
                 {
                     _shell?.NotifySkipped(reason);
@@ -269,14 +270,14 @@ namespace Clip
             else
             {
                 _shell?.NotifyHotkeyFailed(_cfg.Hotkey);
-                _notif?.ShowMessage($"Could not register {_cfg.Hotkey}. Another app may own it.");
+                _notif?.ShowMessage($"{_cfg.Hotkey} is already used by another app, so Clip cannot use it. Choose a different shortcut in Settings.");
                 popup.Dispose();
             }
             if (plain.Registered) _hotkeyPlain = plain;
             else
             {
                 _shell?.NotifyHotkeyFailed(_cfg.HotkeyPlain);
-                _notif?.ShowMessage($"Could not register {_cfg.HotkeyPlain}. Another app may own it.");
+                _notif?.ShowMessage($"{_cfg.HotkeyPlain} is already used by another app, so Clip cannot use it. Choose a different shortcut in Settings.");
                 plain.Dispose();
             }
         }
@@ -308,7 +309,7 @@ namespace Clip
             var menu = new ContextMenu { StaysOpen = false };
             _trayHeader = new MenuItem { Header = $"Open: {_cfg.Hotkey}", IsEnabled = false };
             menu.Items.Add(_trayHeader);
-            AddTrayItem(menu, $"{Product}: show/hide", () => _shell?.Toggle());
+            AddTrayItem(menu, $"Show or hide {Product}", () => _shell?.Toggle());
             AddTrayItem(menu, "Settings\u2026", () => _shell?.ShowForSettings());
             _trayNotes = new MenuItem { Header = "Notifications", IsCheckable = true, IsChecked = _cfg.Notification.Enabled };
             _trayNotes.Click += (s, e) =>
@@ -318,7 +319,17 @@ namespace Clip
             };
             menu.Items.Add(_trayNotes);
             _trayLogin = new MenuItem { Header = "Start on login", IsCheckable = true, IsChecked = true };
-            _trayLogin.Click += (s, e) => Autostart.Set(_trayLogin.IsChecked);
+            _trayLogin.Click += (s, e) =>
+            {
+                bool want = _trayLogin.IsChecked;
+                _trayLoginClicks++; // a refresh still in flight must not undo this click
+                Autostart.WriteAsync(want).ContinueWith(t =>
+                {
+                    if (t.IsCompletedSuccessfully && t.Result) return;
+                    DiagLog.Write("autostart", "tray write to " + (want ? "on" : "off") + " FAILED");
+                    Dispatcher.BeginInvoke(() => _trayLogin.IsChecked = Autostart.Known ?? !want);
+                });
+            };
             menu.Items.Add(_trayLogin);
             // Same flag as Settings' switch: off stops the log writer and freeze watchdog threads.
             _trayLogs = new MenuItem { Header = "Diagnostic logs", IsCheckable = true, IsChecked = _cfg.DiagnosticLogs };
@@ -375,24 +386,26 @@ namespace Clip
         {
             EnsureTrayMenu();
             EnsureTrayHost();
-            // Rows only: the structure is cached, the ticks are re-read live on every open.
-            // Header (hotkey may have changed) + in-memory flags are free; the Startup
-            // shortcut read is the only disk/COM hit and it stays honest per open.
+            // Rows only: the structure is cached, the ticks are re-read on every open. Header (hotkey may have
+            // changed) + in-memory flags are free. The Startup shortcut read is shell COM (0.5 s+ on a slow
+            // laptop): the menu opens at once with the last known tick and the fresh read corrects it if it differs.
             _trayHeader.Header = $"Open: {_cfg.Hotkey}";
             _trayNotes.IsChecked = _cfg.Notification.Enabled;
-            _trayLogin.IsChecked = Autostart.IsEnabled();
+            if (Autostart.Known is bool known) _trayLogin.IsChecked = known;
+            int clicks = _trayLoginClicks;
+            Autostart.ReadAsync().ContinueWith(t =>
+            {
+                if (t.IsCompletedSuccessfully)
+                    Dispatcher.BeginInvoke(() => { if (clicks == _trayLoginClicks) _trayLogin.IsChecked = t.Result; });
+            });
             _trayLogs.IsChecked = _cfg.DiagnosticLogs;
             OpenTrayMenuAtCursor(_trayMenu);
         }
 
-        /// <summary>Persists the config without losing a "system" theme choice (same swap as the settings save).</summary>
-        void SaveCfg()
-        {
-            string live = _cfg.Theme;
-            _cfg.Theme = _themeSetting;
-            _cfg.Save();
-            _cfg.Theme = live;
-        }
+        /// <summary>Persists the config through the single config.json writer; the snapshot carries the raw theme choice ("system" survives).</summary>
+        void SaveCfg() => Config.SaveQueued(_cfg.Snapshot(_themeSetting)).ContinueWith(
+            t => DiagLog.Write("config", "tray save FAILED " + t.Exception.GetBaseException().Message),
+            TaskContinuationOptions.OnlyOnFaulted);
 
         /// <summary>Both trays open at the cursor; Win11 refused H.NotifyIcon's own routing.</summary>
         void OpenTrayMenuAtCursor(ContextMenu menu)
@@ -412,7 +425,10 @@ namespace Clip
             // app below and WPF light-dismiss never fires. The cached 1px helper owns foreground instead.
             // Reused across opens (Hide on Closed): no new Window, no new HWND, no re-registration.
             var host = _trayHost;
-            if (menu.IsOpen) { try { menu.IsOpen = false; } catch { } }
+            // One right-click raises BOTH TrayRightMouseUp and TrayKeyboardContextMenu (WM_CONTEXTMENU).
+            // Closing + reopening here hid the host mid-open (Closed → Hide), stranding the menu at (0,0)
+            // with no light-dismiss. Already open = nothing to do.
+            if (menu.IsOpen) return;
             MonitorPlacement.MoveTo(host, target);
             host.Left = dipX;
             host.Top = dipY;

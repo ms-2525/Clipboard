@@ -2,6 +2,7 @@ import { makeClips, MOCK_TABS, mockThumb } from './data'
 import { tableShape, takeTopTableRows } from './tsvTable'
 import { REAL_CLIPS } from './realClips'
 import { EXCEL_CLIPS } from './excelClips'
+import { LINK_CLIPS, mockLinksOf } from './linkClips'
 import { toSettings, type ClipBody, type ClipItem, type Host, type HostEvent, type HostTab, type ItemsQuery, type SearchResult, type SettingsPatch } from './host'
 
 /**
@@ -107,6 +108,7 @@ export function createMockHost(): Host {
   // `?mock=darkband` serves one dark-source ChatGPT capture (row must drop its background);
   // `?mock=excel` serves two real Excel captures (class-based fills, borders, ######## in a narrow cell);
   // `?mock=tsv` serves cell text with NO HTML (a grid and a tab-indented code block);
+  // `?mock=links` serves rich clips with hyperlinks (one, five with a repeat, none);
   // `?mock=1` is the 1,000-row fixture the virtualiser and keyboard checks use;
   // `?mock=1000` keeps every row in the All tab, for the 1,000-row render measurement.
   const params = new URLSearchParams(window.location.search)
@@ -114,6 +116,7 @@ export function createMockHost(): Host {
   const darkBand = params.get('mock') === 'darkband'
   const excel = params.get('mock') === 'excel'
   const tsv = params.get('mock') === 'tsv'
+  const links = params.get('mock') === 'links'
   const flat = params.get('mock') === '1000'
   // `?rich=1` makes every row of the 1,000-row fixture rich: the 10-mounted-rich-row measurement.
   const richAll = params.get('rich') === '1'
@@ -128,6 +131,7 @@ export function createMockHost(): Host {
       realBodies.set(clip.item.id, { text: clip.text, html: clip.html, rtf: null, formats: clip.item.formats })
     }
   }
+  if (links) for (const clip of LINK_CLIPS) realBodies.set(clip.item.id, clip.body)
   if (darkBand) {
     realBodies.set(DARK_BAND_CLIP.id, {
       text: DARK_BAND_CLIP.text,
@@ -139,7 +143,9 @@ export function createMockHost(): Host {
   const realThumbs = new Map<number, string>(
     REAL_CLIPS.filter((clip) => clip.thumb).map((clip) => [clip.item.id, clip.thumb as string]),
   )
-  let clips: ClipItem[] = darkBand
+  let clips: ClipItem[] = links
+    ? LINK_CLIPS.map((clip) => clip.item)
+    : darkBand
     ? [DARK_BAND_CLIP]
     : tsv
       ? TSV_ONLY_CLIPS
@@ -161,6 +167,14 @@ export function createMockHost(): Host {
     __mockGetThumbIds?: number[]
     __mockHideCalls?: number
     __mockPasteIds?: number[]
+    __mockCopiedText?: string
+    __mockOpenedLinks?: string[]
+    __mockCopyIds?: number[]
+    __mockListTabsCalls?: number
+    /** e2e: hold every paste reply this long, like Word keeping the clipboard. */
+    __mockPasteDelayMs?: number
+    /** e2e: answer paste with this reply instead of the default refusal. */
+    __mockPasteReply?: { pasted: boolean; code?: string; error?: string }
   }
   counter.__mockGetItemCalls = 0
   counter.__mockGetItemIds = []
@@ -168,6 +182,9 @@ export function createMockHost(): Host {
   counter.__mockGetThumbIds = []
   counter.__mockHideCalls = 0
   counter.__mockPasteIds = []
+  counter.__mockOpenedLinks = []
+  counter.__mockCopyIds = []
+  counter.__mockListTabsCalls = 0
   const deleted: { clip: ClipItem; index: number }[] = []
   const listeners = new Set<(event: HostEvent) => void>()
   let tabs: HostTab[] = MOCK_TABS.map((tab) => ({ ...tab }))
@@ -180,7 +197,7 @@ export function createMockHost(): Host {
     const clean = (name ?? '').trim()
     if (clean.length === 0) throw new Error('Enter a tab name.')
     if (clean.length > 24) throw new Error('Tab names are 24 characters at most.')
-    if ([...clean].some((char) => char.charCodeAt(0) < 32)) throw new Error('Tab names cannot contain control characters.')
+    if ([...clean].some((char) => char.charCodeAt(0) < 32)) throw new Error('Tab names cannot contain line breaks or other special characters.')
     if (tabs.some((tab) => tab.id !== exceptId && tab.name.toLowerCase() === clean.toLowerCase())) {
       throw new Error('A tab with that name already exists.')
     }
@@ -326,18 +343,20 @@ export function createMockHost(): Host {
     getItem: async (id: number) => {
       counter.__mockGetItemCalls = (counter.__mockGetItemCalls ?? 0) + 1
       counter.__mockGetItemIds?.push(id)
-      if (real && realBodies.has(id)) return wait(realBodies.get(id) ?? null)
-      if (darkBand && realBodies.has(id)) return wait(realBodies.get(id) ?? null)
-      // Saved edits persist HTML like the host store (SaveEditor writes Html):
-      // prefer it over the rebuilt preview so markup round-trips through getItem.
-      const stored = realBodies.get(id)
-      if (stored?.html) return wait({ ...stored })
-      const clip = clips.find((entry) => entry.id === id)
-      return wait(
-        clip
+      const body = ((): ClipBody | null => {
+        if (real && realBodies.has(id)) return realBodies.get(id) ?? null
+        if (darkBand && realBodies.has(id)) return realBodies.get(id) ?? null
+        // Saved edits persist HTML like the host store (SaveEditor writes Html):
+        // prefer it over the rebuilt preview so markup round-trips through getItem.
+        const stored = realBodies.get(id)
+        if (stored?.html) return { ...stored }
+        const clip = clips.find((entry) => entry.id === id)
+        return clip
           ? { text: clip.text, html: clip.hasHtml ? '<p>' + clip.text + '</p>' : null, rtf: null, formats: clip.formats }
-          : null,
-      )
+          : null
+      })()
+      // The host adds the addresses from Core\ClipLinks.cs to every body it returns.
+      return wait(body && { ...body, links: mockLinksOf(body.html) })
     },
     getItemPreview: async (id: number, maxRows = 500) => {
       const body = realBodies.get(id)
@@ -368,6 +387,7 @@ export function createMockHost(): Host {
     // The host writes the stored clip (and its text plane) to the OS clipboard; the preview does the
     // same with the text so copy is real and e2e can read back exactly what a plain paste would get.
     copy: async ({ id }: { id: number }) => {
+      counter.__mockCopyIds?.push(id)
       const body = realBodies.get(id)
       const clip = clips.find((entry) => entry.id === id)
       const text = body?.text ?? clip?.text ?? ''
@@ -378,13 +398,28 @@ export function createMockHost(): Host {
       }
       return wait(undefined)
     },
+    copyText: async (text: string) => {
+      counter.__mockCopiedText = text // e2e reads exactly what was copied
+      try {
+        await navigator.clipboard.writeText(text)
+      } catch {
+        // No clipboard permission in this browser: the copy still succeeds, as the host's does.
+      }
+      return wait(undefined)
+    },
+    openLink: async (href: string) => {
+      counter.__mockOpenedLinks?.push(href)
+      return wait(undefined)
+    },
     paste: async ({ id }: { id: number }) => {
       counter.__mockPasteIds?.push(id) // e2e reads which clip a paste asked for
-      return wait({ pasted: false, error: 'Paste is not wired yet' })
+      const reply = counter.__mockPasteReply ?? { pasted: false, error: 'Paste is not wired yet' }
+      if (counter.__mockPasteDelayMs) await new Promise((resolve) => window.setTimeout(resolve, counter.__mockPasteDelayMs))
+      return wait(reply)
     },
     delete: async ({ id, ids }: { id?: number; ids?: number[] }) => {
       const wanted = Array.isArray(ids) && ids.length > 0 ? ids : typeof id === 'number' ? [id] : []
-      if (wanted.length === 0) throw new Error('Clip not found')
+      if (wanted.length === 0) throw new Error('That clip no longer exists.')
       const gone: number[] = []
       for (const target of wanted) {
         const index = clips.findIndex((clip) => clip.id === target)
@@ -394,7 +429,7 @@ export function createMockHost(): Host {
         emit({ event: 'deleted', data: { id: target } })
         gone.push(target)
       }
-      if (gone.length === 0) throw new Error('Clip not found')
+      if (gone.length === 0) throw new Error('That clip no longer exists.')
       return wait({ deleted: true, deletedIds: gone })
     },
     restore: async ({ id }) => {
@@ -406,7 +441,7 @@ export function createMockHost(): Host {
     },
     togglePin: async ({ id }) => {
       const clip = clips.find((entry) => entry.id === id)
-      if (!clip) throw new Error('Clip not found')
+      if (!clip) throw new Error('That clip no longer exists.')
       clips = clips.map((entry) => (entry.id === id ? { ...entry, pinned: !entry.pinned } : entry))
       return wait(undefined)
     },
@@ -414,7 +449,10 @@ export function createMockHost(): Host {
       clips = clips.map((entry) => (entry.id === id ? { ...entry, tabId } : entry))
       return wait(undefined)
     },
-    listTabs: async () => wait({ tabs: withCounts(), pinnedTabId: tabs.find((tab) => tab.kind === 'pinned')?.id ?? 0 }),
+    listTabs: async () => {
+      counter.__mockListTabsCalls = (counter.__mockListTabsCalls ?? 0) + 1
+      return wait({ tabs: withCounts(), pinnedTabId: tabs.find((tab) => tab.kind === 'pinned')?.id ?? 0 })
+    },
     createTab: async ({ name }) => {
       const clean = cleanName(name)
       const tab: HostTab = { id: Math.max(0, ...tabs.map((entry) => entry.id)) + 1, name: clean, kind: 'custom', count: 0 }
@@ -423,7 +461,7 @@ export function createMockHost(): Host {
     },
     renameTab: async ({ id, name }) => {
       const tab = tabs.find((entry) => entry.id === id)
-      if (!tab) throw new Error('no tab with id ' + id)
+      if (!tab) throw new Error('That tab no longer exists.')
       if (tab.kind === 'pinned') throw new Error('The Pinned tab cannot be renamed.')
       const clean = cleanName(name, id)
       tabs = tabs.map((entry) => (entry.id === id ? { ...entry, name: clean } : entry))
@@ -431,7 +469,7 @@ export function createMockHost(): Host {
     },
     deleteTab: async ({ id }) => {
       const tab = tabs.find((entry) => entry.id === id)
-      if (!tab) throw new Error('no tab with id ' + id)
+      if (!tab) throw new Error('That tab no longer exists.')
       if (tab.kind === 'pinned') throw new Error('The Pinned tab cannot be deleted.')
       const purged = clips.filter((clip) => clip.tabId === id).length
       clips = clips.filter((clip) => clip.tabId !== id)
@@ -460,8 +498,8 @@ export function createMockHost(): Host {
     // toast path can be seen in a browser; the real file is only ever written by Clip.Host.
     exportClip: async ({ id, format }) => {
       const clip = clips.find((entry) => entry.id === id)
-      if (!clip) throw new Error('Clip not found')
-      if (clip.kind === 'files') throw new Error('A file list is not a document, so there is nothing to save.')
+      if (!clip) throw new Error('That clip no longer exists.')
+      if (clip.kind === 'files') throw new Error('A list of files cannot be exported.')
       const ext =
         format !== 'auto'
           ? format
@@ -475,7 +513,7 @@ export function createMockHost(): Host {
     },
     openInApp: async ({ id }) => {
       const clip = clips.find((entry) => entry.id === id)
-      if (!clip) throw new Error('Clip not found')
+      if (!clip) throw new Error('That clip no longer exists.')
       // Preview-only: a blob in a new tab stands in for the OS default app.
       const thumb = real ? realThumbs.get(id) ?? null : mockThumb(id)
       const url =
@@ -497,10 +535,10 @@ export function createMockHost(): Host {
       // Either global chord can conflict, like the host: the losing chord keeps its working binding.
       const nextPlain = patch.hotkeyPlain ?? settings.hotkeyPlain
       if (patch.hotkey && patch.hotkey.toUpperCase() === nextPlain.toUpperCase()) {
-        return wait({ config: settings, hotkeyError: `Could not register ${patch.hotkey}. Another app may own it; kept ${settings.hotkey}.` })
+        return wait({ config: settings, hotkeyError: `${patch.hotkey} is already used by another app, so Clip kept ${settings.hotkey}. Choose a different shortcut.` })
       }
       if (patch.hotkeyPlain && patch.hotkeyPlain.toUpperCase() === (patch.hotkey ?? settings.hotkey).toUpperCase()) {
-        return wait({ config: settings, hotkeyError: `Could not register ${patch.hotkeyPlain}. Another app may own it; kept ${settings.hotkeyPlain}.` })
+        return wait({ config: settings, hotkeyError: `${patch.hotkeyPlain} is already used by another app, so Clip kept ${settings.hotkeyPlain}. Choose a different shortcut.` })
       }
       settings = next
       emit({ event: 'settingsSaved', data: settings })
@@ -512,7 +550,7 @@ export function createMockHost(): Host {
       const clip = clips.find((entry) => entry.id === id)
       if (!clip) return wait({ saved: false, error: 'That clip no longer exists.' })
       if (!html.trim()) return wait({ saved: false, error: 'The editor is empty, so nothing was saved.' })
-      if (/<script/i.test(html)) return wait({ saved: false, error: 'The clip contains a script, so it was not saved.' })
+      if (/<script/i.test(html)) return wait({ saved: false, error: 'Clip cannot save content that contains a script.' })
       // Mirror the host store: every save persists the full HTML body (RTF is
       // dropped on edit), so reopen loads what was saved, not a rebuilt preview.
       realBodies.set(id, { text, html, rtf: null, formats: [] })
@@ -539,7 +577,7 @@ export function createMockHost(): Host {
     },
     reOcr: async ({ id }) => {
       const clip = clips.find((entry) => entry.id === id)
-      if (!clip || (clip.kind !== 'image' && !clip.hasImage)) throw new Error('Only an image clip can be re-read.')
+      if (!clip || (clip.kind !== 'image' && !clip.hasImage)) throw new Error('Only image clips have text to read.')
       // The mock has no Windows OCR. A fixed read stands in, and it is NOT written:
       // Save clip is what stores the words. An empty stored body still re-reads.
       const text = 'OCR-RESCAN'

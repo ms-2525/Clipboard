@@ -39,7 +39,7 @@ namespace Clip.Host
             Func<ClipExportResult, string, string> askPath, ModalGate modals, Action show)
         {
             var stored = store.GetImage(id);
-            if (stored == null) throw new ArgumentException("no clip with id " + id);
+            if (stored == null) throw new ArgumentException("That clip no longer exists.");
             var formats = store.GetFormats(id).Select(f => f.fmt).ToList();
             var item = new ClipboardItem
             {
@@ -73,7 +73,7 @@ namespace Clip.Host
                 catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
                 {
                     // PathTooLongException is an IOException; the page toasts this sentence.
-                    throw new InvalidOperationException("Could not save the clip: " + ex.Message);
+                    throw new InvalidOperationException("Could not export the clip: " + ex.Message);
                 }
                 return new { saved = true, path = chosen };
             }
@@ -90,7 +90,7 @@ namespace Clip.Host
         {
             var dlg = new SaveFileDialog
             {
-                Title = "Save clip",
+                Title = "Export clip",
                 FileName = suggested,
                 DefaultExt = planned.Extension,
                 AddExtension = true,
@@ -128,9 +128,9 @@ namespace Clip.Host
             {
                 Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
             }
-            catch (Exception ex)
+            catch (Exception)
             {
-                throw new InvalidOperationException("No app opens " + ext + " files: " + ex.Message);
+                throw new InvalidOperationException("Windows has no app set up to open " + ext + " files.");
             }
             return new { saved = false, launched = true, path };
         }
@@ -139,7 +139,7 @@ namespace Clip.Host
         static (string path, string ext) TempClipFile(ClipboardStore store, string dbPath, long id)
         {
             var stored = store.GetImage(id);
-            if (stored == null) throw new ArgumentException("no clip with id " + id);
+            if (stored == null) throw new ArgumentException("That clip no longer exists.");
             var formats = store.GetFormats(id).Select(f => f.fmt).ToList();
             var rich = store.GetRich(id);
             var item = new ClipboardItem

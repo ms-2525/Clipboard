@@ -36,7 +36,7 @@ namespace Clip.Core
 
         /// <summary>Word-for-word what the App tells the user after a recovery; one home for the sentence.</summary>
         public const string CorruptionNotice =
-            "Clip history could not be read and was moved aside. A fresh history has started.";
+            "Clip could not read its history file, so it started a new, empty history. The old file was kept in the data folder.";
 
         /// <summary>
         /// Raised after a MID-SESSION recovery — a capture hit a damaged data page, which the constructor never

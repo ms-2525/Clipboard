@@ -183,7 +183,7 @@ DELETE FROM tabs WHERE id = $id";
             if (name.Length == 0) throw new ArgumentException("Enter a tab name.");
             if (name.Length > 24) throw new ArgumentException("Tab names are 24 characters at most.");
             foreach (var c in name)
-                if (char.IsControl(c)) throw new ArgumentException("Tab names cannot contain control characters.");
+                if (char.IsControl(c)) throw new ArgumentException("Tab names cannot contain line breaks or other special characters.");
             return name;
         }
 

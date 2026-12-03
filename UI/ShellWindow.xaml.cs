@@ -160,8 +160,8 @@ namespace Clip.UI
                 // bundle host) used to wear the same message. Log the real one and say where it is.
                 global::Clip.App.LogCrash("shell", ex);
                 Notice.Text = ex is WebView2RuntimeNotFoundException
-                    ? "The WebView2 runtime is not available, so the Clip window cannot be shown."
-                    : "Clip could not start its window. Details are in crash.log in the Clip data folder.";
+                    ? "Clip needs Microsoft Edge WebView2 to show its window, and it is not installed. Install it from Microsoft, then start Clip again."
+                    : "Clip could not start its window. Details are saved in crash.log in the Clip data folder (tray menu > Open data folder).";
                 Notice.Visibility = Visibility.Visible;
                 EndWarm(); // no frame will ever arrive; give the window its real show settings
             }

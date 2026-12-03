@@ -28,7 +28,7 @@ namespace Clip.Core
             {
                 if (png > _cfg.MaxImageBytes)
                 {
-                    Skipped?.Invoke($"Image skipped: {Megabytes(png)} MB over the {Megabytes(_cfg.MaxImageBytes)} MB limit");
+                    Skipped?.Invoke($"This image was not saved: it is {Megabytes(png)} MB, over the {Megabytes(_cfg.MaxImageBytes)} MB limit.");
                     return null;
                 }
                 var bytes = ClipboardFormats.ReadOpen(ClipboardFormats.PngId());
@@ -36,10 +36,10 @@ namespace Clip.Core
             }
             if (ClipboardFormats.SizeOpen(ClipboardFormats.DibId) <= 0) return null; // intentional: the clipboard holds no image
             var dib = ClipboardFormats.ReadOpen(ClipboardFormats.DibId);
-            if (!DibFile.TryDimensions(dib, out int w, out int h)) { Skipped?.Invoke("Image skipped: unreadable image"); return null; }
-            if (w > MaxDimension || h > MaxDimension || (long)w * h > MaxPixels) { Skipped?.Invoke("Image skipped: too large"); return null; }
+            if (!DibFile.TryDimensions(dib, out int w, out int h)) { Skipped?.Invoke("This image was not saved: it could not be read. Copy it again."); return null; }
+            if (w > MaxDimension || h > MaxDimension || (long)w * h > MaxPixels) { Skipped?.Invoke("This image was not saved: it has too many pixels."); return null; }
             var bmp = DibFile.ToBmp(dib);
-            if (bmp == null) Skipped?.Invoke("Image skipped: unreadable image");
+            if (bmp == null) Skipped?.Invoke("This image was not saved: it could not be read. Copy it again.");
             return bmp;
         }
 
@@ -54,13 +54,13 @@ namespace Clip.Core
             byte[] png = raw;
             if (HasPngSignature(raw) && HeaderTooLarge(raw, out var reason)) { Skipped?.Invoke(reason); return null; }
             var src = DecodePng(raw);
-            if (src == null) { Skipped?.Invoke("Image skipped: unreadable image"); return null; }
+            if (src == null) { Skipped?.Invoke("This image was not saved: it could not be read. Copy it again."); return null; }
             if (!HasPngSignature(raw))
             {
                 png = EncodePng(src);
                 if (!WithinLimit(png, _cfg.MaxImageBytes))
                 {
-                    Skipped?.Invoke($"Image skipped: {Megabytes(png?.Length ?? 0)} MB over the {Megabytes(_cfg.MaxImageBytes)} MB limit");
+                    Skipped?.Invoke($"This image was not saved: it is {Megabytes(png?.Length ?? 0)} MB, over the {Megabytes(_cfg.MaxImageBytes)} MB limit.");
                     return null;
                 }
             }
@@ -105,13 +105,13 @@ namespace Clip.Core
                 if (frame.PixelWidth > MaxDimension || frame.PixelHeight > MaxDimension ||
                     (long)frame.PixelWidth * frame.PixelHeight > MaxPixels)
                 {
-                    reason = "Image skipped: too large";
+                    reason = "This image was not saved: it has too many pixels.";
                     return true;
                 }
             }
             catch
             {
-                reason = "Image skipped: unreadable image";
+                reason = "This image was not saved: it could not be read. Copy it again.";
                 return true;
             }
             return false;

@@ -76,13 +76,20 @@ namespace Clip.UI
                 {
                     _lowMemoryWhileHidden.Stop();
                     if (IsVisible || _warming || Web.CoreWebView2 == null) return;
-                    Web.CoreWebView2.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Low;
+                    // Each half timed on its own: a freeze log then says whether the browser call or the GC held the UI thread.
+                    long workingSet = Environment.WorkingSet;
+                    using (DiagLog.Step("shell", "low memory: browser target set to low", 0))
+                        Web.CoreWebView2.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Low;
                     // Multi-MB bodies read for a paste or preview sit in the large-object heap until a full,
                     // compacting collection; hidden and idle is the one time that pause costs nothing.
                     long before = GC.GetTotalMemory(false);
-                    System.Runtime.GCSettings.LargeObjectHeapCompactionMode = System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
-                    GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
-                    DiagLog.Write("shell", $"hidden {LowMemoryAfterSeconds:0} s: browser memory target set to low; .NET heap {before >> 20} -> {GC.GetTotalMemory(false) >> 20} MB");
+                    using (DiagLog.Step("shell", "low memory: full compacting GC", 0))
+                    {
+                        System.Runtime.GCSettings.LargeObjectHeapCompactionMode = System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+                        GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+                    }
+                    DiagLog.Write("shell", $"hidden {LowMemoryAfterSeconds:0} s: .NET heap {before >> 20} -> {GC.GetTotalMemory(false) >> 20} MB, " +
+                        $"working set {workingSet >> 20} -> {Environment.WorkingSet >> 20} MB");
                 };
             }
             _lowMemoryWhileHidden.Stop();
@@ -94,7 +101,8 @@ namespace Clip.UI
             _lowMemoryWhileHidden?.Stop();
             var web = Web.CoreWebView2;
             if (web != null && web.MemoryUsageTargetLevel != CoreWebView2MemoryUsageTargetLevel.Normal)
-                web.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Normal;
+                using (DiagLog.Step("shell", "browser memory target back to normal", 0))
+                    web.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Normal;
         }
         readonly List<string> _hotkeyFailures = new List<string>();
 
@@ -186,7 +194,7 @@ namespace Clip.UI
             if (storage > _cfg.MaxStorageBytes) NotifyStorage(storage, _cfg.MaxStorageBytes);
         }
 
-        /// <summary>clip.db plus its WAL; 0 when the files cannot be read, because the notice is advisory.</summary>
+        /// <summary>clip.db only; 0 when the file cannot be read, because the notice is advisory.</summary>
         static long DbBytes(string dbPath) => ClipHost.DbBytes(dbPath);
 
         /// <summary>Tray Settings: the page owns that surface and has no route yet, so its own button is clicked.</summary>
@@ -279,9 +287,23 @@ namespace Clip.UI
 
         void OnNavigationCompleted(object sender, CoreWebView2NavigationCompletedEventArgs e) => _ = OnPageLoadedAsync();
 
+        bool _browserWatched;
+
         async Task OnPageLoadedAsync()
         {
             _pageReady = true;
+            // Diagnostics: freeze lines say whether the browser's window still pumps, and a browser crash is logged.
+            var web = Web.CoreWebView2;
+            if (web != null)
+            {
+                FreezeProbe.WatchBrowser(_shellHwnd, (int)web.BrowserProcessId);
+                if (!_browserWatched)
+                {
+                    _browserWatched = true;
+                    web.ProcessFailed += (s, a) => DiagLog.Write("webview",
+                        $"process failed: {a.ProcessFailedKind}, reason {a.Reason}, exit code {a.ExitCode}, {a.ProcessDescription}");
+                }
+            }
             // A failed hotkey is still true after a reload, so a fresh page is told again instead of losing it.
             foreach (var combo in _hotkeyFailures) Emit("hotkeyFailed", new { combo });
             if (!_warming) return;

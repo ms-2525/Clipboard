@@ -13,7 +13,7 @@ namespace Clip.Interop
         const uint INPUT_KEYBOARD = 1;
 
         /// <summary>The one refusal message; the host replies with it verbatim.</summary>
-        internal const string ClipboardWriteError = "Could not put this clip on the clipboard.";
+        internal const string ClipboardWriteError = "Could not put this clip on the clipboard. Try again.";
 
         /// <summary>SendInput was refused outright (UIPI, a locked desktop): the chord never reached the app.</summary>
         internal const string PasteBlockedError = "Windows blocked the paste into that app. Click into its text area and try again.";

@@ -30,8 +30,14 @@ export function diag(area: string, msg: string) {
   }
 }
 
-/** Milliseconds from this call to just after the next paint (rAF, then a task after it). */
-export function afterPaint(cb: (ms: number) => void) {
+/** performance.now() of the last hidden->visible change: rAF never runs while hidden. */
+let shownAt = 0
+
+/**
+ * Time from this call to just after the next paint (rAF, then a task after it), as "12ms". When the
+ * window was hidden in between, the wait is hidden time, not paint time: it reports "12ms after show".
+ */
+export function afterPaint(cb: (painted: string) => void) {
   if (!enabled) return
   try {
     const t0 = performance.now()
@@ -39,13 +45,41 @@ export function afterPaint(cb: (ms: number) => void) {
       const channel = new MessageChannel()
       channel.port1.onmessage = () => {
         channel.port1.close()
-        cb(elapsed(t0))
+        cb(shownAt > t0 ? `${elapsed(shownAt)}ms after show` : `${elapsed(t0)}ms`)
       }
       channel.port2.postMessage(0)
     })
   } catch {
     // No rAF/MessageChannel: the painted line is simply not logged.
   }
+}
+
+/** One line per visibility change; focus/blur, which flap 3-5 times per show, as one counted line per burst. */
+function watchWindow() {
+  let visibility = document.visibilityState
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === visibility) return
+    visibility = document.visibilityState
+    if (visibility === 'visible') shownAt = performance.now()
+    diag('visibility', visibility)
+  })
+  let burst: { n: number; t0: number; t1: number; last: string; timer: number } | null = null
+  const note = (event: Event) => {
+    if (!enabled) return
+    const now = performance.now()
+    burst ??= { n: 0, t0: now, t1: now, last: '', timer: 0 }
+    const b = burst
+    b.n++
+    b.t1 = now
+    b.last = event.type
+    window.clearTimeout(b.timer)
+    b.timer = window.setTimeout(() => {
+      burst = null
+      diag('window', `focus/blur x${b.n} in ${Math.round(b.t1 - b.t0)}ms last=${b.last}`)
+    }, 300)
+  }
+  window.addEventListener('focus', note)
+  window.addEventListener('blur', note)
 }
 
 function flush() {
@@ -111,3 +145,4 @@ try {
   // Already defined (HMR reload): the existing hook is fine.
 }
 observeLongTasks()
+watchWindow()

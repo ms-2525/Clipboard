@@ -130,10 +130,12 @@ export function EditorToolbar({ editor, pop, setPop, size, onSize, onSingleLine,
     return () => window.removeEventListener('mousedown', onDown)
   }, [pop, setPop])
 
-  const openLink = () => {
-    setLinkDraft(editor.getAttributes('link').href ?? '')
-    setPop((current) => (current === 'link' ? null : 'link'))
-  }
+  // However the box opens (this button, or Edit on the editor's link card), it starts from the link under the caret.
+  useEffect(() => {
+    if (pop === 'link') setLinkDraft(editor.getAttributes('link').href ?? '')
+  }, [pop, editor])
+
+  const openLink = () => setPop((current) => (current === 'link' ? null : 'link'))
 
   const applyLink = () => {
     const href = linkDraft.trim()
@@ -397,7 +399,7 @@ export function EditorToolbar({ editor, pop, setPop, size, onSize, onSingleLine,
       >
         <IconClearFormat />
       </button>
-      <button className="tool" onClick={onSingleLine} title="Collapse to one paragraph" aria-label="Single line">
+      <button className="tool" onClick={onSingleLine} title="Collapse to one paragraph" aria-label="Collapse to one paragraph">
         <IconSingleLine />
       </button>
       <button

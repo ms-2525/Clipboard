@@ -115,7 +115,7 @@ namespace Clip.Core
             string requested = (format ?? "auto").Trim().TrimStart('.').ToLowerInvariant();
             if (requested != "auto" && requested != "txt" && requested != "md" &&
                 requested != "csv" && requested != "png")
-                return Fail(kind, "Unknown format \"" + format + "\". Choose auto, txt, md, csv or png.");
+                return Fail(kind, "Clip cannot export \u201c" + format + "\u201d files. Use .txt, .md, .csv or .png.");
 
             switch (kind)
             {

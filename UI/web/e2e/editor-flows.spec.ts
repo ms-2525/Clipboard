@@ -12,7 +12,7 @@ import { pathToFileURL } from 'node:url'
  *   stored OCR text is EMPTY (""). mock.reOcr returns the fixed string OCR-RESCAN and
  *   does not write the clip; Save clip is what stores the words.
  * - Mock host ops actually supported: saveEditor (rejects empty/script html only; an
- *   image stays an image), reOcr (throws 'Only an image clip can be re-read.' for
+ *   image stays an image), reOcr (throws 'Only image clips have text to read.' for
  *   non-images; image clips get OCR-RESCAN and the stored row is unchanged),
  *   exportClip (throws for files), openInApp. UNCOVERED-WITH-REASON: a forced host
  *   save failure reaching the 'The clip could not be saved.' error banner is
@@ -77,7 +77,7 @@ test('revert edits: dirty banner clears, Esc closes with no discard prompt', asy
   await expect(ed.getByText('Unsaved changes')).toHaveCount(0)
   await page.keyboard.press('Escape')
   await expect(ed).toHaveCount(0)
-  await expect(page.getByText('Discard changes?')).toHaveCount(0)
+  await expect(page.getByText('Save changes before closing?')).toHaveCount(0)
 })
 
 test('copy with break-marks on carries no ¶/↵ glyphs, full text intact', async ({ page, context }) => {
@@ -104,7 +104,7 @@ test('copy with break-marks on carries no ¶/↵ glyphs, full text intact', asyn
   expect(text).not.toContain('¶')
   expect(text).not.toContain('↵')
   await page.keyboard.press('Escape')
-  await expect(page.getByText('Discard changes?')).toBeVisible()
+  await expect(page.getByText('Save changes before closing?')).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(ed).toHaveCount(0)
 })
@@ -119,7 +119,7 @@ test('image OCR: edit saves the words, re-read replaces them and does not save',
   await page.keyboard.press('F2')
   await expect(ed).toBeVisible()
   // Kind gate: this caption only renders for image clips.
-  await expect(ed).toContainText('Text read from the image — edit it below. It stays searchable.')
+  await expect(ed).toContainText('Text read from the image: edit it below. It stays searchable.')
   await expect(ed.getByRole('button', { name: 'Re-read text from image' })).toBeVisible()
   const body = ed.locator('.ProseMirror')
   await expect(body).toBeFocused()
@@ -144,7 +144,7 @@ test('image OCR: edit saves the words, re-read replaces them and does not save',
   await expect(body).not.toContainText('unsaved tail')
   await expect(ed.locator('.editor-foot')).toContainText('Unsaved changes')
   await page.keyboard.press('Escape')
-  await expect(page.getByText('Discard changes?')).toBeVisible()
+  await expect(page.getByText('Save changes before closing?')).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(ed).toHaveCount(0)
   // The discarded re-read left the saved words in place.
@@ -158,7 +158,7 @@ test('image OCR: edit saves the words, re-read replaces them and does not save',
   await page.keyboard.press('Escape')
   await expect(ed).toHaveCount(0)
   await page.keyboard.press('F2')
-  await expect(ed).toContainText('Text read from the image — edit it below. It stays searchable.')
+  await expect(ed).toContainText('Text read from the image: edit it below. It stays searchable.')
   await expect(body).toContainText('OCR-RESCAN')
   await page.keyboard.press('Escape')
   await expect(ed).toHaveCount(0)
@@ -232,7 +232,7 @@ test('character count moves per keystroke; Esc closes popover first, overlay sta
   // The same Esc stopped at the popover: the overlay is still open.
   await expect(ed).toHaveCount(1)
   await page.keyboard.press('Escape')
-  await expect(page.getByText('Discard changes?')).toBeVisible()
+  await expect(page.getByText('Save changes before closing?')).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(ed).toHaveCount(0)
 })

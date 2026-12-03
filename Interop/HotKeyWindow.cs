@@ -1,6 +1,7 @@
 using System;
 using System.Runtime.InteropServices;
 using System.Windows.Interop;
+using Clip.Core;
 
 namespace Clip.Interop
 {
@@ -119,6 +120,9 @@ namespace Clip.Interop
         {
             if (msg == WM_HOTKEY && wParam.ToInt64() == 1)
             {
+                // Both are milliseconds since boot; the unchecked difference survives the 49-day wrap.
+                int late = unchecked(Environment.TickCount - GetMessageTime());
+                if (late > 500) DiagLog.Write("hotkey", $"{Combo} fired {late} ms late (queued during a freeze)");
                 // Before the popup takes focus: the menu Alt is about to open belongs to the window that
                 // has focus right now (Alt+V then Down opened that window's system menu).
                 if (_maskModifier) PasteInjector.ReleaseHotkeyModifiers();
@@ -137,6 +141,9 @@ namespace Clip.Interop
         [DllImport("user32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
         static extern bool RegisterHotKey(IntPtr hwnd, int id, uint mods, uint vk);
+
+        [DllImport("user32.dll")]
+        static extern int GetMessageTime();
 
         [DllImport("user32.dll")]
         [return: MarshalAs(UnmanagedType.Bool)]

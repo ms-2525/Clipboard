@@ -52,7 +52,7 @@ namespace Clip.Host
             // Metadata first: only the last 5 non-image rows are ever kept for undo, so only those bodies are read
             // (a multi-select of photos or big tables used to load every blob on the UI thread just to drop it).
             var found = ids.Select(id => (id, row: RowState(_dbPath, id))).Where(e => e.row.exists).ToList();
-            if (found.Count == 0) throw new ArgumentException("no clip with id " + ids[0]);
+            if (found.Count == 0) throw new ArgumentException("That clip no longer exists.");
             var undo = found.Where(e => e.row.kind != "image").TakeLast(5)
                 .Select(e => ReadFullItem(_dbPath, e.id)).Where(item => item != null).ToList();
 
@@ -75,13 +75,13 @@ namespace Clip.Host
             // A deleted row is gone from the DB: only the session snapshot can bring it back.
             int at = _deleted.FindIndex(i => i.Id == id);
             if (at < 0)
-                throw new InvalidOperationException("no deleted clip with id " + id + " in this session");
+                throw new InvalidOperationException("That clip cannot be restored: it was not deleted in this session.");
             var item = _deleted[at];
             _deleted.RemoveAt(at);
 
             _store.Restore(item);
             var dto = ReadDto(_dbPath, id, _pinnedTabId);
-            if (dto == null) throw new InvalidOperationException("the restored clip could not be read back");
+            if (dto == null) throw new InvalidOperationException("The clip was restored but could not be shown. Close and reopen Clip.");
             return dto;
         }
 
@@ -91,7 +91,7 @@ namespace Clip.Host
         {
             long id = Long(p, "id");
             var (exists, _, _) = RowState(_dbPath, id);
-            if (!exists) throw new ArgumentException("no clip with id " + id);
+            if (!exists) throw new ArgumentException("That clip no longer exists.");
 
             _store.TogglePin(id);
             var (_, tabId, _) = RowState(_dbPath, id);
@@ -103,9 +103,9 @@ namespace Clip.Host
             long id = Long(p, "id");
             long? tabId = Tab(p);
             var (exists, _, _) = RowState(_dbPath, id);
-            if (!exists) throw new ArgumentException("no clip with id " + id);
+            if (!exists) throw new ArgumentException("That clip no longer exists.");
             if (tabId.HasValue && !_store.ListTabs().Any(t => t.id == tabId.Value))
-                throw new ArgumentException("no tab with id " + tabId);
+                throw new ArgumentException("That tab no longer exists.");
 
             _store.MoveItemToTab(id, tabId); // null goes back to main history
             return new { moved = true };
@@ -147,7 +147,7 @@ namespace Clip.Host
             if (_pasteBusy)
             {
                 DiagLog.Write("paste", "REFUSED: the previous paste is still running");
-                Reply(Ok(id, new { pasted = false, error = "The previous paste is still running." }));
+                Reply(Ok(id, new { pasted = false, code = "busy", error = "The previous paste is still running." }));
                 return;
             }
             _pasteBusy = true;
@@ -176,7 +176,7 @@ namespace Clip.Host
                     var row = ReadFullItem(db, clipId);
                     return (row, row?.Kind == "image" && !plain ? PasteInjector.BuildDib(row.Image) : null);
                 });
-                if (item == null) { Fail("no clip with id " + clipId); return; }
+                if (item == null) { Fail("That clip no longer exists."); return; }
                 // Refused while the shell is still visible: a plain paste of an empty body would paste nothing.
                 if (plain && string.IsNullOrEmpty(item.Text)) { Fail(NoPlainTextError); return; }
                 DiagLog.Write("paste", $"start id {item.Id} {item.Kind}{(plain ? " (plain)" : "")}, {item.SizeBytes:N0} bytes, " +
@@ -187,7 +187,7 @@ namespace Clip.Host
                 SuppressCapture?.Invoke(seq);
                 DiagLog.Write("paste", $"clipboard written (sequence {seq}) {DiagLog.Ms(begun)} ms since Enter");
 
-                if (target == IntPtr.Zero || !IsWindow(target)) { Fail("No target app to paste into." + OnClipboardNote); return; }
+                if (target == IntPtr.Zero || !IsWindow(target)) { Fail("There is no app to paste into." + OnClipboardNote); return; }
                 if (BlockedByElevation(target)) { Fail(ElevatedPasteError); return; }
 
                 _hide();
@@ -195,7 +195,7 @@ namespace Clip.Host
                     DiagLog.Write("paste", "a modifier is still held after " + ModifierReleaseBudgetMs + " ms: its key-up goes with the chord");
                 if (!await FocusReadyAsync(target, FocusBudgetMs))
                 {
-                    Fail(FocusError(target) + OnClipboardNote + " Foreground is " + Describe(NativeMethods.GetForegroundWindow()) + ".");
+                    Fail(FocusError(target) + OnClipboardNote);
                     return;
                 }
 
@@ -270,7 +270,7 @@ namespace Clip.Host
             {
                 // Own read-only connection like every other bridge read: the store's writer never leaves the UI thread.
                 ClipboardItem item = ReadFullItem(db, clipId);
-                if (item == null) failure = "no clip with id " + clipId;
+                if (item == null) failure = "That clip no longer exists.";
                 else if (plain && string.IsNullOrEmpty(item.Text)) failure = NoPlainTextError;
                 else if (string.IsNullOrEmpty(item.Text) && (item.Image == null || item.Image.Length == 0)
                     && (item.Formats == null || item.Formats.Count == 0)
@@ -465,7 +465,7 @@ namespace Clip.Host
         const string NoPlainTextError = "This clip has no plain text. Paste it normally instead.";
 
         const string ElevatedPasteError =
-            "That app is running as administrator \u2014 Windows blocks paste into it. The clip is on the clipboard: press Ctrl+V in that app yourself.";
+            "That app is running as administrator, so Windows blocks pasting into it. The clip is on the clipboard: press Ctrl+V in that app.";
 
         const uint ProcessQueryLimitedInformation = 0x1000;
         const uint TokenQuery = 0x0008;
@@ -563,8 +563,8 @@ namespace Clip.Host
             var sb = new StringBuilder(256);
             NativeMethods.GetWindowText(target, sb, sb.Capacity);
             return sb.Length == 0
-                ? "The previous app did not take focus back, so nothing was pasted."
-                : "Focus did not return to \"" + sb + "\", so nothing was pasted.";
+                ? "The app you were using did not come back to the front, so nothing was pasted."
+                : "\u201c" + sb + "\u201d did not come back to the front, so nothing was pasted.";
         }
 
         // ---- one-row reads (UI thread; same shape as the list query) ----------

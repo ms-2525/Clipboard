@@ -134,6 +134,12 @@ Right-clicking a clip opens one menu:
 - **Edit** (F2) — open the editor (§8).
 - **Copy** — put the clip back on the clipboard without pasting. Double-clicking the row does the
   same.
+- **Copy link address** — shown only when the clip has links in it (a copied hyperlink shows its
+  words, not its address). One link copies its address straight away. Several links open a list:
+  click one to copy just that address, or **Copy all links** for every one as "words – address",
+  one per line. Each address is listed once. The row also shows a small orange chip — the site for
+  one link, or **N links** — and hovering it lists every name and address. Very large clips (over
+  about 50,000 characters) do not show links in the list; open them with **F2** instead.
 - **Export** — save the clip as a file (§9). Not shown for file lists.
 - **Delete** (Del) — asks first; **Ctrl+Z** brings back the last delete.
 - **Open in default app** (Ctrl+O) — saves the clip to a temporary file and opens it in its usual app.
@@ -147,6 +153,9 @@ Select a clip and press **F2**, or choose **Edit**. The editor opens on the same
 changes it in place, it does not make a second copy.
 
 - Use the toolbar for bold, italic, headings, lists, links and clearing formatting.
+- Point at a link (or put the cursor in it) to see its full address with **Copy**, **Edit**,
+  **Open** (in your browser or mail app) and **Remove** (keeps the words, drops the address).
+  Only web (http/https) and email addresses can be opened.
 - Press **Ctrl+S** or click **Save clip** any time — the editor stays open and a green **Saved**
   bar confirms the write. A note saying **Unsaved changes** means you still have edits to save.
   Press **Esc** (or **F2**) when you are done.
@@ -226,7 +235,7 @@ sections down the left: **General**, **Shortcuts**, **Capture**, **Appearance**,
 **Storage** and **About**. **Save changes** keeps everything on the open page; zoom applies the moment you pick it.
 
 - **General**
-  - *Launch at login* — start Clip with Windows. On for fresh installs; mirrors the tray
+  - *Start on login* — start Clip with Windows. On for fresh installs; mirrors the tray
     menu switch, and the tick always shows the truth about the startup-folder shortcut.
   - *Start hidden in the tray* — fixed on in this release; Clip always starts in the tray.
   - *Time format* — 12-hour or 24-hour clock on every row.
@@ -312,6 +321,7 @@ Everything is in your own Windows profile, under `%APPDATA%\Clip\`:
 - `config.json` — your settings.
 - `webview\` — the profile the window uses.
 - `crash.log` — written only if something fails unexpectedly.
+- `logs\` — diagnostic logs, only while diagnostic logs are switched on. If Clip ever freezes for several seconds it may also save `freeze.dmp` there. That file can contain things you copied, so share it only with the developer. Clip removes it automatically after 2 days, and at once when diagnostic logs are switched off.
 
 There is no cloud sync and no telemetry. If the database is damaged, Clip does not delete it: the
 file is set aside with a `.corrupt-<date>-<time>` ending, a fresh history is started, and a

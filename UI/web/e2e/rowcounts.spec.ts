@@ -10,6 +10,8 @@ import { pathToFileURL } from 'node:url'
 const PAGE = pathToFileURL(fileURLToPath(new URL('../dist/index.html', import.meta.url))).href + '?mock=1000'
 
 test('the line count shows exactly on rows whose body is cut off', async ({ page }) => {
+  // A tall window: the list builds only the visible rows plus a 2-row buffer, and this check needs a real sample.
+  await page.setViewportSize({ width: 900, height: 1200 })
   await page.goto(PAGE)
   await page.waitForSelector('.row')
   // Row 02 is the truncated "Policy draft" fixture: clamped, so it must carry the count.

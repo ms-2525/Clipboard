@@ -59,7 +59,7 @@ test('empty editor refuses to save with the exact banner and keeps the stored bo
 
   // Esc -> discard prompt -> Esc closes without writing; the stored body is untouched.
   await page.keyboard.press('Escape')
-  await expect(page.getByText('Discard changes?')).toBeVisible()
+  await expect(page.getByText('Save changes before closing?')).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(overlay).toHaveCount(0)
   await expect(page.locator('.row.selected .row-body')).toHaveText(before)
@@ -84,12 +84,12 @@ test('oversized HTML trips the frontend 2 MB guard before the host', async ({ pa
   expect(held).toBeGreaterThan(2_000_000)
 
   await page.keyboard.press('Control+s')
-  await expect(overlay.getByRole('alert')).toHaveText('The clip is over 2 MB of HTML, so it was not saved.')
+  await expect(overlay.getByRole('alert')).toHaveText('This clip is too large to save (over 2 MB of formatted text).')
   await expect(overlay).toHaveCount(1)
   await expect(overlay.getByText('Saved', { exact: true })).toHaveCount(0)
 
   await page.keyboard.press('Escape')
-  await expect(page.getByText('Discard changes?')).toBeVisible()
+  await expect(page.getByText('Save changes before closing?')).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(overlay).toHaveCount(0)
   await expect(page.locator('.row.selected .row-body')).toHaveText(before)
@@ -164,6 +164,46 @@ test('files clips ask before converting to text and flip kind on confirm', async
   await expect(overlay).toHaveCount(0)
   // Kind flipped in the list: no longer a file row.
   await expect(page.locator('.row.selected .row-files')).toHaveCount(0)
+})
+
+test('a dirty file list leaves in two presses even with the convert warning up', async ({ page }) => {
+  const overlay = page.locator('.editor-overlay')
+  await page.keyboard.press('Home')
+  for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowDown')
+  const before = (await page.locator('.row.selected .row-body').textContent())?.trim() ?? ''
+  await page.keyboard.press('F2')
+  await expect(overlay.locator('.ProseMirror')).toBeFocused()
+  await page.keyboard.type('X')
+  await page.keyboard.press('Control+s')
+  await expect(overlay.getByRole('alertdialog')).toContainText('Save as text?')
+  // Esc goes straight to the one leave prompt, which carries the text warning itself.
+  await page.keyboard.press('Escape')
+  await expect(overlay.getByRole('alertdialog')).toHaveCount(1)
+  await expect(overlay.getByRole('alertdialog')).toContainText('Save changes before closing?')
+  await expect(overlay.getByRole('alertdialog')).toContainText('list of files')
+  await overlay.getByRole('button', { name: 'Discard and close' }).click()
+  await expect(overlay).toHaveCount(0)
+  await expect(page.locator('.row.selected .row-body')).toHaveText(before)
+})
+
+test('Save and close from the leave prompt writes once and closes', async ({ page }) => {
+  const overlay = page.locator('.editor-overlay')
+  await page.keyboard.press('F2')
+  await expect(overlay.locator('.ProseMirror')).toBeFocused()
+  await page.keyboard.press('End')
+  await page.keyboard.type('LEAVESAVED')
+  await page.keyboard.press('Escape')
+  const prompt = overlay.getByRole('alertdialog')
+  await expect(prompt).toBeVisible()
+  // Keep editing returns to the text with the edit intact.
+  await prompt.getByRole('button', { name: 'Keep editing' }).click()
+  await expect(prompt).toHaveCount(0)
+  await expect(overlay.locator('.ProseMirror')).toBeFocused()
+  await page.keyboard.press('Escape')
+  // Enter on the focused primary button saves and closes.
+  await page.keyboard.press('Enter')
+  await expect(overlay).toHaveCount(0)
+  await expect(page.locator('.row.selected .row-body')).toContainText('LEAVESAVED')
 })
 
 test('bullet lists keep their structure through save and reopen', async ({ page }) => {
@@ -248,7 +288,7 @@ test('undo removes typed text and redo restores it', async ({ page }) => {
 
   // Leave nothing behind: discard the redo, the stored clip is untouched.
   await page.keyboard.press('Escape')
-  await expect(page.getByText('Discard changes?')).toBeVisible()
+  await expect(page.getByText('Save changes before closing?')).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(overlay).toHaveCount(0)
 })

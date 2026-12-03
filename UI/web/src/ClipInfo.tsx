@@ -149,7 +149,7 @@ export function StorageNotice({
             </span>
             <div className="grow">
               <Dialog.Title className="t-title">
-                Clip storage is full
+                Clip storage limit reached
               </Dialog.Title>
               <Dialog.Description id="storage-desc" className="t-sec">
                 {notice
@@ -161,7 +161,7 @@ export function StorageNotice({
           <div className="dialog-body" style={{ paddingTop: 6 }}>
             <div className="set-row">
               <span className="grow" style={{ wordBreak: 'break-word' }}>
-                New copies are still saved — nothing is lost. To free space, right-click clips you no
+                New copies are still saved, so nothing is lost. To free space, right-click clips you no
                 longer need and choose Delete, or use Clear history in Settings → Storage.
               </span>
             </div>

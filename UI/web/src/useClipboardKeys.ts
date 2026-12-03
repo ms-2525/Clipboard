@@ -274,7 +274,7 @@ export function useClipboardKeys(actions: KeyActions) {
       const typed = event.key.length === 1 && !event.ctrlKey && !event.metaKey
       const label = `${event.ctrlKey || event.metaKey ? 'Ctrl+' : ''}${event.shiftKey ? 'Shift+' : ''}${typed ? 'char' : event.key}`
       const sync = elapsed(t0)
-      afterPaint((ms) => diag('key', `${label} handled ${sync}ms painted ${ms}ms`))
+      afterPaint((ms) => diag('key', `${label} handled ${sync}ms painted ${ms}`))
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)

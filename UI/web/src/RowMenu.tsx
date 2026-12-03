@@ -1,7 +1,8 @@
 import { useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import * as ContextMenu from '@radix-ui/react-context-menu'
-import type { ClipItem } from './host'
+import type { ClipItem, ClipLink } from './host'
 import type { MoveTarget } from './MoveToTab'
+import { allLinksText, MENU_LINKS, shortHref } from './RowLinks'
 import {
   IconCheck,
   IconChevron,
@@ -11,6 +12,7 @@ import {
   IconEdit,
   IconFolder,
   IconInfo,
+  IconLinkSmall,
   IconOpen,
   IconTrash,
 } from './icons'
@@ -23,6 +25,8 @@ interface Props {
   /** False for file lists: the host refuses to save or open them as a document. */
   canSave: boolean
   canOpen: boolean
+  /** The clip's link addresses (empty = no "Copy link address" item). */
+  links: ClipLink[]
   onEdit: () => void
   onCopy: () => void
   onSaveAs: () => void
@@ -30,6 +34,8 @@ interface Props {
   onOpenDefault: () => void
   onInfo: () => void
   onMove: (tabId: number | null) => void
+  /** Put `text` on the clipboard; `what` is the toast's second line. */
+  onCopyLink: (text: string, what: string) => void
   onClose: () => void
 }
 
@@ -48,6 +54,7 @@ export function RowMenu({
   y,
   canSave,
   canOpen,
+  links,
   onEdit,
   onCopy,
   onSaveAs,
@@ -55,6 +62,7 @@ export function RowMenu({
   onOpenDefault,
   onInfo,
   onMove,
+  onCopyLink,
   onClose,
 }: Props) {
   const triggerRef = useRef<HTMLSpanElement>(null)
@@ -62,6 +70,9 @@ export function RowMenu({
   const moveRef = useRef<HTMLDivElement>(null)
   const firstDestRef = useRef<HTMLDivElement>(null)
   const [openDests, setOpenDests] = useState(false)
+  const linksRef = useRef<HTMLDivElement>(null)
+  const firstLinkRef = useRef<HTMLDivElement>(null)
+  const [openLinks, setOpenLinks] = useState(false)
   /** Keyboard opens carry focus into the destinations after commit; clicks keep it. */
   const focusDests = useRef(false)
   const currentKey = tabKey(clip.tabId)
@@ -108,7 +119,7 @@ export function RowMenu({
     const dx = Math.round(left - origin.left - offset.dx)
     const dy = Math.round(top - origin.top - offset.dy)
     if (dx !== 0 || dy !== 0) setOffset({ dx: offset.dx + dx, dy: offset.dy + dy })
-  }, [x, y, openDests, offset.dx, offset.dy, settled])
+  }, [x, y, openDests, openLinks, offset.dx, offset.dy, settled])
 
   const openSection = (moveFocus: boolean) => {
     if (openDests) {
@@ -127,6 +138,13 @@ export function RowMenu({
   const onMenuKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const target = event.target as HTMLElement
     if (event.key !== 'ArrowLeft') return
+    if (target.closest('.ctx-links') != null || target.dataset.links === 'toggle') {
+      event.preventDefault()
+      event.stopPropagation()
+      setOpenLinks(false)
+      linksRef.current?.focus()
+      return
+    }
     if (target.closest('.ctx-dests') == null && target.dataset.move !== 'toggle') return
     event.preventDefault()
     event.stopPropagation()
@@ -180,6 +198,55 @@ export function RowMenu({
           </div>
           {item('edit', 'Edit', <IconEdit />, onEdit, 'F2')}
           {item('copy', 'Copy', <IconCopy />, onCopy)}
+          {links.length === 1 &&
+            item('link', 'Copy link address', <IconLinkSmall />, () => onCopyLink(links[0].href, shortHref(links[0].href)))}
+          {links.length > 1 && (
+            <ContextMenu.Item
+              ref={linksRef}
+              className="ctx-item"
+              data-links="toggle"
+              aria-haspopup="true"
+              aria-expanded={openLinks}
+              onSelect={(event) => event.preventDefault()}
+              onClick={(event) => {
+                event.preventDefault()
+                setOpenLinks((open) => !open)
+              }}
+              onKeyDown={(event) => {
+                if (event.key !== 'ArrowRight' && event.key !== 'Enter') return
+                event.preventDefault()
+                if (openLinks) firstLinkRef.current?.focus()
+                else setOpenLinks(true)
+              }}
+            >
+              <span className="ctx-icon">
+                <IconLinkSmall />
+              </span>
+              <span className="ctx-label">Copy link address</span>
+              <span className="ctx-count">{links.length}</span>
+              <span className="ctx-chevron">{openLinks ? <IconChevron /> : <IconChevronRight />}</span>
+            </ContextMenu.Item>
+          )}
+          {links.length > 1 && openLinks && (
+            <ContextMenu.Group className="ctx-dests ctx-links" aria-label="Links in this clip">
+              {links.slice(0, MENU_LINKS).map((link, index) => (
+                <ContextMenu.Item
+                  key={link.href}
+                  ref={index === 0 ? firstLinkRef : undefined}
+                  className="ctx-item ctx-link"
+                  title={link.href}
+                  onSelect={() => onCopyLink(link.href, shortHref(link.href))}
+                >
+                  <span className="ctx-link-name">{link.text}</span>
+                  <span className="ctx-link-href">{shortHref(link.href)}</span>
+                </ContextMenu.Item>
+              ))}
+              <ContextMenu.Separator className="ctx-sep" />
+              <ContextMenu.Item className="ctx-item" onSelect={() => onCopyLink(allLinksText(links), `${links.length} links, one per line`)}>
+                <span className="ctx-label">{links.length > MENU_LINKS ? `Copy all links (${links.length})` : 'Copy all links'}</span>
+              </ContextMenu.Item>
+            </ContextMenu.Group>
+          )}
           {canSave && item('save', 'Export', <IconDownload />, onSaveAs)}
           {item('delete', 'Delete', <IconTrash />, onDelete, 'Del', true)}
           {canOpen && <ContextMenu.Separator className="ctx-sep" />}

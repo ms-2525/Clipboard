@@ -25,6 +25,7 @@ import {
   Italic,
   Keyboard,
   Link,
+  Unlink,
   List,
   ListOrdered,
   ListTodo,
@@ -100,6 +101,10 @@ export const IconPalette = () => draw(Palette, 16)
 export const IconCopy = () => draw(Copy, 13)
 export const IconWarning = () => draw(TriangleExclamationPoint, 14)
 export const IconLink = () => draw(Link, 16)
+/** Row-menu and link-card sizes of the same glyphs. */
+export const IconLinkSmall = () => draw(Link, 13)
+export const IconUnlink = () => draw(Unlink, 13)
+export const IconExternal = () => draw(ExternalLink, 11)
 export const IconUndo = () => draw(Undo2, 16)
 export const IconRedo = () => draw(Redo2, 16)
 export const IconBulletList = () => draw(List, 16)

@@ -5,6 +5,7 @@ using System.Reflection;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Threading.Tasks;
 
 namespace Clip.Core
 {
@@ -96,7 +97,7 @@ namespace Clip.Core
         // 10 MB covers a ~50k-row Excel range as text-only; a 10Lx50 range (~600 MB UTF-16)
         // is far past it and is refused with a toast instead of freezing Excel and Clip.
         public long MaxTextBytes { get; set; } = 10485760;
-        // Advisory ceiling for clip.db + its WAL: over it the list asks once per run to clear space.
+        // Advisory ceiling for clip.db (WAL not counted): over it the list asks once per run to clear space.
         // Copies are never refused (owner decision 25 Nov): the limit advises, it does not block.
         public long MaxStorageBytes { get; set; } = 1073741824;
 
@@ -192,6 +193,28 @@ namespace Clip.Core
         /// <summary>One modifier and a key, the shape HotKeyWindow parses; a typo must not leave the popup unreachable.</summary>
         static bool LooksLikeHotkey(string combo) =>
             !string.IsNullOrWhiteSpace(combo) && combo.Contains('+') && !combo.TrimEnd().EndsWith("+");
+
+        static readonly ConfigWriter Writer = new ConfigWriter(c => c.Save());
+
+        /// <summary>
+        /// A private copy for <see cref="SaveQueued"/>, taken on the caller's thread because the live config keeps
+        /// changing. <paramref name="theme"/> is the stored choice ("system" included), not the resolved live value.
+        /// </summary>
+        public Config Snapshot(string theme)
+        {
+            var copy = JsonSerializer.Deserialize(JsonSerializer.Serialize(this, Context.Config), Context.Config);
+            copy.Theme = theme;
+            return copy;
+        }
+
+        /// <summary>
+        /// The only way to write config.json after startup: one serialized worker, newest snapshot wins.
+        /// The task faults with the write's IOException etc.; callers decide how to surface it.
+        /// </summary>
+        public static Task SaveQueued(Config snapshot) => Writer.Enqueue(snapshot);
+
+        /// <summary>Exit path: waits (bounded) for the last queued write, so a tray toggle just before Exit is kept.</summary>
+        public static void FlushQueued(int timeoutMs = 2000) => Writer.Idle.Wait(timeoutMs);
 
         public void Save()
         {

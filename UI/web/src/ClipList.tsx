@@ -59,7 +59,8 @@ export const ClipList = forwardRef<ClipListHandle, Props>(function ClipList(
     count: clips.length,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => 84,
-    overscan: 4,
+    // Rich rows are tall (~244 px tables): 4 rows of overscan built ~3x the visible rows on every tab switch; 2 keeps a buffer at half the work.
+    overscan: 2,
     // Stable per clips array: a new closure each render made the virtualizer re-measure every row on every arrow press.
     getItemKey: useCallback((i: number) => clips[i].id, [clips]),
   })

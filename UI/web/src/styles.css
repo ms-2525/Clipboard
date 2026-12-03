@@ -689,7 +689,6 @@ mark.hit {
   background: var(--surface);
   cursor: default;
   user-select: none;
-  transition: background 120ms;
 }
 .vitem {
   position: absolute;
@@ -770,7 +769,9 @@ mark.hit {
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
+/* Hover fades; selection snaps: a held arrow key restarted a 120 ms fade on two rows per press (~5 ms per press on the i3 budget). */
 .row:hover {
+  transition: background 120ms;
   background: var(--row-hover);
 }
 .row.selected {
@@ -2162,6 +2163,129 @@ mark.hit {
 }
 .link-pop {
   width: 236px;
+}
+/* ---------- links behind a clip's words: row chip, row menu, editor card ---------- */
+.chip.link-chip {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  cursor: default;
+  /* The footer never wraps: in a narrow window the site gives way, never the app name or the time. */
+  min-width: 0;
+  max-width: 40%;
+}
+.chip.link-chip svg {
+  flex-shrink: 0;
+}
+.link-chip-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.link-tip {
+  max-width: 320px;
+  padding: 6px 8px;
+}
+.link-tip-row {
+  display: flex;
+  gap: 10px;
+  justify-content: space-between;
+  white-space: nowrap;
+}
+.link-tip-name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.link-tip-href,
+.link-tip-more {
+  opacity: 0.7;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.link-tip-hint {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--tip-line);
+  opacity: 0.6;
+}
+.ctx-item .ctx-count {
+  margin-left: auto;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--fg48);
+  font-variant-numeric: tabular-nums;
+}
+.ctx-item .ctx-count + .ctx-chevron {
+  margin-left: 0;
+}
+.ctx-item.ctx-link {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0;
+  padding: 4px 8px;
+}
+.ctx-link-name,
+.ctx-link-href {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ctx-link-href {
+  font-size: 10px;
+  color: var(--fg48);
+}
+.link-card {
+  z-index: 90;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.link-card-href {
+  padding: 0 4px;
+  font-size: 11px;
+  color: var(--accent-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.link-card-actions {
+  display: flex;
+  gap: 2px;
+  border-top: 1px solid var(--divider);
+  padding-top: 6px;
+}
+.link-card-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--fg);
+  font-size: 11px;
+}
+.link-card-btn svg {
+  width: 13px;
+  height: 13px;
+  color: var(--fg55);
+}
+.link-card-btn:hover {
+  background: var(--field);
+}
+.link-card-btn:focus-visible {
+  outline: 2px solid var(--accent-text);
+  outline-offset: -2px;
+}
+.link-card-btn.danger {
+  margin-left: auto;
+  color: var(--danger);
+}
+.link-card-btn.danger svg {
+  color: var(--danger);
 }
 .pop-input {
   width: 100%;

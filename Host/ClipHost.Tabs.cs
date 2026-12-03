@@ -41,7 +41,7 @@ namespace Clip.Host
         internal static object RenameTab(ClipboardStore store, long pinnedTabId, long id, string name)
         {
             if (id == pinnedTabId) throw new ArgumentException("The Pinned tab cannot be renamed.");
-            if (!store.ListTabs().Any(t => t.id == id)) throw new ArgumentException("no tab with id " + id);
+            if (!store.ListTabs().Any(t => t.id == id)) throw new ArgumentException("That tab no longer exists.");
             // false means the store found the new name taken (the blank/size/control checks throw their own message).
             if (!store.RenameTab(id, name)) throw new ArgumentException("A tab with that name already exists.");
             return new { renamed = true };
@@ -57,10 +57,10 @@ namespace Clip.Host
         internal static object DeleteTab(ClipboardStore store, long pinnedTabId, long id)
         {
             if (id == pinnedTabId) throw new ArgumentException("The Pinned tab cannot be deleted.");
-            if (!store.ListTabs().Any(t => t.id == id)) throw new ArgumentException("no tab with id " + id);
+            if (!store.ListTabs().Any(t => t.id == id)) throw new ArgumentException("That tab no longer exists.");
 
             int purged = store.DeleteTab(id); // -1 would mean a non-custom row slipped past the two checks above
-            if (purged < 0) throw new ArgumentException("no deletable tab with id " + id);
+            if (purged < 0) throw new ArgumentException("That tab no longer exists.");
             return new { deleted = true, deletedClips = purged, movedToHistory = 0 };
         }
         /// <summary>
