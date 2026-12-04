@@ -169,6 +169,8 @@ export function createMockHost(): Host {
     __mockPasteIds?: number[]
     __mockCopiedText?: string
     __mockOpenedLinks?: string[]
+    /** e2e: how many times the page asked the host to exit. */
+    __mockExits?: number
     __mockCopyIds?: number[]
     __mockListTabsCalls?: number
     /** e2e: hold every paste reply this long, like Word keeping the clipboard. */
@@ -183,6 +185,7 @@ export function createMockHost(): Host {
   counter.__mockHideCalls = 0
   counter.__mockPasteIds = []
   counter.__mockOpenedLinks = []
+  counter.__mockExits = 0
   counter.__mockCopyIds = []
   counter.__mockListTabsCalls = 0
   const deleted: { clip: ClipItem; index: number }[] = []
@@ -596,6 +599,10 @@ export function createMockHost(): Host {
     // The mock has no files: a fixed plausible readout for the Settings preview.
     storageUsage: async () => wait({ bytes: 12582912, limit: 1073741824 }),
     openDataFolder: async () => wait(undefined),
+    exitApp: async () => {
+      counter.__mockExits = (counter.__mockExits ?? 0) + 1
+      return wait(undefined)
+    },
     log: async () => {},
     onEvent: (listener) => {
       listeners.add(listener)

@@ -202,6 +202,8 @@ export interface Host {
   storageUsage(): Promise<{ bytes: number; limit: number }>
   /** Shows %APPDATA%\Clip (database, config, logs) in Explorer. */
   openDataFolder(): Promise<void>
+  /** Ends Clip the same way the tray's Exit does. */
+  exitApp(): Promise<void>
   /** Diagnostic lines for logs\diag.log; fire-and-forget, never carries clip text. */
   log(params: { lines: string[] }): Promise<void>
   onEvent(listener: (event: HostEvent) => void): () => void
@@ -557,6 +559,10 @@ class WebViewHost implements Host {
 
   openDataFolder = async (): Promise<void> => {
     await this.send('openDataFolder')
+  }
+
+  exitApp = async (): Promise<void> => {
+    await this.send('exit')
   }
 
   log = async (params: { lines: string[] }) => {

@@ -1832,6 +1832,7 @@ export default function App() {
         onClearHistory={() => void clearHistory()}
         onStorageUsage={host.storageUsage}
         onOpenDataFolder={() => void openDataFolder()}
+        onExit={() => host.exitApp().catch((error) => showToast('Could not exit Clip', messageOf(error), true))}
         onReadSettings={host.getConfig}
         onPreviewToast={(draft) => {
           host.previewNotification(draft).catch((error) => showToast('Could not preview the notification', messageOf(error), true))

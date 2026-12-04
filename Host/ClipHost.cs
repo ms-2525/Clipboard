@@ -34,6 +34,7 @@ namespace Clip.Host
         readonly Action _hide;
         readonly Action _show;
         readonly Action _previewToast;
+        readonly Action _exit;
         readonly ModalGate _modals;
 
         const string HostName = "clip.local";
@@ -51,8 +52,9 @@ namespace Clip.Host
         /// <paramref name="previewToast"/> shows the real notification at its real coordinates from Settings.
         /// </summary>
         public ClipHost(WebView2 web, ClipboardStore store, Config cfg, string dbPath,
-            Func<IntPtr> returnTarget, Action hide, Action show, ModalGate modals, Action previewToast = null)
+            Func<IntPtr> returnTarget, Action hide, Action show, ModalGate modals, Action previewToast = null, Action exit = null)
         {
+            _exit = exit;
             _web = web;
             _store = store;
             _cfg = cfg;
@@ -230,6 +232,11 @@ namespace Clip.Host
                 case "show":
                     _show();
                     return new { shown = true };
+
+                case "exit":
+                    // Queued, not run here: exit disposes this WebView, which must not happen inside its own message callback.
+                    if (_exit != null) OnUi(_exit);
+                    return new { exiting = _exit != null };
 
                 case "log":
                     // The page's batched diagnostic lines (keys, tabs, search, paste timings) join the host log.

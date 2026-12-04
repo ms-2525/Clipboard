@@ -130,6 +130,7 @@ namespace Clip
                     });
                 }
             });
+            _shell.ExitRequested += ExitV2;
             _shell.Closed += (s, e) =>
             {
                 _store?.Dispose();
@@ -385,6 +386,7 @@ namespace Clip
 
         void ExitV2()
         {
+            DiagLog.Write("app", "exit requested"); // tray or Settings: proves the click arrived even if teardown later stalls
             if (_themeSetting == "system") SystemEvents.UserPreferenceChanged -= OnThemePreferenceChanged;
             TrayMenu.Dispose();
             _hotkey?.Dispose();

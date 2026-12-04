@@ -31,6 +31,8 @@ namespace Clip.UI
         /// <summary>Held by a host dialog (export now, confirmations later); see <see cref="ModalGate"/>.</summary>
         readonly ModalGate _modals = new ModalGate();
         readonly Action _previewToast;
+        /// <summary>Settings' "Exit Clip" — the app wires the same exit the tray menu uses.</summary>
+        internal event Action ExitRequested;
         IntPtr _returnTarget;
         ClipHost _host;
         /// <summary>Set from CLIP_WEB_URL in a DEBUG build; the vite dev server origin the guard lets through.</summary>
@@ -114,7 +116,7 @@ namespace Clip.UI
                         try { Web.CoreWebView2?.Reload(); } catch (Exception ex) { App.LogCrash("webview", ex); } // best effort; logged
                 };
 
-                _host = new ClipHost(Web, _store, _cfg, _dbPath, () => _returnTarget, HideForPaste, ShowAfterPaste, _modals, _previewToast);
+                _host = new ClipHost(Web, _store, _cfg, _dbPath, () => _returnTarget, HideForPaste, ShowAfterPaste, _modals, _previewToast, () => ExitRequested?.Invoke());
 
                 // Dev loop (dev.cmd): a vite server with instant HMR instead of the bundle.
 #if DEBUG

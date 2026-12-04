@@ -23,6 +23,8 @@ interface Props {
   onClearHistory: () => void
   /** Shows %APPDATA%\Clip (database, config, logs) in Explorer — same folder as the tray menu. */
   onOpenDataFolder: () => void
+  /** Ends Clip (same as the tray's Exit). */
+  onExit: () => void
   /** Fresh clip.db usage for the Clear row; advisory, so a failure simply shows no readout. */
   onStorageUsage: () => Promise<{ bytes: number; limit: number }>
   /**
@@ -101,7 +103,7 @@ const SECTIONS: { id: Section; label: string; icon: React.ComponentType }[] = [
   { id: 'about', label: 'About', icon: IconInfo },
 ]
 
-export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, onZoom, onSave, onClearHistory, onOpenDataFolder, onPreviewToast, onStorageUsage, onReadSettings, returnFocus }: Props) {
+export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, onZoom, onSave, onClearHistory, onOpenDataFolder, onExit, onPreviewToast, onStorageUsage, onReadSettings, returnFocus }: Props) {
   const [autostart, setAutostart] = useState(settings.startOnLogin)
   const [diagnosticLogs, setDiagnosticLogs] = useState(settings.diagnosticLogs)
   const [cap, setCap] = useState(settings.maxItems)
@@ -119,6 +121,7 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [confirmClear, setConfirmClear] = useState(false)
+  const [confirmExit, setConfirmExit] = useState(false)
   const [storage, setStorage] = useState<{ bytes: number; limit: number } | null>(null)
   const [section, setSection] = useState<Section>('general')
   const captureRef = useRef<HTMLButtonElement>(null)
@@ -159,6 +162,7 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
       setSaving(false)
       setError('')
       setConfirmClear(false)
+      setConfirmExit(false)
       setStorage(null)
       setSection('general')
       committed.current = false
@@ -251,8 +255,9 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
     bodyRef.current?.scrollTo({ top: 0 })
   }
 
-  const save = async () => {
-    if (saving) return
+  /** Resolves true only when everything saved and the dialog closed. */
+  const save = async (): Promise<boolean> => {
+    if (saving) return false
     setSaving(true)
     setError('')
     try {
@@ -275,13 +280,17 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
         setPlainHotkey(result.config.hotkeyPlain)
         setError(result.hotkeyError)
         setSection('shortcuts')
-        return
+        setConfirmExit(false)
+        return false
       }
       committed.current = true
       onOpenChange(false)
+      return true
     } catch (failure) {
       setError(messageOf(failure))
       setSection('general')
+      setConfirmExit(false)
+      return false
     } finally {
       setSaving(false)
     }
@@ -750,16 +759,40 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
             )}
           </div>
 
-          <div className="dialog-foot">
-            <Dialog.Close asChild>
-              <button className="btn ghost" style={{ marginRight: 'auto' }}>
+          {confirmExit ? (
+            <div className="dialog-foot" role="group" aria-label="Exit Clip">
+              <div className="label" style={{ marginRight: 'auto' }}>
+                Exit Clip? It stops keeping your copies until you start it again.
+              </div>
+              <button className="btn ghost" onClick={() => setConfirmExit(false)} autoFocus>
                 Cancel
               </button>
-            </Dialog.Close>
-            <button className="btn primary" onClick={() => void save()} disabled={saving}>
-              {saving ? 'Saving…' : 'Save changes'}
-            </button>
-          </div>
+              <button className="btn" onClick={onExit} disabled={saving}>
+                Exit without saving
+              </button>
+              <button
+                className="btn primary"
+                onClick={() => void save().then((saved) => saved && onExit())}
+                disabled={saving}
+              >
+                {saving ? 'Saving…' : 'Save and exit'}
+              </button>
+            </div>
+          ) : (
+            <div className="dialog-foot">
+              <button className="btn ghost" onClick={() => setConfirmExit(true)}>
+                Exit Clip…
+              </button>
+              <Dialog.Close asChild>
+                <button className="btn ghost" style={{ marginRight: 'auto' }}>
+                  Cancel
+                </button>
+              </Dialog.Close>
+              <button className="btn primary" onClick={() => void save()} disabled={saving}>
+                {saving ? 'Saving…' : 'Save changes'}
+              </button>
+            </div>
+          )}
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>
