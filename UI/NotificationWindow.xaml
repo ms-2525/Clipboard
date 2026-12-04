@@ -38,11 +38,11 @@
         <!-- Pinned to the toast's top-right corner: same placement as every other
              close in the app, kept small so a short toast stays short. -->
         <Button x:Name="CloseHit" Grid.Column="1" Style="{StaticResource IconButton}"
-                Width="24" Height="24" Margin="0,-4,-4,0"
+                Width="18" Height="18" Margin="0,-2,-4,0"
                 VerticalAlignment="Top" Foreground="{DynamicResource Fg40}"
                 AutomationProperties.Name="Dismiss notification" ToolTip="Dismiss">
-          <Viewbox Width="10" Height="10">
-            <Path Data="{StaticResource IconClose}" Stroke="{DynamicResource Fg40}" StrokeThickness="2"
+          <Viewbox Width="8" Height="8">
+            <Path Data="{StaticResource IconClose}" Stroke="{DynamicResource Error}" StrokeThickness="2"
                   StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
           </Viewbox>
         </Button>

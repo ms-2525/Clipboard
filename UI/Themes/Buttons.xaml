@@ -80,12 +80,12 @@
     <Setter Property="Height" Value="32"/><Setter Property="Padding" Value="12,0"/>
   </Style>
 
-  <!-- A 28 px icon target: transparent fill + ControlLine edge, 4 % hover tint. -->
+  <!-- A borderless icon target: transparent fill, hover tint only. -->
   <Style x:Key="IconButton" TargetType="Button" BasedOn="{StaticResource BtnBase}">
     <Setter Property="Width" Value="28"/><Setter Property="Height" Value="28"/>
     <Setter Property="Padding" Value="0"/>
     <Setter Property="Background" Value="Transparent"/>
-    <Setter Property="BorderBrush" Value="{DynamicResource ControlLine}"/>
+    <Setter Property="BorderThickness" Value="0"/>
     <Setter Property="Foreground" Value="{DynamicResource Fg48}"/>
   </Style>
 
