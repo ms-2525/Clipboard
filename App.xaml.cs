@@ -9,8 +9,6 @@ using Clip.Interop;
 using Clip.UI;
 using H.NotifyIcon;
 using Microsoft.Win32;
-using ContextMenu = System.Windows.Controls.ContextMenu;
-using MenuItem = System.Windows.Controls.MenuItem;
 
 namespace Clip
 {
@@ -119,14 +117,6 @@ namespace Clip
             _themeSetting = choice; // the watcher and ExitV2 both read the raw choice
             if (choice == "system") SystemEvents.UserPreferenceChanged += OnThemePreferenceChanged;
             return ApplyTheme(choice);
-        }
-
-        void AddTrayItem(ContextMenu menu, string header, Action action)
-        {
-            // Native menu item: rendered by Windows in the system font.
-            var item = new MenuItem { Header = header };
-            item.Click += (s, e) => action();
-            menu.Items.Add(item);
         }
     }
 }

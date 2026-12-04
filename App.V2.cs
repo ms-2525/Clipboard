@@ -13,8 +13,6 @@ using Clip.Interop;
 using Clip.UI;
 using H.NotifyIcon;
 using Microsoft.Win32;
-using ContextMenu = System.Windows.Controls.ContextMenu;
-using MenuItem = System.Windows.Controls.MenuItem;
 
 namespace Clip
 {
@@ -27,15 +25,6 @@ namespace Clip
         ShellWindow _shell;
         EventWaitHandle _showSignal;
         string _themeSetting;
-        Window _trayHost;
-        // Cached tray menu + rows: built once, ticks refreshed per open. Rebuilding the
-        // menu and a new host Window on every right-click was the open latency.
-        ContextMenu _trayMenu;
-        MenuItem _trayHeader;
-        MenuItem _trayNotes;
-        MenuItem _trayLogin;
-        int _trayLoginClicks; // UI thread; bumped by each tray click so a stale background read never reverts it
-        MenuItem _trayLogs;
 
         void StartV2Shell(string[] args)
         {
@@ -294,158 +283,59 @@ namespace Clip
             _tray.TrayRightMouseUp += (s, e) => OpenV2TrayMenu();
             _tray.TrayKeyboardContextMenu += (s, e) => OpenV2TrayMenu();
             _tray.ForceCreate();
-            // Warm the cached menu + host off the click path so the first right-click is fast too.
-            Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
-            {
-                EnsureTrayMenu();
-                EnsureTrayHost();
-            }));
-        }
-
-        void EnsureTrayMenu()
-        {
-            if (_trayMenu != null) return;
-            // Native menu: Windows renders it in the system font, so there is no custom font to blur.
-            var menu = new ContextMenu { StaysOpen = false };
-            _trayHeader = new MenuItem { Header = $"Open: {_cfg.Hotkey}", IsEnabled = false };
-            menu.Items.Add(_trayHeader);
-            AddTrayItem(menu, $"Show or hide {Product}", () => _shell?.Toggle());
-            AddTrayItem(menu, "Settings\u2026", () => _shell?.ShowForSettings());
-            _trayNotes = new MenuItem { Header = "Notifications", IsCheckable = true, IsChecked = _cfg.Notification.Enabled };
-            _trayNotes.Click += (s, e) =>
-            {
-                _cfg.Notification.Enabled = _trayNotes.IsChecked;
-                SaveCfg();
-            };
-            menu.Items.Add(_trayNotes);
-            _trayLogin = new MenuItem { Header = "Start on login", IsCheckable = true, IsChecked = true };
-            _trayLogin.Click += (s, e) =>
-            {
-                bool want = _trayLogin.IsChecked;
-                _trayLoginClicks++; // a refresh still in flight must not undo this click
-                Autostart.WriteAsync(want).ContinueWith(t =>
-                {
-                    if (t.IsCompletedSuccessfully && t.Result) return;
-                    DiagLog.Write("autostart", "tray write to " + (want ? "on" : "off") + " FAILED");
-                    Dispatcher.BeginInvoke(() => _trayLogin.IsChecked = Autostart.Known ?? !want);
-                });
-            };
-            menu.Items.Add(_trayLogin);
-            // Same flag as Settings' switch: off stops the log writer and freeze watchdog threads.
-            _trayLogs = new MenuItem { Header = "Diagnostic logs", IsCheckable = true, IsChecked = _cfg.DiagnosticLogs };
-            _trayLogs.Click += (s, e) =>
-            {
-                _cfg.DiagnosticLogs = _trayLogs.IsChecked;
-                DiagLog.SetEnabled(_trayLogs.IsChecked);
-                SaveCfg();
-            };
-            menu.Items.Add(_trayLogs);
-            menu.Items.Add(new System.Windows.Controls.Separator());
-            AddTrayItem(menu, "Open data folder", () =>
-            {
-                try { Process.Start(new ProcessStartInfo(Config.DataDir) { UseShellExecute = true }); }
-                catch (Exception) { _notif?.ShowMessage("Could not open the data folder."); }
-            });
-            AddTrayItem(menu, "Open logs folder", () =>
-            {
-                try
-                {
-                    Directory.CreateDirectory(DiagLog.Folder);
-                    Process.Start(new ProcessStartInfo(DiagLog.Folder) { UseShellExecute = true });
-                }
-                catch (Exception) { _notif?.ShowMessage("Could not open the logs folder."); }
-            });
-            AddTrayItem(menu, "Exit", ExitV2);
-            // Hide the host on dismiss so the next open re-Shows it instead of paying for a new Window.
-            menu.Closed += (s, e) => { try { _trayHost?.Hide(); } catch { } };
-            _trayMenu = menu;
-        }
-
-        void EnsureTrayHost()
-        {
-            if (_trayHost != null) return;
-            var host = new Window
-            {
-                Width = 1,
-                Height = 1,
-                WindowStyle = WindowStyle.None,
-                AllowsTransparency = true,
-                Background = System.Windows.Media.Brushes.Transparent,
-                ShowInTaskbar = false,
-                Topmost = true,
-                ShowActivated = true,
-            };
-            // One Deactivated handler for the life of the host: an outside click closes the cached menu.
-            host.Deactivated += (s, e) => { try { if (_trayMenu != null) _trayMenu.IsOpen = false; } catch { } };
-            _trayHost = host;
-            // Create the HWND now (idle) so the click path never pays for it.
-            try { new System.Windows.Interop.WindowInteropHelper(_trayHost).EnsureHandle(); } catch { }
         }
 
         void OpenV2TrayMenu()
         {
-            EnsureTrayMenu();
-            EnsureTrayHost();
-            // Rows only: the structure is cached, the ticks are re-read on every open. Header (hotkey may have
-            // changed) + in-memory flags are free. The Startup shortcut read is shell COM (0.5 s+ on a slow
-            // laptop): the menu opens at once with the last known tick and the fresh read corrects it if it differs.
-            _trayHeader.Header = $"Open: {_cfg.Hotkey}";
-            _trayNotes.IsChecked = _cfg.Notification.Enabled;
-            if (Autostart.Known is bool known) _trayLogin.IsChecked = known;
-            int clicks = _trayLoginClicks;
-            Autostart.ReadAsync().ContinueWith(t =>
+            // Last known Start-on-login tick (the shell COM read is 0.5 s+); refresh it for the next open.
+            bool login = Autostart.Known ?? true;
+            _ = Autostart.ReadAsync();
+            TrayMenu.Show(new TrayMenu.Item[]
             {
-                if (t.IsCompletedSuccessfully)
-                    Dispatcher.BeginInvoke(() => { if (clicks == _trayLoginClicks) _trayLogin.IsChecked = t.Result; });
-            });
-            _trayLogs.IsChecked = _cfg.DiagnosticLogs;
-            OpenTrayMenuAtCursor(_trayMenu);
+                new($"Open: {_cfg.Hotkey}", null, Enabled: false),
+                new($"Show or hide {Product}", () => _shell?.Toggle()),
+                new("Settings…", () => _shell?.ShowForSettings()),
+                new("Notifications", () => { _cfg.Notification.Enabled = !_cfg.Notification.Enabled; SaveCfg(); },
+                    Checked: _cfg.Notification.Enabled),
+                new("Start on login", () =>
+                {
+                    bool want = !login;
+                    Autostart.WriteAsync(want).ContinueWith(t =>
+                    {
+                        if (!(t.IsCompletedSuccessfully && t.Result))
+                            DiagLog.Write("autostart", "tray write to " + (want ? "on" : "off") + " FAILED");
+                    });
+                }, Checked: login),
+                // Same flag as Settings' switch: off stops the log writer and freeze watchdog threads.
+                new("Diagnostic logs", () =>
+                {
+                    _cfg.DiagnosticLogs = !_cfg.DiagnosticLogs;
+                    DiagLog.SetEnabled(_cfg.DiagnosticLogs);
+                    SaveCfg();
+                }, Checked: _cfg.DiagnosticLogs),
+                new(null, null),
+                new("Open data folder", () =>
+                {
+                    try { Process.Start(new ProcessStartInfo(Config.DataDir) { UseShellExecute = true }); }
+                    catch (Exception) { _notif?.ShowMessage("Could not open the data folder."); }
+                }),
+                new("Open logs folder", () =>
+                {
+                    try
+                    {
+                        Directory.CreateDirectory(DiagLog.Folder);
+                        Process.Start(new ProcessStartInfo(DiagLog.Folder) { UseShellExecute = true });
+                    }
+                    catch (Exception) { _notif?.ShowMessage("Could not open the logs folder."); }
+                }),
+                new("Exit", ExitV2),
+            }, _cfg.Theme == "dark");
         }
 
         /// <summary>Persists the config through the single config.json writer; the snapshot carries the raw theme choice ("system" survives).</summary>
         void SaveCfg() => Config.SaveQueued(_cfg.Snapshot(_themeSetting)).ContinueWith(
             t => DiagLog.Write("config", "tray save FAILED " + t.Exception.GetBaseException().Message),
             TaskContinuationOptions.OnlyOnFaulted);
-
-        /// <summary>Both trays open at the cursor; Win11 refused H.NotifyIcon's own routing.</summary>
-        void OpenTrayMenuAtCursor(ContextMenu menu)
-        {
-            // The menu belongs to the monitor under the cursor. Land the 1px host there first so the DIP
-            // coordinates below are interpreted at that monitor's scale — cursor pixels divided by a
-            // different monitor's scale (the old bug) put the menu off the cursor on a mixed-DPI setup.
-            var target = MonitorPlacement.Cursor();
-            double scale = target.Scale;
-            var cursor = System.Windows.Forms.Cursor.Position;
-            // The tray icon sits ON the taskbar, so the cursor is outside the work area. Anchor at the cursor
-            // clamped into the work area: the menu then stands on the taskbar's edge instead of covering it
-            // (measured: the old cursor-point anchor overlapped a bottom taskbar by 43 px at 150 %).
-            double dipX = Math.Clamp(cursor.X, target.WorkLeft, target.WorkLeft + target.WorkWidth) / scale;
-            double dipY = Math.Clamp(cursor.Y, target.WorkTop, target.WorkTop + target.WorkHeight) / scale;
-            // An unparented menu never takes foreground, so outside clicks and Esc go to the
-            // app below and WPF light-dismiss never fires. The cached 1px helper owns foreground instead.
-            // Reused across opens (Hide on Closed): no new Window, no new HWND, no re-registration.
-            var host = _trayHost;
-            // One right-click raises BOTH TrayRightMouseUp and TrayKeyboardContextMenu (WM_CONTEXTMENU).
-            // Closing + reopening here hid the host mid-open (Closed → Hide), stranding the menu at (0,0)
-            // with no light-dismiss. Already open = nothing to do.
-            if (menu.IsOpen) return;
-            MonitorPlacement.MoveTo(host, target);
-            host.Left = dipX;
-            host.Top = dipY;
-            menu.PlacementTarget = host;
-            // Above the anchor, like Windows' own tray menus; WPF flips it below when a top taskbar leaves no room.
-            menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Top;
-            menu.HorizontalOffset = 0;
-            menu.VerticalOffset = 0;
-            // Light-dismiss: a programmatically opened menu keeps StaysOpen=true, so a click
-            // elsewhere or Esc would leave it hanging. False hands dismissal back to WPF.
-            menu.StaysOpen = false;
-            if (!host.IsVisible) host.Show();
-            else { try { host.Topmost = false; host.Topmost = true; } catch { } } // already up: restack at the cursor
-            host.Activate();
-            ForegroundApp.Force(new System.Windows.Interop.WindowInteropHelper(host).Handle);
-            menu.IsOpen = true;
-        }
 
         /// <summary>Generated gradient PNG for the image-toast preview; cached, no test files needed.</summary>
     static byte[] _previewPng;
@@ -496,10 +386,7 @@ namespace Clip
         void ExitV2()
         {
             if (_themeSetting == "system") SystemEvents.UserPreferenceChanged -= OnThemePreferenceChanged;
-            try { if (_trayMenu != null) _trayMenu.IsOpen = false; } catch { }
-            try { _trayHost?.Close(); } catch { }
-            _trayHost = null;
-            _trayMenu = null;
+            TrayMenu.Dispose();
             _hotkey?.Dispose();
             _hotkey = null;
             _hotkeyPlain?.Dispose();
