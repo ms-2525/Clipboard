@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 using Clip.Core;
 
 namespace Clip.Interop
@@ -16,7 +17,29 @@ namespace Clip.Interop
     /// </summary>
     internal static class ExcelGuard
     {
+        // A healthy Excel answers in tens of ms; a busy one can hold a COM call for minutes.
+        const int AnswerWithinMs = 500;
+        static Thread s_unanswered;
+
+        /// <summary>
+        /// Asks on a throwaway STA thread and waits at most <see cref="AnswerWithinMs"/>: the guard is only an
+        /// optimisation, so a busy Excel must never stall capture (it held the capture thread 24 min once). While an
+        /// earlier ask is still unanswered Excel is not asked again, so stuck threads never pile up.
+        /// </summary>
         internal static bool ShouldSkip(long maxTextBytes)
+        {
+            if (s_unanswered?.IsAlive == true) return false;
+            bool skip = false;
+            var ask = new Thread(() => skip = Ask(maxTextBytes)) { IsBackground = true, Name = "Clip Excel guard" };
+            ask.SetApartmentState(ApartmentState.STA);
+            ask.Start();
+            if (ask.Join(AnswerWithinMs)) return skip;
+            s_unanswered = ask;
+            DiagLog.Write("capture", $"Excel did not answer the size check within {AnswerWithinMs} ms: reading the clipboard normally");
+            return false;
+        }
+
+        static bool Ask(long maxTextBytes)
         {
             try
             {

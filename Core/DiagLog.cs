@@ -21,6 +21,7 @@ namespace Clip.Core
         const int FreezeLogMs = 100;          // UI answer slower than this is a visible hitch
         const int SnapshotAfterMs = 5000;     // a freeze this long gets one process dump per run
         const int MemEveryMs = 60_000;        // [mem] heartbeat interval
+        const int PausedGapMs = 1500;         // this thread waits 100 ms at a time: a longer gap means the whole app was paused
         const string DumpName = "freeze.dmp"; // overwritten, never accumulates
 
         static readonly ConcurrentQueue<string> Queue = new ConcurrentQueue<string>();
@@ -184,9 +185,19 @@ namespace Clip.Core
             catch (Exception) { return false; } // dispatcher shut down: nothing left to watch
             if (answered.Wait(FreezeLogMs)) return true;
             string during = UiActivity();
-            long nextReport = 2000;
-            while (!answered.Wait(100))
+            long nextReport = 2000, lastLook = start;
+            while (true)
             {
+                bool done = answered.Wait(100);
+                // Sleep/standby suspends every thread, this one too: that pause is not a UI freeze and must not take the
+                // dump. Checked even when answered: on wake the UI thread answers in the same instant this one resumes.
+                if (Ms(lastLook) >= PausedGapMs)
+                {
+                    Write("FREEZE", $"not counted: the whole app was paused {Ms(lastLook) / 1000} s (computer asleep or in standby)");
+                    return true;
+                }
+                lastLook = Stopwatch.GetTimestamp();
+                if (done) break;
                 if (generation != _generation) return false;
                 if (!_snapshotTaken && _probe != null && Ms(start) >= SnapshotAfterMs)
                 {
@@ -198,6 +209,7 @@ namespace Clip.Core
                     catch (Exception ex) { result = $"{ex.GetType().Name}: {ex.Message}"; } // a dump failure must not stop the watchdog
                     Write("FREEZE", ok ? $"snapshot written: {dump}, {result} (during {now})" : $"snapshot failed: {result}");
                     if (generation != _generation) DeleteDumps(Folder, _ => true); // switched off while it was being written
+                    lastLook = Stopwatch.GetTimestamp(); // the dump's own seconds are not a pause
                     continue; // the dump took seconds: re-check the answer before reporting the freeze as still running
                 }
                 if (Ms(start) < nextReport) continue;

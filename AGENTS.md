@@ -7,7 +7,7 @@ Owner: non-coder product owner. AI agents do all implementation; the owner judge
 - `Clip.csproj` — WPF net10.0-windows app (UseWPF + UseWindowsForms). Packages: Microsoft.Data.Sqlite, H.NotifyIcon.Wpf, Microsoft.Web.WebView2, System.Text.Encoding.CodePages.
 - `Core\` — business rules + persistence (domain + store): `Config` (camelCase JSON in `%APPDATA%\<AssemblyName>\config.json`), `ClipboardItem`, `ClipboardStore` (SQLite: items / tabs / item_formats), `CaptureService` (debounced capture: text / rich / files / image; dedupe; Skipped), `SearchService`, `Autostart`.
 - `Interop\` — Win32 / shared infrastructure: `ClipboardListener`, `HotKeyWindow`, `ClipboardFormats` (Snapshot/Restore), `PasteInjector`, `ForegroundApp`, `ScreenDpi`, `HtmlFragment`.
-- `UI\` — the shell + WPF toast and theme dictionaries (NO MVVM framework): `ShellWindow` (WebView2 host), `NotificationWindow` (toast), `Motion`, `Themes\Dark|Light.xaml` — the ONLY color homes. The React page lives in `UI\web`.
+- `UI\` — the shell + WPF toast and theme dictionaries (NO MVVM framework): `ShellWindow` (WebView2 host), `NotificationWindow` (toast), `Themes\Dark|Light.xaml` — the ONLY color homes. The React page lives in `UI\web`.
 - `UI\web\` — the product UI: React + TS, built by vite, embedded into the exe; Playwright e2e in `e2e\`.
 - `App.xaml(.cs)` — composition root: single-instance mutex, tray, theme apply, wiring.
 - `docs\` — frozen contracts + research. **`docs\CHECKLIST-features.md` and `docs\CHECKLIST-uiux.md` are the acceptance source of truth**; evidence required, no self-reported green.

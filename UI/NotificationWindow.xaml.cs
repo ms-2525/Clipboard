@@ -5,7 +5,6 @@ using System.Reflection;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
-using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Clip.Core;
@@ -33,8 +32,6 @@ namespace Clip.UI
 
         readonly Config _cfg;
         DispatcherTimer _timer;
-        /// <summary>Bumped by every new toast; a stale fade completion must not hide the one now on screen.</summary>
-        int _generation;
         /// <summary>Identity of the toast now on screen (or last shown), for burst-echo suppression below.</summary>
         string _lastSignature;
         DateTime _lastSignatureUtc;
@@ -209,27 +206,14 @@ namespace Clip.UI
             Present();
         }
 
-        /// <summary>Shared placement + fade + auto-dismiss. The window instance lives for the session (S0 leak fix).</summary>
+        /// <summary>
+        /// Shared placement + auto-dismiss. The window instance lives for the session (S0 leak fix).
+        /// No WPF fade: an animation clock makes the UI thread wait on every presented frame, and on the
+        /// owner's laptop that wait stalled 3-7 s (once 16 min) at the fade-out, leaving a blank overlay
+        /// up and the whole app frozen. Show/Hide are plain Win32 calls that cannot stall that way.
+        /// </summary>
         void Present()
         {
-            // A newer toast owns the window: the previous fade (in or out) must not paint over it.
-            int generation = ++_generation;
-            // A toast that arrives while one is already up only swaps content and restarts the clock:
-            // blanking to 0 + re-Show + fade-in flashed black/white on every burst copy and re-ran the
-            // first-composite cost while the UI thread was already busy.
-            bool alreadyUp = IsVisible;
-            Root.BeginAnimation(OpacityProperty, null);
-            if (!alreadyUp)
-            {
-                // Blank the content before the window is repositioned: a toast that arrives while the previous
-                // one is still fading must never flash its predecessor's pixels at the new location.
-                Root.Opacity = 0;
-            }
-            else
-            {
-                // Cancel a fade-out (or fade-in) in flight: the new content is already the truth on screen.
-                Root.Opacity = 1;
-            }
             var n = _cfg.Notification;
             // Â§3.2: content decides both dimensions, the configured values cap them. A one-word copy
             // gets a narrow toast; a long paragraph stops at the maximum width and wraps until the
@@ -303,62 +287,25 @@ namespace Clip.UI
                 Top = Math.Round(Top * sc) / sc;
             }
 
+            Root.Opacity = 1;
             using (DiagLog.Step("toast", "show window", 30))
                 Show();
 
-            if (!Motion.On || alreadyUp)
-            {
-                // Windows "Animation effects" is off: land on the final value with no animation clock
-                // held on Opacity, so the subtree renders ClearType for the toast's whole life.
-                // Same landing for a content swap on a toast that is already up: no re-fade, no flash.
-                Root.Opacity = 1;
-            }
-            else
-            {
-                // A held opacity clock keeps the subtree greyscale even at 1.0: clear it the
-                // moment the fade lands so ClearType returns for the rest of the toast's life.
-                var fadeIn = Motion.Linear(1, 150);
-                fadeIn.FillBehavior = FillBehavior.Stop;
-                fadeIn.Completed += (s, e) =>
-                {
-                    if (generation != _generation) return; // a later toast owns the window now
-                    Root.BeginAnimation(OpacityProperty, null);
-                    Root.Opacity = 1;
-                };
-                Root.BeginAnimation(OpacityProperty, fadeIn);
-            }
-
+            // Each toast stops the previous timer (ShowFor/ShowMessage) before arming its own.
             _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(n.DurationMs) };
-            _timer.Tick += (o, e) =>
-            {
-                _timer.Stop();
-                if (!Motion.On)
-                {
-                    // No animation to wait for: hide immediately, under the same staleness guard
-                    // the fade's Completed handler uses.
-                    if (generation == _generation) HideAndReset();
-                    return;
-                }
-                var fade = Motion.Linear(0, 150);
-                fade.Completed += (a, b) =>
-                {
-                    if (generation == _generation) HideAndReset();
-                };
-                Root.BeginAnimation(OpacityProperty, fade);
-            };
+            _timer.Tick += (o, e) => DismissNow();
             _timer.Start();
         }
 
+        /// <summary>Blanks before hiding so a later Show never flashes the previous toast's pixels.</summary>
         void HideAndReset()
         {
-            Root.BeginAnimation(OpacityProperty, null);
             Root.Opacity = 0;
             if (IsVisible) Hide();
         }
 
         public void DismissNow()
         {
-            _generation++; // a pending fade must not resurrect or re-hide this window
             _timer?.Stop();
             HideAndReset();
         }

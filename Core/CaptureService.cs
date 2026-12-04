@@ -119,6 +119,9 @@ namespace Clip.Core
             using var step = DiagLog.Step("capture", "read clipboard on capture thread");
             // Re-checked at fire time: a change the debounce already queued may have been our own paste.
             if (_suppressed != 0 && NativeMethods.GetClipboardSequenceNumber() == _suppressed) return; // intentional: own paste never toasts
+            // Excel empties the clipboard when its copy is cancelled (Esc, typing): nothing to read, and asking busy Excel
+            // about it below blocked this thread for up to 24 min on the owner's laptop, losing every copy meanwhile.
+            if (CountClipboardFormats() == 0) { DiagLog.Write("capture", "nothing stored: the clipboard is empty"); return; }
 
             foreach (var format in _cfg.IgnoreFormats)
                 if (!IsDwordOptOut(format) && IsClipboardFormatAvailable(NativeMethods.RegisterClipboardFormat(format))) return; // intentional: password-manager opt-out, no history row
