@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Security.Cryptography;
 using System.Windows.Media;
@@ -18,13 +19,16 @@ namespace Clip.Core
         const int ToastMaxPx = 1600;
 
         /// <summary>
-        /// Inside the open clipboard session: the PNG (preferred) or the DIB as a .bmp image, copied out and nothing else.
+        /// Inside the open clipboard session: PNG, else CF_DIB, else CF_DIBV5 as a .bmp image, copied out and nothing else.
+        /// A lower choice is sized only when the higher ones are absent, so an unused format is not rendered.
         /// Refusals are decided from declared sizes and the DIB header, before any pixel is touched. Null = nothing to store.
         /// </summary>
-        byte[] ReadImageBytes()
+        byte[] ReadImageBytes(List<FormatSize> seen)
         {
             long png = ClipboardFormats.SizeOpen(ClipboardFormats.PngId());
-            if (png > 0)
+            if (png > 0) ClipboardFormats.Note(seen, ClipboardFormats.PngFormat, png);
+            // Zero for the formats not sized yet: a positive PNG wins regardless, and this does not render them.
+            if (ImageChoice.Choose(png, 0, 0) == ChosenImage.Png)
             {
                 if (png > _cfg.MaxImageBytes)
                 {
@@ -34,11 +38,16 @@ namespace Clip.Core
                 var bytes = ClipboardFormats.ReadOpen(ClipboardFormats.PngId());
                 if (HasPngSignature(bytes)) return bytes;
             }
-            if (ClipboardFormats.SizeOpen(ClipboardFormats.DibId) <= 0) return null; // intentional: the clipboard holds no image
-            var dib = ClipboardFormats.ReadOpen(ClipboardFormats.DibId);
-            if (!DibFile.TryDimensions(dib, out int w, out int h)) { Skipped?.Invoke("This image was not saved: it could not be read. Copy it again."); return null; }
+            long dib = ClipboardFormats.SizeOpen(ClipboardFormats.DibId);
+            if (dib > 0) ClipboardFormats.Note(seen, "DeviceIndependentBitmap", dib);
+            long v5 = dib > 0 ? 0 : ClipboardFormats.SizeOpen(ClipboardFormats.DibV5Id);
+            if (v5 > 0) ClipboardFormats.Note(seen, "DeviceIndependentBitmapV5", v5);
+            var choice = ImageChoice.Choose(0, dib, v5);
+            if (choice == ChosenImage.None) return null; // intentional: the clipboard holds no image
+            var raw = ClipboardFormats.ReadOpen(choice == ChosenImage.Dib ? ClipboardFormats.DibId : ClipboardFormats.DibV5Id);
+            if (!DibFile.TryDimensions(raw, out int w, out int h)) { Skipped?.Invoke("This image was not saved: it could not be read. Copy it again."); return null; }
             if (w > MaxDimension || h > MaxDimension || (long)w * h > MaxPixels) { Skipped?.Invoke("This image was not saved: it has too many pixels."); return null; }
-            var bmp = DibFile.ToBmp(dib);
+            var bmp = DibFile.ToBmp(raw);
             if (bmp == null) Skipped?.Invoke("This image was not saved: it could not be read. Copy it again.");
             return bmp;
         }

@@ -1859,6 +1859,23 @@ mark.hit {
 .editor-page .tiptap > *:last-child {
   margin-bottom: 0;
 }
+.editor-page .tiptap img {
+  max-width: 100%;
+  height: auto;
+}
+.editor-page .tiptap img.ProseMirror-selectednode {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.image-menu {
+  z-index: 90;
+  min-width: 148px;
+}
+.image-menu-error {
+  padding: 2px 8px 4px;
+  font-size: 10px;
+  color: var(--accent-text);
+}
 .editor-page .tiptap p {
   margin: 0 0 10px;
   /* Spaces at the start of a line are part of the copy. */

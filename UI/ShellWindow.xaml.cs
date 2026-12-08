@@ -7,7 +7,6 @@ using System.Windows;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
-using System.Windows.Threading;
 using Clip.Core;
 using Clip.Host;
 using Clip.Interop;
@@ -33,7 +32,7 @@ namespace Clip.UI
         readonly Action _previewToast;
         /// <summary>Settings' "Exit Clip" — the app wires the same exit the tray menu uses.</summary>
         internal event Action ExitRequested;
-        IntPtr _returnTarget;
+        readonly ForegroundWatch _foreground = new ForegroundWatch();
         ClipHost _host;
         /// <summary>Set from CLIP_WEB_URL in a DEBUG build; the vite dev server origin the guard lets through.</summary>
         string _devUrl = null;
@@ -91,8 +90,11 @@ namespace Clip.UI
 #else
                 CoreWebView2EnvironmentOptions options = null;
 #endif
-                var environment = await CoreWebView2Environment.CreateAsync(null, profile, options);
-                await Web.EnsureCoreWebView2Async(environment);
+                CoreWebView2Environment environment;
+                using (DiagLog.Step("shell", "webview environment", 0))
+                    environment = await CoreWebView2Environment.CreateAsync(null, profile, options);
+                using (DiagLog.Step("shell", "webview controller", 0))
+                    await Web.EnsureCoreWebView2Async(environment);
 
                 var settings = Web.CoreWebView2.Settings;
                 settings.AreDefaultContextMenusEnabled = false;
@@ -116,7 +118,7 @@ namespace Clip.UI
                         try { Web.CoreWebView2?.Reload(); } catch (Exception ex) { App.LogCrash("webview", ex); } // best effort; logged
                 };
 
-                _host = new ClipHost(Web, _store, _cfg, _dbPath, () => _returnTarget, HideForPaste, ShowAfterPaste, _modals, _previewToast, () => ExitRequested?.Invoke());
+                _host = new ClipHost(Web, _store, _cfg, _dbPath, () => _foreground.Target, HideForPaste, ShowAfterPaste, _modals, _previewToast, () => ExitRequested?.Invoke());
 
                 // Dev loop (dev.cmd): a vite server with instant HMR instead of the bundle.
 #if DEBUG
@@ -169,19 +171,12 @@ namespace Clip.UI
             }
         }
 
-        /// <summary>
-        /// Records the last window that owned the foreground before this shell, so paste can hand focus back
-        /// to it instead of guessing. A cheap UI-thread sample; WM_ACTIVATE's lParam is the backup signal.
-        /// </summary>
         void OnSourceInitialized(object sender, EventArgs e)
         {
             WindowChrome.Apply(this);
             _shellHwnd = new WindowInteropHelper(this).Handle;
+            _foreground.Start(_shellHwnd);
             HwndSource.FromHwnd(_shellHwnd)?.AddHook(OnWindowMessage);
-
-            _foregroundWatch = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
-            _foregroundWatch.Tick += (s, args) => WatchForeground();
-            _foregroundWatch.Start();
         }
 
         const int WM_ACTIVATE = 0x0006;
@@ -189,27 +184,6 @@ namespace Clip.UI
         const int SC_KEYMENU = 0xF100;
 
         IntPtr _shellHwnd;
-        DispatcherTimer _foregroundWatch;
-
-        void WatchForeground() => RememberTarget(NativeMethods.GetForegroundWindow());
-
-        /// <summary>
-        /// Only another app's window can be a paste target: never Clip's own (tray host, toast), and never the taskbar
-        /// or tray overflow, which hold the foreground for the moment of a tray-icon click.
-        /// </summary>
-        void RememberTarget(IntPtr hwnd)
-        {
-            if (hwnd == IntPtr.Zero || hwnd == _shellHwnd) return;
-            NativeMethods.GetWindowThreadProcessId(hwnd, out uint pid);
-            if (pid == 0 || pid == (uint)Environment.ProcessId) return;
-            var cls = new System.Text.StringBuilder(64);
-            GetClassName(hwnd, cls, cls.Capacity);
-            if (cls.ToString() is "Shell_TrayWnd" or "Shell_SecondaryTrayWnd" or "NotifyIconOverflowWindow" or "TopLevelWindowForOverflowXamlIsland") return;
-            _returnTarget = hwnd;
-        }
-
-        [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
-        static extern int GetClassName(IntPtr hWnd, System.Text.StringBuilder name, int max);
 
         IntPtr OnWindowMessage(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
         {
@@ -222,7 +196,7 @@ namespace Clip.UI
                 return IntPtr.Zero;
             }
             if (msg == WM_ACTIVATE && (int)wParam != 0 && lParam != hwnd)
-                RememberTarget(lParam);
+                _foreground.Remember(lParam);
             return IntPtr.Zero;
         }
 
@@ -233,7 +207,7 @@ namespace Clip.UI
         /// </summary>
         void HideShell()
         {
-            IntPtr target = _returnTarget;
+            IntPtr target = _foreground.Target;
             bool owned = _shellHwnd != IntPtr.Zero && NativeMethods.GetForegroundWindow() == _shellHwnd;
             Hide();
             if (owned && target != IntPtr.Zero && target != _shellHwnd && NativeMethods.IsWindow(target))
@@ -346,7 +320,7 @@ namespace Clip.UI
 
         void OnClosed(object sender, EventArgs e)
         {
-            _foregroundWatch?.Stop();
+            _foreground.Stop();
             try { _host?.Dispose(); }
             catch (Exception) { } // browser already torn down; nothing left to unsubscribe
             try { Web.Dispose(); }

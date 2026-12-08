@@ -24,7 +24,7 @@ namespace Clip.Interop
         /// all original formats, else text/rich text by kind. Throws <see cref="ClipboardWriteError"/> when the
         /// write did not land. <paramref name="dib"/> is an optional pre-built CF_DIB so the decode can run off the UI thread.
         /// </summary>
-        public static uint WriteClipboard(ClipboardItem item, bool plain, byte[] dib = null)
+        public static uint WriteClipboard(ClipboardItem item, bool plain, byte[] dib = null, bool captureBack = false)
         {
             if (plain) return Written(ClipboardFormats.WriteText(item?.Text ?? string.Empty));
 
@@ -32,8 +32,9 @@ namespace Clip.Interop
             if (item?.Kind == "image")
             {
                 // Caller is expected to have loaded the full image blob (ClipboardStore.GetImage) onto the item.
+                // captureBack leaves the privacy opt-out off so Clip stores this write as a new image clip.
                 if (item.Image is not { Length: > 0 }) throw new InvalidOperationException(ClipboardWriteError);
-                return Written(SetImageClipboard(item.Image, dib ?? BuildDib(item.Image)));
+                return Written(SetImageClipboard(item.Image, dib ?? BuildDib(item.Image), !captureBack));
             }
 
             if (item?.Formats != null && item.Formats.Count > 0)
@@ -73,12 +74,12 @@ namespace Clip.Interop
         /// </summary>
         internal static bool SetImageClipboard(byte[] png) => SetImageClipboard(png, BuildDib(png));
 
-        internal static bool SetImageClipboard(byte[] png, byte[] dib)
+        internal static bool SetImageClipboard(byte[] png, byte[] dib, bool markPrivate = true)
         {
             var data = new System.Windows.DataObject();
             if (dib != null) data.SetData(System.Windows.DataFormats.Dib, new MemoryStream(dib));
             data.SetData(ClipboardFormats.PngFormat, new MemoryStream(png));
-            ClipboardFormats.MarkPrivate(data);
+            if (markPrivate) ClipboardFormats.MarkPrivate(data);
             return ClipboardFormats.Write(() => System.Windows.Clipboard.SetDataObject(data, true), ClipboardFormats.PngFormat);
         }
 

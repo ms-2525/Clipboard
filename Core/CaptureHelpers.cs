@@ -1,4 +1,7 @@
 using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Text;
 
 namespace Clip.Core
 {
@@ -50,6 +53,46 @@ namespace Clip.Core
             BitConverter.GetBytes((int)offset).CopyTo(bmp, 10);
             Buffer.BlockCopy(dib, 0, bmp, FileHeaderBytes, dib.Length);
             return bmp;
+        }
+    }
+
+    /// <summary>Which image blob to copy. Declared sizes only: no pixels, no clipboard.</summary>
+    internal enum ChosenImage { None, Png, Dib, DibV5 }
+
+    /// <summary>PNG, else CF_DIB, else CF_DIBV5. A size &lt;= 0 is absent (missing, empty, or not sized).</summary>
+    internal static class ImageChoice
+    {
+        internal static ChosenImage Choose(long png, long dib, long dibV5)
+        {
+            if (png > 0) return ChosenImage.Png;
+            if (dib > 0) return ChosenImage.Dib;
+            if (dibV5 > 0) return ChosenImage.DibV5;
+            return ChosenImage.None;
+        }
+    }
+
+    /// <summary>One clipboard format as logged. A negative size was not read, so the source app was not asked to render it.</summary>
+    internal readonly struct FormatSize
+    {
+        internal readonly string Name;
+        internal readonly long Bytes;
+        internal FormatSize(string name, long bytes) { Name = name; Bytes = bytes; }
+    }
+
+    /// <summary>The capture log line. Sizes already in hand only; "unread" is a format this capture did not render.</summary>
+    internal static class FormatSizes
+    {
+        internal static string Line(IReadOnlyList<FormatSize> notes)
+        {
+            if (notes == null || notes.Count == 0) return "";
+            var sb = new StringBuilder();
+            for (int i = 0; i < notes.Count; i++)
+            {
+                if (i > 0) sb.Append(", ");
+                sb.Append(notes[i].Name).Append(' ');
+                sb.Append(notes[i].Bytes < 0 ? "unread" : notes[i].Bytes.ToString(CultureInfo.InvariantCulture));
+            }
+            return sb.ToString();
         }
     }
 }

@@ -56,7 +56,33 @@ namespace Clip.Tests
             Assert.Equal(100, cfg.UiZoom);
             Assert.Equal("24h", cfg.TimeFormat);
             Assert.Equal(1, cfg.MinTextLength);
+            Assert.Equal(Config.ClipByteCeiling, cfg.MaxImageBytes);
+            Assert.Equal(Config.ClipByteCeiling, cfg.MaxItemBytes);
+            Assert.Equal(Config.ClipByteCeiling, cfg.MaxTextBytes);
+            Assert.Equal(15L * 1024 * 1024, cfg.MaxTextBytes);
             Assert.True(cfg.Notification.Enabled);
+        }
+
+        [Fact]
+        public void Load_StoredTenMegabyteCeilings_BecomeFifteen()
+        {
+            Directory.CreateDirectory(DataDir);
+            const long oldCeiling = 10L * 1024 * 1024;
+            File.WriteAllText(ConfigFile,
+                "{\"maxImageBytes\":" + oldCeiling + ",\"maxItemBytes\":" + oldCeiling + ",\"maxTextBytes\":" + oldCeiling + "}");
+            var cfg = Config.Load();
+            Assert.Equal(Config.ClipByteCeiling, cfg.MaxImageBytes);
+            Assert.Equal(Config.ClipByteCeiling, cfg.MaxItemBytes);
+            Assert.Equal(Config.ClipByteCeiling, cfg.MaxTextBytes);
+        }
+
+        [Fact]
+        public void Load_CustomByteCeiling_StaysAsWritten()
+        {
+            Directory.CreateDirectory(DataDir);
+            const long custom = 8L * 1024 * 1024;
+            File.WriteAllText(ConfigFile, "{\"maxImageBytes\":" + custom + "}");
+            Assert.Equal(custom, Config.Load().MaxImageBytes);
         }
 
         [Fact]

@@ -52,6 +52,44 @@ namespace Clip.Tests
         }
 
         [Fact]
+        public void ImageChoicePrefersPngThenDibThenV5()
+        {
+            Assert.Equal(ChosenImage.Png, ImageChoice.Choose(4, 8, 12));
+            Assert.Equal(ChosenImage.Dib, ImageChoice.Choose(0, 8, 12));
+            Assert.Equal(ChosenImage.Dib, ImageChoice.Choose(-1, 1, 9));
+            Assert.Equal(ChosenImage.DibV5, ImageChoice.Choose(0, 0, 12));
+            Assert.Equal(ChosenImage.DibV5, ImageChoice.Choose(-1, -1, 1));
+            Assert.Equal(ChosenImage.None, ImageChoice.Choose(0, 0, 0));
+            Assert.Equal(ChosenImage.None, ImageChoice.Choose(-1, -5, 0));
+        }
+
+        [Fact]
+        public void FormatSizesNamesEachFormatAndLeavesUnreadAlone()
+        {
+            var line = FormatSizes.Line(new[]
+            {
+                new FormatSize("UnicodeText", 26),
+                new FormatSize("HTML Format", 44021),
+                new FormatSize("Embed Source", -1)
+            });
+            Assert.Equal("UnicodeText 26, HTML Format 44021, Embed Source unread", line);
+            Assert.Equal("", FormatSizes.Line(null));
+            Assert.Equal("", FormatSizes.Line(new FormatSize[0]));
+        }
+
+        [Fact]
+        public void FormatSizes_ZeroBytesIsARealSize()
+        {
+            Assert.Equal("Locale 0", FormatSizes.Line(new[] { new FormatSize("Locale", 0) }));
+        }
+
+        [Fact]
+        public void FormatSizes_OneFormatHasNoComma()
+        {
+            Assert.Equal("PNG 12", FormatSizes.Line(new[] { new FormatSize("PNG", 12) }));
+        }
+
+        [Fact]
         public void GarbageIsNotADib()
         {
             Assert.Null(DibFile.ToBmp(new byte[10]));

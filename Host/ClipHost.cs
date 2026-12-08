@@ -140,6 +140,12 @@ namespace Clip.Host
                     return;
                 }
 
+                if (method == "copyImage")
+                {
+                    BeginCopyImage(id, p);
+                    return;
+                }
+
                 // OCR takes seconds on a big screenshot; run it on a worker and reply when it lands.
                 if (method == "reOcr")
                 {

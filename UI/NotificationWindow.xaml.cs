@@ -31,14 +31,18 @@ namespace Clip.UI
         const int ToastImageDecodePx = 1600;
 
         readonly Config _cfg;
-        DispatcherTimer _timer;
+        readonly DispatcherTimer _timer;
+        int _generation;
+        int _armedGeneration;
+        /// <summary>True while the HWND is on screen. WPF IsVisible stays true: Window.Hide waits on the render thread.</summary>
+        bool _onScreen;
         /// <summary>Identity of the toast now on screen (or last shown), for burst-echo suppression below.</summary>
         string _lastSignature;
         DateTime _lastSignatureUtc;
         // A burst re-fire of the same copy lands within ~100 ms of the original; a deliberate re-copy of
         // identical text while its toast is still up is vanishingly rare. Inside this window an identical
         // echo is swallowed so it can neither flash nor re-clock the visible toast.
-        const int SameToastWindowSecs = 3;
+
 
         public NotificationWindow(Config cfg)
         {
@@ -47,6 +51,9 @@ namespace Clip.UI
             Title = Assembly.GetEntryAssembly().GetName().Name;
 
             CloseHit.Click += (s, e) => { e.Handled = true; DismissNow(); };
+
+            _timer = new DispatcherTimer(DispatcherPriority.Normal);
+            _timer.Tick += OnDismissTick;
 
             SourceInitialized += (s, e) =>
             {
@@ -179,8 +186,8 @@ namespace Clip.UI
         /// </summary>
         bool SwallowBurstEcho(string signature)
         {
-            if (IsVisible && signature == _lastSignature &&
-                (DateTime.UtcNow - _lastSignatureUtc).TotalSeconds < SameToastWindowSecs)
+            if (ToastEcho.Swallow(_onScreen, signature, _lastSignature,
+                    (DateTime.UtcNow - _lastSignatureUtc).TotalSeconds))
                 return true;
             _lastSignature = signature;
             _lastSignatureUtc = DateTime.UtcNow;
@@ -210,7 +217,7 @@ namespace Clip.UI
         /// Shared placement + auto-dismiss. The window instance lives for the session (S0 leak fix).
         /// No WPF fade: an animation clock makes the UI thread wait on every presented frame, and on the
         /// owner's laptop that wait stalled 3-7 s (once 16 min) at the fade-out, leaving a blank overlay
-        /// up and the whole app frozen. Show/Hide are plain Win32 calls that cannot stall that way.
+        /// up and the whole app frozen.
         /// </summary>
         void Present()
         {
@@ -287,26 +294,51 @@ namespace Clip.UI
                 Top = Math.Round(Top * sc) / sc;
             }
 
-            Root.Opacity = 1;
+            int generation = ++_generation;
+            _timer.Stop();
             using (DiagLog.Step("toast", "show window", 30))
-                Show();
+                ShowWithoutRenderWait();
 
-            // Each toast stops the previous timer (ShowFor/ShowMessage) before arming its own.
-            _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(n.DurationMs) };
-            _timer.Tick += (o, e) => DismissNow();
+            _timer.Interval = TimeSpan.FromMilliseconds(n.DurationMs);
+            _armedGeneration = generation;
+            _onScreen = true;
             _timer.Start();
         }
 
-        /// <summary>Blanks before hiding so a later Show never flashes the previous toast's pixels.</summary>
+        /// <summary>
+        /// First show goes through WPF so the window exists. Every later show is ShowWindow(SW_SHOWNOACTIVATE):
+        /// Window.Show is a no-op while IsVisible stays true, and Window.Hide is what blocked the UI thread.
+        /// </summary>
+        void ShowWithoutRenderWait()
+        {
+            var hwnd = new WindowInteropHelper(this).Handle;
+            if (!IsVisible || hwnd == IntPtr.Zero)
+            {
+                Show();
+                return;
+            }
+            NativeMethods.ShowWindow(hwnd, SwShowNoActivate);
+        }
+
+        void OnDismissTick(object sender, EventArgs e)
+        {
+            if (ToastEcho.StaleDismiss(_armedGeneration, _generation)) return;
+            DismissNow();
+        }
+
+        const int SwShowNoActivate = 4;
+
         void HideAndReset()
         {
-            Root.Opacity = 0;
-            if (IsVisible) Hide();
+            _onScreen = false;
+            var hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd != IntPtr.Zero)
+                NativeMethods.ShowWindow(hwnd, 0); // SW_HIDE: the pixels go away without waiting on the render thread
         }
 
         public void DismissNow()
         {
-            _timer?.Stop();
+            _timer.Stop();
             HideAndReset();
         }
 
@@ -324,7 +356,6 @@ namespace Clip.UI
             Top = -32000;
             Width = _cfg.Notification.Width;
             Height = _cfg.Notification.Height;
-            Root.Opacity = 0;
             try
             {
                 WarmText();
@@ -334,7 +365,6 @@ namespace Clip.UI
             finally
             {
                 Hide();
-                Root.Opacity = 0;
                 Opacity = opacity;
             }
         }

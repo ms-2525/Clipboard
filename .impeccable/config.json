@@ -11,6 +11,12 @@
         ],
         "createdAt": "2026-11-29T19:25:32.353Z",
         "reason": "Agent: .tab.drop-before is a drag-and-drop insertion caret, not a selected-tab accent. The active tab uses a background fill."
+      },
+      {
+        "rule": "overused-font",
+        "value": "inter",
+        "createdAt": "2026-12-08T09:45:14.134Z",
+        "reason": "Existing product face: Inter is the bundled UI font in UI/web/src/fonts.css (Regular, Medium, SemiBold), shared with the WPF shell, and is first in the body stack. Predates this session."
       }
     ]
   }

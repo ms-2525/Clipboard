@@ -88,15 +88,19 @@ namespace Clip.Core
             "CanUploadToCloudClipboard"
         };
         public int MinTextLength { get; set; } = 1;
-        public long MaxImageBytes { get; set; } = 10485760; // 10 MB PNG: owner decision 2026-12-02 (was 5 MB)
+        // One ceiling for a stored picture, the plain text, and the format blobs (Excel's extra
+        // formats included). Owner decision 2026-12-08, raised from 10 MB (that 10 MB was the
+        // 2026-12-02 decision; pictures had been 5 MB before that).
+        public const long ClipByteCeiling = 15L * 1024 * 1024;
+        public long MaxImageBytes { get; set; } = ClipByteCeiling;
         // Per-item budget for the stored all-formats blobs (see ClipboardFormats.Snapshot).
-        public long MaxItemBytes { get; set; } = 10485760;
+        public long MaxItemBytes { get; set; } = ClipByteCeiling;
         // Plain-text ceiling: a copy whose UTF-16 size passes it is never read into a managed
         // string in full (see PeekUnicodeTextBytes) and never stored — the clipboard itself still
         // holds it for a direct paste, so Clip staying out of the way beats an OOM + DB blowup.
-        // 10 MB covers a ~50k-row Excel range as text-only; a 10Lx50 range (~600 MB UTF-16)
-        // is far past it and is refused with a toast instead of freezing Excel and Clip.
-        public long MaxTextBytes { get; set; } = 10485760;
+        // 15 MB covers a larger text-only Excel range than the old 10 MB (~50k rows). A huge
+        // range (~600 MB UTF-16) is still refused with a toast instead of freezing Excel and Clip.
+        public long MaxTextBytes { get; set; } = ClipByteCeiling;
         // Advisory ceiling for clip.db (WAL not counted): over it the list asks once per run to clear space.
         // Copies are never refused (owner decision 25 Nov): the limit advises, it does not block.
         public long MaxStorageBytes { get; set; } = 1073741824;
@@ -175,6 +179,11 @@ namespace Clip.Core
             // No Settings UI sets this, so a stored 3 is the old default that dropped "OK", "42" and one emoji.
             if (cfg.MinTextLength == 3) cfg.MinTextLength = 1;
             cfg.MinTextLength = Math.Clamp(cfg.MinTextLength, 0, 1000);
+            // No Settings UI sets these either. A stored 10 MB is the previous ceiling, not a custom choice.
+            const long previousCeiling = 10L * 1024 * 1024;
+            if (cfg.MaxImageBytes == previousCeiling) cfg.MaxImageBytes = ClipByteCeiling;
+            if (cfg.MaxItemBytes == previousCeiling) cfg.MaxItemBytes = ClipByteCeiling;
+            if (cfg.MaxTextBytes == previousCeiling) cfg.MaxTextBytes = ClipByteCeiling;
             cfg.MaxImageBytes = Math.Clamp(cfg.MaxImageBytes, 64 * 1024, 1024L * 1024 * 1024);
             cfg.MaxItemBytes = Math.Clamp(cfg.MaxItemBytes, 64 * 1024, 4L * 1024 * 1024 * 1024);
             cfg.MaxTextBytes = Math.Clamp(cfg.MaxTextBytes, 256 * 1024, 1024L * 1024 * 1024);

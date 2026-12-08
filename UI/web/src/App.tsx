@@ -1999,6 +1999,7 @@ export default function App() {
           onSaveAs={(format) => saveClip(editorClip, format)}
           onOpenInApp={() => openInApp(editorClip)}
           onCopyText={(text) => host.copyText(text)}
+          onCopyImage={(png) => host.copyImage(png)}
           onOpenLink={(href) =>
             host.openLink(href).catch((error) => showToast('Could not open the link', messageOf(error), true))
           }

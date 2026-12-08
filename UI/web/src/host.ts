@@ -172,6 +172,8 @@ export interface Host {
   copy(params: { id: number; plain?: boolean }): Promise<void>
   /** Plain text on the clipboard (a link address); the window stays open. Throws the user-facing reason. */
   copyText(text: string): Promise<void>
+  /** PNG bytes of one picture. Capture stores them as a new image clip. Throws the user-facing reason. */
+  copyImage(pngBase64: string): Promise<void>
   /** Opens a web or mail address in the default app; the host refuses anything else. */
   openLink(href: string): Promise<void>
   paste(params: { id: number; plain?: boolean }): Promise<PasteResult>
@@ -438,6 +440,11 @@ class WebViewHost implements Host {
 
   copyText = async (text: string) => {
     const result = await this.send<{ copied?: boolean; error?: string } | null>('copyText', { text })
+    if (result?.copied !== true) throw new Error(result?.error || 'Could not put this clip on the clipboard. Try again.')
+  }
+
+  copyImage = async (pngBase64: string) => {
+    const result = await this.send<{ copied?: boolean; error?: string } | null>('copyImage', { png: pngBase64 })
     if (result?.copied !== true) throw new Error(result?.error || 'Could not put this clip on the clipboard. Try again.')
   }
 

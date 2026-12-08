@@ -39,6 +39,30 @@ const DARK_BAND_HTML =
   '<li style="color: rgb(236, 236, 241); background-color: rgb(0, 0, 0)">HH — 24-hour format with leading zero</li>' +
   '</ul>'
 
+const PICTURE_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+
+/** Text with a picture in the middle, the way a Word email copy reaches the editor. `?mock=picture`. */
+const PICTURE_CLIP: ClipItem = {
+  id: 1,
+  kind: 'rich',
+  app: 'WINWORD',
+  title: 'Email with a picture',
+  time: '2026-12-08T12:00:00.000',
+  pinned: false,
+  tabId: null,
+  text: 'Hello before the picture.\nHello after the picture.',
+  hasImage: false,
+  hasHtml: true,
+  hasRtf: false,
+  formats: ['HTML Format', 'Text'],
+  tags: [],
+  truncated: false,
+  remainingChars: 0,
+  sizeBytes: 400,
+}
+const PICTURE_HTML =
+  '<p>Hello before the picture.</p><img src="' + PICTURE_PNG + '" alt="red pixel"><p>Hello after the picture.</p>'
+
 const DARK_BAND_CLIP: ClipItem = {
   id: 1,
   kind: 'rich',
@@ -117,6 +141,7 @@ export function createMockHost(): Host {
   const excel = params.get('mock') === 'excel'
   const tsv = params.get('mock') === 'tsv'
   const links = params.get('mock') === 'links'
+  const picture = params.get('mock') === 'picture'
   const flat = params.get('mock') === '1000'
   // `?rich=1` makes every row of the 1,000-row fixture rich: the 10-mounted-rich-row measurement.
   const richAll = params.get('rich') === '1'
@@ -132,6 +157,14 @@ export function createMockHost(): Host {
     }
   }
   if (links) for (const clip of LINK_CLIPS) realBodies.set(clip.item.id, clip.body)
+  if (picture) {
+    realBodies.set(PICTURE_CLIP.id, {
+      text: PICTURE_CLIP.text,
+      html: PICTURE_HTML,
+      rtf: null,
+      formats: PICTURE_CLIP.formats,
+    })
+  }
   if (darkBand) {
     realBodies.set(DARK_BAND_CLIP.id, {
       text: DARK_BAND_CLIP.text,
@@ -145,6 +178,8 @@ export function createMockHost(): Host {
   )
   let clips: ClipItem[] = links
     ? LINK_CLIPS.map((clip) => clip.item)
+    : picture
+    ? [PICTURE_CLIP]
     : darkBand
     ? [DARK_BAND_CLIP]
     : tsv
@@ -168,6 +203,7 @@ export function createMockHost(): Host {
     __mockHideCalls?: number
     __mockPasteIds?: number[]
     __mockCopiedText?: string
+    __mockCopiedImage?: string
     __mockOpenedLinks?: string[]
     /** e2e: how many times the page asked the host to exit. */
     __mockExits?: number
@@ -399,6 +435,10 @@ export function createMockHost(): Host {
       } catch {
         // No clipboard permission in this browser: the copy still succeeds, as the host's does.
       }
+      return wait(undefined)
+    },
+    copyImage: async (pngBase64: string) => {
+      counter.__mockCopiedImage = pngBase64
       return wait(undefined)
     },
     copyText: async (text: string) => {

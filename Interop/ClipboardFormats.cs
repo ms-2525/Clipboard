@@ -119,7 +119,7 @@ namespace Clip.Interop
         }
 
         /// <summary>The snapshot body for a caller that already holds the clipboard open (the capture thread's one session).</summary>
-        internal static List<(string fmt, byte[] bytes)> SnapshotOpen(long maxBytes, List<string> dropped, IEnumerable<string> ignored)
+        internal static List<(string fmt, byte[] bytes)> SnapshotOpen(long maxBytes, List<string> dropped, IEnumerable<string> ignored, List<FormatSize> seen = null)
         {
             var result = new List<(string fmt, byte[] bytes)>();
             {
@@ -147,6 +147,7 @@ namespace Clip.Interop
                     {
                         // Budget guard: drop this blob, keep the rest, and let the caller name it.
                         if (dropped != null && !dropped.Contains(name)) dropped.Add(name);
+                        Note(seen, name, (long)declared);
                         continue;
                     }
 
@@ -154,6 +155,7 @@ namespace Clip.Interop
                     if (bytes == null || bytes.Length == 0) continue;
                     total += bytes.Length;
                     result.Add((name, bytes));
+                    Note(seen, name, bytes.Length);
                 }
             }
             return result;

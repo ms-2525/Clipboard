@@ -14,7 +14,9 @@ import TaskItem from '@tiptap/extension-task-item'
 import { EditorToolbar, type EditorPop } from './EditorToolbar'
 import { EditorConfirm } from './EditorConfirm'
 import { BreakMarks, handleBreakBackspace } from './breakMarks'
+import { ClipImage } from './clipImage'
 import { EditorLinkCard } from './EditorLinkCard'
+import { EditorImageMenu } from './EditorImageMenu'
 import { cfHtmlFragment } from './rich'
 import { documentTextOf, isTableText, tableShape, tsvTableHtml } from './tsvTable'
 import type { ClipBody, ClipItem, ItemPreview } from './host'
@@ -39,6 +41,8 @@ interface Props {
   onReOcr?: () => Promise<{ text: string; words: number }>
   /** Link card: plain address on the clipboard; rejects with the user-facing reason. */
   onCopyText: (text: string) => Promise<void>
+  /** One picture from the body, as PNG bytes. Capture stores a new image clip. */
+  onCopyImage: (pngBase64: string) => Promise<void>
   /** Link card: open a web or mail address; the caller toasts a failure. */
   onOpenLink: (href: string) => void
   onClose: () => void
@@ -113,7 +117,7 @@ const ClipBlockFont = Extension.create({
   },
 })
 
-export function EditorOverlay({ clip, timeFormat, getItem, getItemPreview, getImage, onSave, onSaveAs, onOpenInApp, onReOcr, onCopyText, onOpenLink, onClose, onSaved }: Props) {
+export function EditorOverlay({ clip, timeFormat, getItem, getItemPreview, getImage, onSave, onSaveAs, onOpenInApp, onReOcr, onCopyText, onCopyImage, onOpenLink, onClose, onSaved }: Props) {
   const [dirty, setDirty] = useState(false)
   const [confirmDiscard, setConfirmDiscard] = useState(false)
   const [confirmConvert, setConfirmConvert] = useState(false)
@@ -170,6 +174,7 @@ export function EditorOverlay({ clip, timeFormat, getItem, getItemPreview, getIm
       TaskList,
       TaskItem.configure({ nested: true }),
       BreakMarks,
+      ClipImage,
     ],
     content: '',
     autofocus: false,
@@ -691,6 +696,7 @@ export function EditorOverlay({ clip, timeFormat, getItem, getItemPreview, getIm
                   <div style={{ fontSize: size, lineHeight: 1.6 }}>
                     <EditorContent editor={editor} />
                     <EditorLinkCard editor={editor} onEdit={() => setPop('link')} onCopy={onCopyText} onOpen={onOpenLink} />
+                    <EditorImageMenu editor={editor} onCopy={onCopyImage} />
                   </div>
                 </>
               )}

@@ -26,6 +26,9 @@ namespace Clip.Interop
         internal static extern bool IsWindow(IntPtr hwnd);
 
         [DllImport("user32.dll")]
+        internal static extern bool ShowWindow(IntPtr hwnd, int command);
+
+        [DllImport("user32.dll")]
         internal static extern uint GetClipboardSequenceNumber();
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]

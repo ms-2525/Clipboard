@@ -212,9 +212,13 @@ not a promise. Small, blurred or stylised text is missed more often.
 
 - Copies shorter than 3 characters are ignored silently.
 - Copies a password manager (or any app) marks "do not process" are never read.
-- Pictures over 10 MB are skipped with a toast (*Image not saved: … over the 10 MB limit*).
-- A single clip's saved formats are capped at 10 MB: if a copy carries more than that, Clip keeps
+- Text over 15 MB is not saved. It stays on the clipboard, so Ctrl+V still pastes it. Clip toasts
+  that it was over the 15 MB text limit.
+- Pictures over 15 MB are skipped with a toast (*Image not saved: … over the 15 MB limit*).
+- A single clip's saved formats are capped at 15 MB: if a copy carries more than that, Clip keeps
   what fits and toasts *Part of the copy was not saved*.
+- A Word or Outlook copy shows at most 15 pictures inside the clip. Each of those pictures must be
+  1.5 MB or smaller. A larger picture, or any picture past the 15th, is left out of what Clip shows.
 - Copying the same thing twice does not make two rows — the existing clip moves back to the top.
 
 ## 12. Pasting notes

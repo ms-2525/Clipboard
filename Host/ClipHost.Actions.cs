@@ -221,7 +221,7 @@ namespace Clip.Host
         /// caller's async path and every retry is logged. Throws <see cref="PasteInjector.ClipboardWriteError"/> when
         /// the window is spent.
         /// </summary>
-        static async Task<uint> WriteClipboardAsync(ClipboardItem item, bool plain, byte[] dib, string area, int[] delays)
+        static async Task<uint> WriteClipboardAsync(ClipboardItem item, bool plain, byte[] dib, string area, int[] delays, bool captureBack = false)
         {
             for (int attempt = 0; ; attempt++)
             {
@@ -229,7 +229,7 @@ namespace Clip.Host
                 if (!await ClipboardFormats.OnWriterAsync(() => ClipboardFormats.IsFree())) why = "clipboard is held by another app";
                 else
                 {
-                    try { return await ClipboardFormats.OnWriterAsync(() => PasteInjector.WriteClipboard(item, plain, dib)); }
+                    try { return await ClipboardFormats.OnWriterAsync(() => PasteInjector.WriteClipboard(item, plain, dib, captureBack)); }
                     catch (InvalidOperationException ex) when (ex.Message == PasteInjector.ClipboardWriteError) { why = "write did not land"; }
                 }
                 if (attempt >= delays.Length) throw new InvalidOperationException(PasteInjector.ClipboardWriteError);

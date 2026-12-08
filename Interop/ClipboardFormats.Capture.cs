@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Text;
+using Clip.Core;
 
 namespace Clip.Interop
 {
@@ -13,6 +14,7 @@ namespace Clip.Interop
     {
         const uint CfUnicodeText = 13, CfHdrop = 15;
         internal const uint DibId = 8;
+        internal const uint DibV5Id = 17; // CF_DIBV5, HGLOBAL-backed like CF_DIB
 
         /// <summary>One open attempt, no waiting: the capture thread owns the backoff policy.</summary>
         internal static bool TryOpen() => OpenClipboard(ThreadOwner());
@@ -74,6 +76,42 @@ namespace Clip.Interop
                 paths.Add(p);
             }
             return paths.Count == 0 ? null : paths.ToArray();
+        }
+
+        /// <summary>Names of every format on the clipboard the caller already has open. Never copies the bytes and never opens it again.</summary>
+        internal static string NamesOpen()
+        {
+            var sb = new StringBuilder();
+            for (uint f = EnumClipboardFormats(0); f != 0; f = EnumClipboardFormats(f))
+            {
+                if (sb.Length > 0) sb.Append(", ");
+                sb.Append(FormatName(f) ?? f.ToString());
+            }
+            return sb.ToString();
+        }
+
+        /// <summary>
+        /// Every format name, size unread. Enumeration only: GetClipboardData is what makes the owner render a format,
+        /// so a size is recorded later from a read this capture already did.
+        /// </summary>
+        internal static void ListNames(List<FormatSize> seen)
+        {
+            if (seen == null) return;
+            for (uint f = EnumClipboardFormats(0); f != 0; f = EnumClipboardFormats(f))
+                seen.Add(new FormatSize(FormatName(f) ?? ("#" + f), -1));
+        }
+
+        /// <summary>Replace the unread mark for a format this capture has already sized. Does not touch the clipboard.</summary>
+        internal static void Note(List<FormatSize> seen, string name, long bytes)
+        {
+            if (seen == null || name == null) return;
+            for (int i = 0; i < seen.Count; i++)
+            {
+                if (!string.Equals(seen[i].Name, name, StringComparison.OrdinalIgnoreCase)) continue;
+                seen[i] = new FormatSize(seen[i].Name, bytes);
+                return;
+            }
+            seen.Add(new FormatSize(name, bytes));
         }
 
         /// <summary>A snapshot blob as text (CF_HTML is UTF-8, RTF is ASCII), trailing NULs dropped; null when absent.</summary>

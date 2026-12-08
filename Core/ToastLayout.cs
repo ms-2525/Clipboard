@@ -35,4 +35,20 @@ namespace Clip.Core
         public static (double MaxWidth, double MaxHeight) ImageBounds(double capW, double capH) =>
             (capW, System.Math.Max(ImageMinHeight, capH - ImageChromeReserve));
     }
+
+    /// <summary>
+    /// When a toast may be swallowed or dismissed. The window applies this; the tests pin it,
+    /// because a hidden toast that still counts as "on screen" swallows the next copy.
+    /// </summary>
+    internal static class ToastEcho
+    {
+        internal const int WindowSecs = 3;
+
+        /// <summary>A dismiss tick from the previous toast must not hide the one now showing.</summary>
+        internal static bool StaleDismiss(int armedGeneration, int generation) => armedGeneration != generation;
+
+        /// <summary>Identical text while the card is actually up, inside the echo window. A hidden card always shows again.</summary>
+        internal static bool Swallow(bool onScreen, string signature, string lastSignature, double elapsedSeconds) =>
+            onScreen && signature == lastSignature && elapsedSeconds < WindowSecs;
+    }
 }

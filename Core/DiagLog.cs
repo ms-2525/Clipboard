@@ -20,9 +20,16 @@ namespace Clip.Core
         const int MaxQueued = 20_000;        // a runaway caller drops lines instead of growing memory
         const int FreezeLogMs = 100;          // UI answer slower than this is a visible hitch
         const int SnapshotAfterMs = 5000;     // a freeze this long gets one process dump per run
+        internal const int SnapshotTooLongMs = 60_000; // a dump this slow spanned sleep or a stuck writer, not the freeze
         const int MemEveryMs = 60_000;        // [mem] heartbeat interval
         const int PausedGapMs = 1500;         // this thread waits 100 ms at a time: a longer gap means the whole app was paused
         const string DumpName = "freeze.dmp"; // overwritten, never accumulates
+
+        /// <summary>A dump this slow spanned sleep. It must not count as the one snapshot.</summary>
+        internal static bool SnapshotTooSlow(long dumpMs) => dumpMs >= SnapshotTooLongMs;
+
+        /// <summary>Only a dump that succeeded and finished in time consumes the one snapshot.</summary>
+        internal static bool KeepSnapshot(bool ok, long dumpMs) => ok && !SnapshotTooSlow(dumpMs);
 
         static readonly ConcurrentQueue<string> Queue = new ConcurrentQueue<string>();
         static readonly AutoResetEvent Wake = new AutoResetEvent(false);
@@ -186,6 +193,7 @@ namespace Clip.Core
             if (answered.Wait(FreezeLogMs)) return true;
             string during = UiActivity();
             long nextReport = 2000, lastLook = start;
+            bool dumped = false; // one attempt per freeze: a fast failure must not spin dumps, a later freeze may try again
             while (true)
             {
                 bool done = answered.Wait(100);
@@ -199,15 +207,29 @@ namespace Clip.Core
                 lastLook = Stopwatch.GetTimestamp();
                 if (done) break;
                 if (generation != _generation) return false;
-                if (!_snapshotTaken && _probe != null && Ms(start) >= SnapshotAfterMs)
+                if (!dumped && !_snapshotTaken && _probe != null && Ms(start) >= SnapshotAfterMs)
                 {
-                    _snapshotTaken = true;
+                    dumped = true;
                     string dump = Path.Combine(Folder, DumpName), now = UiActivity();
                     bool ok = false;
                     string result;
+                    long dumpStart = Stopwatch.GetTimestamp();
                     try { result = _probe.WriteDump(dump, out ok); }
                     catch (Exception ex) { result = $"{ex.GetType().Name}: {ex.Message}"; } // a dump failure must not stop the watchdog
-                    Write("FREEZE", ok ? $"snapshot written: {dump}, {result} (during {now})" : $"snapshot failed: {result}");
+                    long dumpMs = Ms(dumpStart);
+                    if (SnapshotTooSlow(dumpMs))
+                    {
+                        _snapshotTaken = false;
+                        try { File.Delete(dump); }
+                        catch (IOException) { } // the dump file can still be locked by the writer
+                        catch (UnauthorizedAccessException) { } // same: a locked dump must not stop the watchdog
+                        Write("FREEZE", $"snapshot discarded because it took too long: {dumpMs} ms");
+                    }
+                    else
+                    {
+                        if (KeepSnapshot(ok, dumpMs)) _snapshotTaken = true;
+                        Write("FREEZE", ok ? $"snapshot written: {dump}, {result} (during {now})" : $"snapshot failed: {result}");
+                    }
                     if (generation != _generation) DeleteDumps(Folder, _ => true); // switched off while it was being written
                     lastLook = Stopwatch.GetTimestamp(); // the dump's own seconds are not a pause
                     continue; // the dump took seconds: re-check the answer before reporting the freeze as still running

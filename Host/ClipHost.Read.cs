@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Text.Json;
 using Clip.Core;
+using Clip.Interop;
 
 namespace Clip.Host
 {
@@ -94,6 +95,10 @@ namespace Clip.Host
                             }
                         }
                         var (html, rtf) = ReadRichAt(db, itemId);
+                        // Word's picture is a temp file named from the HTML. Fold it in on the way
+                        // to the page so a clip copied before this build still shows the picture
+                        // while that file is there. Capture already stores the folded HTML.
+                        html = HtmlInlineImages.Inline(html);
                         var meta = ReadMetaAt(db, new List<long> { itemId });
                         meta.TryGetValue(itemId, out var info);
                         return new

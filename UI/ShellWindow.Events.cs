@@ -78,6 +78,7 @@ namespace Clip.UI
                     if (IsVisible || _warming || Web.CoreWebView2 == null) return;
                     // Each half timed on its own: a freeze log then says whether the browser call or the GC held the UI thread.
                     long workingSet = Environment.WorkingSet;
+                    int webProcess = (int)Web.CoreWebView2.BrowserProcessId;
                     using (DiagLog.Step("shell", "low memory: browser target set to low", 0))
                         Web.CoreWebView2.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Low;
                     // Multi-MB bodies read for a paste or preview sit in the large-object heap until a full,
@@ -89,7 +90,7 @@ namespace Clip.UI
                         GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
                     }
                     DiagLog.Write("shell", $"hidden {LowMemoryAfterSeconds:0} s: .NET heap {before >> 20} -> {GC.GetTotalMemory(false) >> 20} MB, " +
-                        $"working set {workingSet >> 20} -> {Environment.WorkingSet >> 20} MB");
+                        $"working set {workingSet >> 20} -> {Environment.WorkingSet >> 20} MB, browser {BrowserWorkingSet(webProcess)}");
                 };
             }
             _lowMemoryWhileHidden.Stop();
@@ -101,10 +102,25 @@ namespace Clip.UI
             _lowMemoryWhileHidden?.Stop();
             var web = Web.CoreWebView2;
             if (web != null && web.MemoryUsageTargetLevel != CoreWebView2MemoryUsageTargetLevel.Normal)
+            {
+                DiagLog.Write("shell", $"browser working set {BrowserWorkingSet((int)web.BrowserProcessId)} while the window was hidden");
                 using (DiagLog.Step("shell", "browser memory target back to normal", 0))
                     web.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Normal;
+            }
         }
         readonly List<string> _hotkeyFailures = new List<string>();
+
+        /// <summary>The browser is its own process. Clip's working set does not include it.</summary>
+        static string BrowserWorkingSet(int pid)
+        {
+            try
+            {
+                using var process = Process.GetProcessById(pid);
+                return (process.WorkingSet64 >> 20) + " MB";
+            }
+            catch (ArgumentException) { return "gone"; } // the browser process exited between the id and the read
+            catch (InvalidOperationException) { return "gone"; } // same, raced with exit
+        }
 
         /// <summary>
         /// Created at startup as a transparent, taskbar-less window so the WebView2 and the page are built once;
@@ -150,8 +166,6 @@ namespace Clip.UI
             // A parked warm window reports visible while sitting offscreen: a demand show
             // during warming is a real hidden->shown transition, not a no-op.
             bool wasHidden = !IsVisible || _warming;
-            // The 200 ms poll can lag an Alt-Tab right before the hotkey: sample the paste target now.
-            if (wasHidden) WatchForeground();
             RestoreNormalMemory();
             if (_warming)
             {

@@ -132,6 +132,9 @@ namespace Clip.Core
             if (Superseded(generation)) return;
 
             if (!OpenWithBackoff(generation)) return;
+            // Names only. Sizes are filled from reads below; a second size query would make Excel render each format again.
+            var seen = DiagLog.Enabled ? new List<FormatSize>() : null;
+            if (seen != null) ClipboardFormats.ListNames(seen);
             ClipboardItem item = null;
             BitmapSource image = null;
             byte[] rawImage = null;
@@ -142,6 +145,7 @@ namespace Clip.Core
                 if (OptedOutOpen()) return; // intentional: the copying app said 0 = keep out of clipboard history
                 if (LargeClipPolicy.IsTooLargePeek(ClipboardFormats.SizeOpen(13), _cfg.MaxTextBytes)) { Skipped?.Invoke(TooLarge()); return; }
                 string text = ClipboardFormats.ReadTextOpen();
+                if (text != null) ClipboardFormats.Note(seen, "UnicodeText", Encoding.Unicode.GetByteCount(text));
                 // Length checks run BEFORE Trim: Trim copies a 5 MB range just to test emptiness.
                 if (!string.IsNullOrEmpty(text) && LargeClipPolicy.IsTooLarge(text, _cfg.MaxTextBytes)) { Skipped?.Invoke(TooLarge()); return; }
                 // Whitespace-only (e.g. a blank Excel cell, which also carries a cell picture): no history row at all.
@@ -162,9 +166,9 @@ namespace Clip.Core
                     {
                         dropped = new List<string>();
                         // One pass: HTML and RTF come out of the same snapshot instead of a second render.
-                        item.Formats = ClipboardFormats.SnapshotOpen(_cfg.MaxItemBytes, dropped, _cfg.IgnoreFormats);
+                        item.Formats = ClipboardFormats.SnapshotOpen(_cfg.MaxItemBytes, dropped, _cfg.IgnoreFormats, seen);
                         item.Rtf = ClipboardFormats.BlobText(item.Formats, "Rich Text Format", Encoding.ASCII);
-                        item.Html = ClipboardFormats.BlobText(item.Formats, "HTML Format", Encoding.UTF8);
+                        item.Html = HtmlInlineImages.Inline(ClipboardFormats.BlobText(item.Formats, "HTML Format", Encoding.UTF8));
                     }
                 }
                 else
@@ -179,9 +183,9 @@ namespace Clip.Core
                         item = NewItem("files", list);
                         item.Uris = list;
                     }
-                    else if ((rawImage = ReadImageBytes()) == null)
+                    else if ((rawImage = ReadImageBytes(seen)) == null)
                     {
-                        DiagLog.Write("capture", $"nothing stored: no text, files or image (text {(text == null ? "absent" : text.Length + " chars")}, {CountClipboardFormats()} formats)");
+                        DiagLog.Write("capture", $"nothing stored: no text, files or image (text {(text == null ? "absent" : text.Length + " chars")})");
                         return;
                     }
                 }
@@ -189,6 +193,8 @@ namespace Clip.Core
             finally
             {
                 ClipboardFormats.Close();
+                if (seen != null && seen.Count > 0)
+                    DiagLog.Write("capture", "formats " + FormatSizes.Line(seen));
                 DiagLog.Write("capture", $"clipboard session {DiagLog.Ms(opened)} ms");
             }
             if (rawImage != null && (item = BuildImage(rawImage, out image)) == null) return;
@@ -271,7 +277,13 @@ namespace Clip.Core
                 DiagLog.Write("capture", $"id {item.Id} re-published by its source: refreshed silently, no toast");
                 return;
             }
-            DiagLog.Write("capture", $"stored id {item.Id} {item.Kind}, {item.SizeBytes:N0} bytes, {item.Formats?.Count ?? 0} formats, " +
+            // Already in the database. The toast and the page keep this object and never read these blobs;
+            // paste loads them by id. Leaving them here held the heap after a burst of formatted copies.
+            int formats = item.Formats?.Count ?? 0;
+            item.Formats = null;
+            item.Html = null;
+            item.Rtf = null;
+            DiagLog.Write("capture", $"stored id {item.Id} {item.Kind}, {item.SizeBytes:N0} bytes, {formats} formats, " +
                 $"{(item.Text?.Length ?? 0):N0} chars | copy-to-saved {DiagLog.Ms(_changedAt)} ms");
             Captured?.Invoke(item, toastImage);
 
