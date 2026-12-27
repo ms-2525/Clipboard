@@ -17,6 +17,12 @@ if errorlevel 1 (
     pause
     exit /b 1
 )
+where node >nul 2>&1
+if errorlevel 1 (
+    echo Node.js was not found in PATH, but the build stamp step needs it. Install Node.js, then run this again.
+    pause
+    exit /b 1
+)
 
 rem ---- 1. the web UI: rebuild only when missing or older than its sources -------------
 set webbuild=0
