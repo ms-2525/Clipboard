@@ -68,6 +68,18 @@ namespace Clip.Core
 
         /// <summary>Only a format failure may fall back to plain text; a busy clipboard must be retried as-is.</summary>
         internal static bool FallBackToText(ClipboardWriteState state) => state == ClipboardWriteState.Failed;
+
+        /// <summary>
+        /// A guarded write (plain hotkey) expects the clipboard version it read. 0 means unguarded (normal
+        /// paste/copy); otherwise a newer copy must not be overwritten.
+        /// </summary>
+        internal static bool SequenceStillMatches(uint expected, uint current) => expected == 0 || expected == current;
+    }
+
+    /// <summary>The clipboard changed after the caller read it (plain hotkey): abort without overwriting the newer copy.</summary>
+    internal sealed class ClipboardChangedException : Exception
+    {
+        internal ClipboardChangedException() : base("The clipboard changed while Clip was getting ready.") { }
     }
 
     /// <summary>Bounds one clipboard-write campaign: one retry loop, with every STA call capped by the time left.</summary>

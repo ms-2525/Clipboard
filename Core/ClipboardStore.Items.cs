@@ -448,6 +448,8 @@ ORDER BY i.sort_seq DESC, i.id DESC LIMIT $m";
         /// A multi-word FTS phrase can match across punctuation ("foo-bar" for "foo bar"), so phrase hits
         /// are verified against SearchService's exact rule. A term with no index hit may still be a mid-word
         /// substring ("udget" in "budget"), so it gets one unfiltered exact scan of the long bodies.
+        /// shortcut: mid-word matching runs only when the index returned zero hits, so a whole-word hit on
+        /// another row still misses rows containing that term only mid-token; add trigram for full infix search.
         /// </summary>
         internal static List<HashSet<long>> ReadFtsMatches(SqliteConnection conn, List<string> terms,
             int max, long? tabId)

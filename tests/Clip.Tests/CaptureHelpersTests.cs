@@ -103,6 +103,16 @@ namespace Clip.Tests
             Assert.True(ClipboardWriteRule.FallBackToText(ClipboardWriteState.Failed));
         }
 
+        [Theory]
+        [InlineData(0u, 0u, true)]     // unguarded write (normal paste/copy)
+        [InlineData(0u, 42u, true)]
+        [InlineData(7u, 7u, true)]     // still the version the plain hotkey read
+        [InlineData(7u, 8u, false)]    // a newer copy replaced it: never overwrite
+        public void ClipboardWriteRule_GuardedWriteRefusesANewerClipboardVersion(uint expected, uint current, bool matches)
+        {
+            Assert.Equal(matches, ClipboardWriteRule.SequenceStillMatches(expected, current));
+        }
+
         [Fact]
         public void CaptureSequence_IgnoresRepeatedNotificationsForTheSameCopy()
         {

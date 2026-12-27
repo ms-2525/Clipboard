@@ -86,8 +86,9 @@ namespace Clip.Core
         /// only when no cell is quoted; an Excel header cell with its own line break (Alt+Enter,
         /// e.g. "Additions 1st Half\n(upto 03/10)") is quoted, and its embedded newline is data,
         /// not a new row. Counting it naively inflated rows (18 logical rows showing as 20) and
-        /// read columns from the first fragment only (5 instead of 8). Quoted payloads go through
-        /// the same parser the toast/export path uses, so all three agree on what a row is.
+        /// read columns from the first fragment only (5 instead of 8). Quoted payloads are walked
+        /// with the same row/cell rules as the toast/export parser, without allocating per cell,
+        /// so all three agree on what a row is.
         /// </summary>
         public static (int rows, int cols) Shape(string text)
         {

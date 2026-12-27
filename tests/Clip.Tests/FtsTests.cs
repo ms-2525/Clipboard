@@ -130,6 +130,22 @@ namespace Clip.Tests
         }
 
         [Fact]
+        public void SymbolAndMidWordTermsInOneQuery_RegisterExactMatchOnceAndBothScan()
+        {
+            var mail = Text(new string('z', 2000) + " write to anna@gmail.com today; budgeted");
+            var other = Text(new string('z', 2000) + " write to bob@gmail.com today; budget");
+            _store.Insert(mail);
+            _store.Insert(other);
+
+            using var conn = OpenRead();
+            // The symbol term registers clip_search_match in the first exact scan; the zero-hit mid-word term
+            // scans right after on the same connection (CreateFunction would throw if registered twice).
+            var sets = ClipboardStore.ReadFtsMatches(conn, new List<string> { "anna@gmail.com", "udget" }, -1, null);
+            Assert.Equal(new HashSet<long> { mail.Id }, sets[0]);
+            Assert.Equal(new HashSet<long> { mail.Id, other.Id }, sets[1]);
+        }
+
+        [Fact]
         public void MidWordFragment_MatchesLongBody()
         {
             var row = Text(new string('z', 2000) + " budget ledger");

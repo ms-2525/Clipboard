@@ -48,7 +48,10 @@ namespace Clip.Core
         /// <summary>A dismiss tick from the previous toast must not hide the one now showing.</summary>
         internal static bool StaleDismiss(int armedGeneration, int generation) => armedGeneration != generation;
 
-        /// <summary>Identical text while the card is actually up, inside the echo window. A hidden card always shows again.</summary>
+        /// <summary>
+        /// Identical text while the card is actually up, inside the echo window. A hidden card always shows again.
+        /// Capture echoes are swallowed; ShowMessage re-arms the dismiss timer for the new attempt.
+        /// </summary>
         internal static bool Swallow(bool onScreen, string signature, string lastSignature, double elapsedSeconds) =>
             onScreen && signature == lastSignature && elapsedSeconds < WindowSecs;
 

@@ -259,7 +259,7 @@ namespace Clip.Host
         /// <c>_pasteBusy</c> set forever. Every retry is logged. Throws <see cref="PasteInjector.ClipboardWriteError"/>
         /// when the budget is spent.
         /// </summary>
-        static async Task<uint> WriteClipboardAsync(ClipboardItem item, bool plain, byte[] dib, string area, int[] delays, bool captureBack = false)
+        static async Task<uint> WriteClipboardAsync(ClipboardItem item, bool plain, byte[] dib, string area, int[] delays, bool captureBack = false, uint expectedSeq = 0)
         {
             ClipboardPriority.BeginWrite();
             try
@@ -270,7 +270,8 @@ namespace Clip.Host
                     int timeout = ClipboardWritePlan.CallTimeoutMs(DiagLog.Ms(started), ClipboardWritePlan.BudgetMs, ClipboardFormats.WriterCallTimeoutMs);
                     if (timeout <= 0) throw new InvalidOperationException(PasteInjector.ClipboardWriteError);
                     string why;
-                    try { return await ClipboardFormats.OnWriterAsync(() => PasteInjector.WriteClipboard(item, plain, dib, captureBack), timeout); }
+                    // A ClipboardChangedException is not caught here: retrying would only fight the newer copy.
+                    try { return await ClipboardFormats.OnWriterAsync(() => PasteInjector.WriteClipboard(item, plain, dib, captureBack, expectedSeq), timeout); }
                     catch (InvalidOperationException ex) when (ex.Message == PasteInjector.ClipboardWriteError) { why = "write did not land"; }
                     catch (TimeoutException) { why = "clipboard writer did not answer"; }
                     int wait = ClipboardWritePlan.RetryWaitMs(DiagLog.Ms(started), ClipboardWritePlan.BudgetMs, attempt, delays);
@@ -385,8 +386,9 @@ namespace Clip.Host
             for (int polls = 1; ; polls++)
             {
                 // Someone else came to the front after the shell hid (the user switched apps): never snatch it back.
+                // A transient zero foreground is allowed through: normal Windows activation resolves it.
                 IntPtr foreground = NativeMethods.GetForegroundWindow();
-                if (!PasteTargetWindow.MayTakeFocusForPaste(IsClipWindow(foreground), foreground == target))
+                if (foreground != IntPtr.Zero && !PasteTargetWindow.MayTakeFocusForPaste(IsClipWindow(foreground), foreground == target))
                 {
                     DiagLog.Write("paste", $"target focus abandoned after {polls} poll(s): another app came to the front");
                     return false;
@@ -420,13 +422,6 @@ namespace Clip.Host
         {
             using var step = DiagLog.Step("plainhotkey", "global plain-text paste", 0);
             DiagLog.Write("plainhotkey", $"{_cfg.HotkeyPlain} pressed");
-            // A plain paste is a one-shot action on whatever is on the clipboard now. Running a second one behind an
-            // in-flight copy/paste would let the first paste land and then paste the same text again: ignore repeats.
-            if (_clipboardActions.Busy)
-            {
-                DiagLog.Write("plainhotkey", "ignored: a clipboard action is still running");
-                return;
-            }
             IntPtr fg;
             try { fg = NativeMethods.GetForegroundWindow(); }
             catch { return; }
@@ -439,6 +434,13 @@ namespace Clip.Host
                 // Ctrl+Shift+V: hand it to the page, which pastes the selected row as plain text.
                 DiagLog.Write("plainhotkey", "Clip's own window is in front: forwarded to the popup");
                 Emit("plainPaste", new { });
+                return;
+            }
+            // A plain paste is a one-shot action on whatever is on the clipboard now. Running a second one behind an
+            // in-flight copy/paste would let the first paste land and then paste the same text again: refuse repeats.
+            if (_clipboardActions.Busy)
+            {
+                PlainFail("Nothing was pasted: Clip is still finishing another clipboard action. Try again.");
                 return;
             }
             IntPtr direct = fg;
@@ -516,7 +518,9 @@ namespace Clip.Host
                 long newestId = recent.Count > 0 ? recent[0].Id : 0;
                 DiagLog.Write("plainhotkey", $"pasting {text.Length:N0} chars -> {Describe(target)}");
                 var item = new ClipboardItem { Kind = "text", Text = text };
-                uint seq = await WriteClipboardAsync(item, true, null, "plainhotkey", CaptureRetry.WriteBackoffMs);
+                // readSeq is checked inside the clipboard lock before EmptyClipboard, so a copy that lands during a
+                // long write retry aborts instead of being overwritten by this older text.
+                uint seq = await WriteClipboardAsync(item, true, null, "plainhotkey", CaptureRetry.WriteBackoffMs, false, readSeq);
                 written = true;
                 SuppressCapture?.Invoke(seq);
                 if (!await ModifiersReleasedAsync(ModifierReleaseBudgetMs))
@@ -528,9 +532,21 @@ namespace Clip.Host
                     PlainFail("Nothing was pasted: the app you were in is no longer in front.");
                     return;
                 }
+                // Never send the chord after someone else replaced what we wrote (Ctrl+V would paste their clip,
+                // or a newer copy during the modifier wait would be silently re-formatted).
+                if (ClipboardFormats.SequenceNumber() != seq)
+                {
+                    PlainFail("Nothing was pasted: the clipboard changed before Ctrl+V could be sent. Try again.");
+                    return;
+                }
                 PasteInjector.SendPaste();
                 DiagLog.Write("plainhotkey", "clipboard written + Ctrl+V sent");
                 if (newestId > 0) TouchIfSame(newestId, text);
+            }
+            catch (ClipboardChangedException)
+            {
+                DiagLog.Write("plainhotkey", "aborted: a newer copy replaced the clipboard before the write landed");
+                PlainFail("Nothing was pasted: a newer copy replaced the clipboard. Press the hotkey again.");
             }
             catch (Exception ex)
             {

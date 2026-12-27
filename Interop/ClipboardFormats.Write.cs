@@ -61,7 +61,7 @@ namespace Clip.Interop
         /// formats instead of downgrading them. Failed means the clipboard was taken but the write did not
         /// land, so a caller may try a simpler format before refusing the action.
         /// </summary>
-        static ClipboardWriteState RestoreRaw(List<(string fmt, byte[] bytes)> formats, string expected, bool markPrivate = true, string alsoExpected = null)
+        static ClipboardWriteState RestoreRaw(List<(string fmt, byte[] bytes)> formats, string expected, bool markPrivate = true, string alsoExpected = null, uint expectedSeq = 0)
         {
             if (Cancelled()) return ClipboardWriteState.Failed; // an abandoned writer must not land a stale clip later
             long begun = Stopwatch.GetTimestamp();
@@ -104,6 +104,9 @@ namespace Clip.Interop
                 {
                     // Timed-out writer: if OpenClipboard unblocked after the caller gave up, close without emptying.
                     if (Cancelled()) return ClipboardWriteState.Failed;
+                    // A guarded write (plain hotkey) must not overwrite a newer copy that landed since its read.
+                    if (expectedSeq != 0 && !ClipboardWriteRule.SequenceStillMatches(expectedSeq, SequenceNumber()))
+                        throw new ClipboardChangedException();
                     // A fresh clipboard: no leftovers from whatever the previous owner wrote. Windows sends the
                     // previous owner WM_DESTROYCLIPBOARD and waits for it here, so a busy owner shows up as "empty".
                     t = Stopwatch.GetTimestamp();
@@ -375,11 +378,11 @@ namespace Clip.Interop
         /// Plain text as a committed CF_UNICODETEXT HGLOBAL (Windows synthesizes CF_TEXT/CF_OEMTEXT), with the
         /// privacy/replay markers. Raw Win32 avoids WPF/OLE's DataObject marker and its built-in sleeping retry.
         /// </summary>
-        internal static ClipboardWriteState WriteText(string text)
+        internal static ClipboardWriteState WriteText(string text, uint expectedSeq = 0)
         {
             byte[] bytes = Encoding.Unicode.GetBytes(text ?? "");
             if (bytes.Length == 0) bytes = new byte[2]; // NUL-only UTF-16 terminator for an empty string
-            return RestoreRaw(new List<(string fmt, byte[] bytes)> { ("UnicodeText", bytes) }, "UnicodeText");
+            return RestoreRaw(new List<(string fmt, byte[] bytes)> { ("UnicodeText", bytes) }, "UnicodeText", expectedSeq: expectedSeq);
         }
 
         /// <summary>

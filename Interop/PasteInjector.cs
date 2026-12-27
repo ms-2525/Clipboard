@@ -25,9 +25,9 @@ namespace Clip.Interop
         /// original formats, else text/rich text by kind. Throws <see cref="ClipboardWriteError"/> when the write
         /// did not land. <paramref name="dib"/> is an optional pre-built CF_DIB so the decode can run off the UI thread.
         /// </summary>
-        public static uint WriteClipboard(ClipboardItem item, bool plain, byte[] dib = null, bool captureBack = false)
+        public static uint WriteClipboard(ClipboardItem item, bool plain, byte[] dib = null, bool captureBack = false, uint expectedSeq = 0)
         {
-            if (plain) return Written(ClipboardFormats.WriteText(item?.Text ?? string.Empty));
+            if (plain) return Written(ClipboardFormats.WriteText(item?.Text ?? string.Empty, expectedSeq));
 
             // Images first: the stored "PNG" format blob would otherwise win and Office/Paint cannot consume it.
             if (item?.Kind == "image")

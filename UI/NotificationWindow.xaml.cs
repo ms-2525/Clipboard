@@ -38,8 +38,8 @@ namespace Clip.UI
         DateTime _lastSignatureUtc;
         // A burst re-fire of the same copy lands within ~100 ms of the original; a deliberate re-copy of
         // identical text while its toast is still up is vanishingly rare. Inside this window an identical
-        // echo is swallowed so it can neither flash nor re-clock the visible toast.
-
+        // capture echo is swallowed so it can neither flash nor re-clock the visible toast. A repeated plain
+        // message (e.g. a second oversized copy) instead keeps the card up and re-arms its dismiss timer.
 
         public NotificationWindow(Config cfg)
         {
@@ -154,9 +154,9 @@ namespace Clip.UI
         }
 
         /// <summary>
-        /// True when an identical toast is already up from within the echo window: the caller returns
-        /// without touching the timer, so the visible toast keeps its own dismiss clock instead of
-        /// restarting it. Records every presented signature; a hidden or different toast presents normally.
+        /// True when an identical toast is already up from within the echo window. Callers decide: capture
+        /// toasts return so the visible toast keeps its own dismiss clock; ShowMessage keeps the card and
+        /// re-arms its timer. Records every presented signature; a hidden or different toast presents normally.
         /// </summary>
         bool SwallowBurstEcho(string signature)
         {
