@@ -365,6 +365,8 @@ export function createMockHost(): Host {
       tabs: withCounts(),
       config: settings,
       items: mainHistory().slice(0, settings.maxItems),
+      name: 'Clip',
+      version: '1.0.0',
     }),
     getItems: async ({ tabId = null, offset = 0, limit = 1000, query = '' }: ItemsQuery = {}) => {
       const needle = query.trim().toLowerCase()

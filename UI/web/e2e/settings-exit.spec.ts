@@ -10,6 +10,7 @@ test.beforeEach(async ({ page }) => {
   await page.goto(PAGE)
   await page.waitForSelector('.row')
   await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  await page.getByRole('button', { name: 'About', exact: true }).click()
   await page.getByRole('button', { name: 'Exit Clip…' }).click()
 })
 
@@ -44,11 +45,14 @@ test('Exit without saving exits once', async ({ page }) => {
 
 test('Save and exit saves the draft, then exits', async ({ page }) => {
   await page.getByRole('group', { name: 'Exit Clip' }).getByRole('button', { name: 'Cancel' }).click()
+  await page.getByRole('button', { name: 'Appearance', exact: true }).click()
   await page.getByRole('radio', { name: '12-hour' }).click()
+  await page.getByRole('button', { name: 'About', exact: true }).click()
   await page.getByRole('button', { name: 'Exit Clip…' }).click()
   await page.getByRole('button', { name: 'Save and exit' }).click()
   await expect.poll(() => exits(page)).toBe(1)
   await expect(page.getByRole('dialog')).toHaveCount(0)
   await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  await page.getByRole('button', { name: 'Appearance', exact: true }).click()
   await expect(page.getByRole('radio', { name: '12-hour' })).toBeChecked()
 })

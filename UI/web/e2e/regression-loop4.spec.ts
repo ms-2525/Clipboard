@@ -28,7 +28,7 @@ test('tag:image search still shows results when Show images in Inbox is off', as
   await page.goto(BASE + '?mock=1000')
   await page.waitForSelector('.row')
   await page.getByRole('button', { name: 'Settings', exact: true }).click()
-  await page.getByRole('button', { name: 'Capture', exact: true }).click()
+  await page.getByRole('button', { name: 'Appearance', exact: true }).click()
   await page.getByRole('switch', { name: 'Show images in Inbox' }).click()
   await page.getByRole('button', { name: 'Save changes' }).click()
   await expect(page.getByRole('dialog')).toHaveCount(0)
@@ -65,7 +65,7 @@ test('every Settings slider thumb has an accessible name', async ({ page }) => {
   await page.waitForSelector('.row')
   await page.getByRole('button', { name: 'Settings', exact: true }).click()
   const names: (string | null)[] = []
-  for (const section of ['Capture', 'Appearance', 'Notifications']) {
+  for (const section of ['Storage', 'Appearance', 'Notifications']) {
     await page.getByRole('button', { name: section, exact: true }).click()
     const thumbs = page.locator('[role="slider"]')
     for (let i = 0; i < await thumbs.count(); i++) {

@@ -96,8 +96,7 @@ namespace Clip.UI
             var n = _cfg.Notification;
             _timer?.Stop();
             var target = ResolveTarget();
-            double capW = Math.Min(n.Width, target.DipWidth - EdgeGap * 2);
-            double capH = Math.Min(n.Height, target.DipHeight - EdgeGap * 2);
+            var (capW, capH) = ResolveCaps(target);
 
             AppName.Text = item.AppName;
             AppName.Visibility = n.ShowApp ? Visibility.Visible : Visibility.Collapsed;
@@ -186,8 +185,7 @@ namespace Clip.UI
             var n = _cfg.Notification;
             _timer?.Stop();
             var target = ResolveTarget();
-            double capW = Math.Min(n.Width, target.DipWidth - EdgeGap * 2);
-            double capH = Math.Min(n.Height, target.DipHeight - EdgeGap * 2);
+            var (capW, capH) = ResolveCaps(target);
             AppName.Text = Assembly.GetEntryAssembly().GetName().Name;
             AppName.Visibility = n.ShowApp ? Visibility.Visible : Visibility.Collapsed;
             Time.Visibility = Visibility.Collapsed;
@@ -216,6 +214,12 @@ namespace Clip.UI
 
         MonitorPlacement.Monitor ResolveTarget() => ResolveTarget(_cfg);
 
+        (double CapW, double CapH) ResolveCaps(MonitorPlacement.Monitor target)
+        {
+            var n = _cfg.Notification;
+            return ToastLayout.Caps(n.Width, n.Height, target.DipWidth - EdgeGap * 2, target.DipHeight - EdgeGap * 2, target.Scale);
+        }
+
         void Present(long started, MonitorPlacement.Monitor target, double capW, double capH)
         {
             var n = _cfg.Notification;
@@ -238,25 +242,29 @@ namespace Clip.UI
             double sc = target.Scale;
             using (DiagLog.Step("toast", "measure", 30))
             {
-                // Image toasts get the 1.8x box; the window itself must use the image
-                // caps too, or the enlarged MaxWidth/MaxHeight below would be clipped
-                // back to the text size by the Height/Width math underneath.
+                // Every toast kind shares the same configured caps; box math lives in Core.ToastLayout
+                // and is unit-tested: keep these calls, don't re-inline the numbers here.
                 double boxW = capW, boxH = capH;
                 if (ThumbImg.Visibility == Visibility.Visible)
                 {
-                    (boxW, boxH) = ToastLayout.ImageCaps(n.Width, n.Height, target.DipWidth - EdgeGap * 2, target.DipHeight - EdgeGap * 2);
-                    // Box math lives in Core.ToastLayout and is unit-tested: keep this call,
-                    // don't re-inline the numbers here.
                     var (imgMaxW, imgMaxH) = ToastLayout.ImageBounds(boxW, boxH);
                     ThumbImg.MaxWidth = imgMaxW;
                     ThumbImg.MaxHeight = imgMaxH;
                 }
-                MeasureRoot(boxW);
-                double width = Math.Min(boxW, Math.Max(ToastMinWidth, Math.Ceiling(Root.DesiredSize.Width)));
-                // Whole physical pixels: a fractional edge softens the hairline and corners at 150 %.
-                Width = Math.Ceiling(width * sc) / sc;
+                // Natural (unwrapped) width decides the toast width: a single-line hint keeps its full
+                // width even after a warm-up/grid layout, short text stays narrow (min 240), and text
+                // wider than the cap fills the cap and wraps there. Measuring only under the box cap
+                // let wrapped TextBlock desired widths (or a stale cached measure) collapse it narrow.
+                MeasureRoot(double.PositiveInfinity);
+                double natural = Root.DesiredSize.Width;
+                double width = Math.Min(boxW, Math.Max(ToastMinWidth, Math.Ceiling(natural)));
+                // Whole physical pixels: a fractional edge softens the hairline and corners, and the
+                // snap must never round past the cap (ToastLayout.Caps already floored the cap).
+                width = ToastLayout.SnapWithinCap(width, boxW, sc);
+                Width = width;
                 MeasureRoot(width);
-                Height = Math.Ceiling(Math.Min(boxH, Math.Ceiling(Root.DesiredSize.Height)) * sc) / sc;
+                double height = Math.Min(boxH, Math.Ceiling(Root.DesiredSize.Height));
+                Height = ToastLayout.SnapWithinCap(height, boxH, sc);
 
                 string pos = (n.Position ?? "").ToLowerInvariant();
 
@@ -329,7 +337,12 @@ namespace Clip.UI
                 if (ToastEcho.IsStale(DiagLog.Ms(started))) { DiagLog.Write("toast", "dropped stale toast before showing"); DismissNow(); return; }
                 var hwnd = new WindowInteropHelper(this).Handle;
                 using (DiagLog.Step("toast", "show window", 30))
-                    if (hwnd != IntPtr.Zero) NativeMethods.ShowWindow(hwnd, SwShowNoActivate);
+                    if (hwnd != IntPtr.Zero)
+                    {
+                        NativeMethods.ShowWindow(hwnd, SwShowNoActivate);
+                        // SW_SHOWNOACTIVATE leaves the toast below the active topmost shell; promote it to the top band.
+                        WindowChrome.Raise(this);
+                    }
                 if (generation != _generation) return;
                 if (ToastEcho.IsStale(DiagLog.Ms(started))) { DiagLog.Write("toast", "dropped stale toast after showing"); DismissNow(); return; }
                 _timer.Interval = TimeSpan.FromMilliseconds(durationMs);
@@ -359,6 +372,12 @@ namespace Clip.UI
             var hwnd = new WindowInteropHelper(this).Handle;
             if (hwnd != IntPtr.Zero)
                 NativeMethods.ShowWindow(hwnd, SwHide); // raw SW_HIDE: pixels go away without waiting on the render thread
+        }
+
+        /// <summary>Re-asserts the toast above the topmost shell (and every other topmost window) while it is on screen.</summary>
+        internal void RaiseIfOnScreen()
+        {
+            if (_onScreen) WindowChrome.Raise(this);
         }
 
         public void DismissNow()

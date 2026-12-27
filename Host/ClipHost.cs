@@ -264,13 +264,13 @@ namespace Clip.Host
                     // now (saved or not): the draft is applied for this one toast — it sizes itself
                     // synchronously in ShowFor — and the saved values come straight back.
                     var n = _cfg.Notification;
-                    var saved = (n.Width, n.Height, n.MaxLines, n.DurationMs, n.Position, n.MainMonitorOnly);
+                    var saved = (n.Width, n.Height, n.DurationMs, n.Position, n.MainMonitorOnly, n.Enabled);
                     try
                     {
                         ApplyNotification(p);
                         _previewToast?.Invoke();
                     }
-                    finally { (n.Width, n.Height, n.MaxLines, n.DurationMs, n.Position, n.MainMonitorOnly) = saved; }
+                    finally { (n.Width, n.Height, n.DurationMs, n.Position, n.MainMonitorOnly, n.Enabled) = saved; }
                     return new { shown = _previewToast != null };
 
                 default:

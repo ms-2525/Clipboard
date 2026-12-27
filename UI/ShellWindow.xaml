@@ -9,7 +9,7 @@
         UseLayoutRounding="True" SnapsToDevicePixels="True"
         TextOptions.TextFormattingMode="Display" TextOptions.TextRenderingMode="ClearType">
   <Grid>
-    <wv2:WebView2 x:Name="Web" />
+    <wv2:WebView2 x:Name="Web" AllowExternalDrop="False" />
     <TextBlock x:Name="Notice" Visibility="Collapsed"
                Margin="32" TextWrapping="Wrap" TextAlignment="Center"
                VerticalAlignment="Center" HorizontalAlignment="Center"

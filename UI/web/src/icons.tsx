@@ -72,7 +72,7 @@ export const LogoGlyph = ({ size = 28 }: { size?: number }) => (
     <rect x="66" y="64" width="124" height="152" rx="18" fill="var(--on-accent)" />
     <rect x="89" y="31" width="78" height="60" rx="27" fill="var(--accent)" />
     <rect x="98" y="40" width="60" height="42" rx="18" fill="var(--on-accent)" />
-    <g fill="var(--accent-soft)">
+    <g fill="var(--logo-line)">
       <rect x="94" y="110" width="68" height="16" rx="8" />
       <rect x="94" y="142" width="68" height="16" rx="8" />
       <rect x="94" y="174" width="42" height="16" rx="8" />

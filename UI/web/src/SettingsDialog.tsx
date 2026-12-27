@@ -5,16 +5,19 @@ import * as Switch from '@radix-ui/react-switch'
 import * as Slider from '@radix-ui/react-slider'
 import * as RadioGroup from '@radix-ui/react-radio-group'
 import * as Progress from '@radix-ui/react-progress'
-import type { HostSettings, SaveConfigResult, SettingsPatch } from './host'
+import type { HostSettings, NotificationPreviewDraft, SaveConfigResult, SettingsPatch } from './host'
 import { formatBytes } from './ClipInfo'
 import { shortcutSections, ShortcutCombo } from './ShortcutsDialog'
 import { stopDialogEscape } from './useDialogBehaviour'
-import { IconBell, IconChevron, IconClipboard, IconClose, IconDatabase, IconInfo, IconKeyboard, IconMonitor, IconMoon, IconSettings, IconSun } from './icons'
+import { IconBell, IconChevron, IconClose, IconDatabase, IconInfo, IconKeyboard, IconMonitor, IconMoon, IconSettings, IconSun, LogoGlyph } from './icons'
 
 interface Props {
   open: boolean
   onOpenChange: (open: boolean) => void
   settings: HostSettings
+  /** Product name/version from the host assembly (init); About hides the line when absent. */
+  appName?: string
+  appVersion?: string
   /** Applies a theme immediately so the dialog previews its own choice. */
   onPreviewTheme: (theme: 'light' | 'dark') => void
   /** Zoom is live: it applies and persists as soon as it changes. */
@@ -33,9 +36,8 @@ interface Props {
    * the page loaded at startup.
    */
   onReadSettings?: () => Promise<HostSettings>
-  /** Shows the real native toast at its real coordinates with the current settings. */
-  /** Previews with the unsaved sliders, so a size can be judged before Save. */
-  onPreviewToast: (draft: { width: number; height: number; durationSec: number; mainMonitorOnly: boolean }) => void
+  /** Shows the real native toast at its real coordinates with the unsaved draft settings. */
+  onPreviewToast: (draft: NotificationPreviewDraft) => void
   /** The Settings button; Radix has no Trigger here, so close restores focus to it explicitly. */
   returnFocus?: RefObject<HTMLElement | null>
 }
@@ -91,19 +93,26 @@ function Keycaps({ combo }: { combo: string }) {
   )
 }
 
-type Section = 'general' | 'shortcuts' | 'capture' | 'appearance' | 'notifications' | 'storage' | 'about'
+type Section = 'general' | 'appearance' | 'shortcuts' | 'notifications' | 'storage' | 'about'
 
 const SECTIONS: { id: Section; label: string; icon: React.ComponentType }[] = [
   { id: 'general', label: 'General', icon: IconSettings },
-  { id: 'shortcuts', label: 'Shortcuts', icon: IconKeyboard },
-  { id: 'capture', label: 'Capture', icon: IconClipboard },
   { id: 'appearance', label: 'Appearance', icon: IconSun },
+  { id: 'shortcuts', label: 'Shortcuts', icon: IconKeyboard },
   { id: 'notifications', label: 'Notifications', icon: IconBell },
   { id: 'storage', label: 'Storage', icon: IconDatabase },
   { id: 'about', label: 'About', icon: IconInfo },
 ]
 
-export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, onZoom, onSave, onClearHistory, onOpenDataFolder, onExit, onPreviewToast, onStorageUsage, onReadSettings, returnFocus }: Props) {
+/** Corners the host accepts (Core also allows "center" for a hand-edited config; the dialog offers corners only). */
+const NOTIF_POSITIONS = [
+  { value: 'bottom-right', label: 'Bottom right' },
+  { value: 'bottom-left', label: 'Bottom left' },
+  { value: 'top-right', label: 'Top right' },
+  { value: 'top-left', label: 'Top left' },
+] as const
+
+export function SettingsDialog({ open, onOpenChange, settings, appName, appVersion, onPreviewTheme, onZoom, onSave, onClearHistory, onOpenDataFolder, onExit, onPreviewToast, onStorageUsage, onReadSettings, returnFocus }: Props) {
   const [autostart, setAutostart] = useState(settings.startOnLogin)
   const [diagnosticLogs, setDiagnosticLogs] = useState(settings.diagnosticLogs)
   const [cap, setCap] = useState(settings.maxItems)
@@ -113,6 +122,9 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
   const [notifWidth, setNotifWidth] = useState(settings.notification.width)
   const [notifHeight, setNotifHeight] = useState(settings.notification.height)
   const [mainMonitorOnly, setMainMonitorOnly] = useState(settings.notification.mainMonitorOnly)
+  const [notifEnabled, setNotifEnabled] = useState(settings.notification.enabled)
+  const [notifPosition, setNotifPosition] = useState(settings.notification.position)
+  const [storageFailed, setStorageFailed] = useState(false)
   const [themeChoice, setThemeChoice] = useState(settings.themeChoice)
   const [timeFormat, setTimeFormat] = useState(settings.timeFormat)
   const [hotkey, setHotkey] = useState(settings.hotkey)
@@ -134,43 +146,61 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
   const [more, setMore] = useState(false)
   // The scroll gutter exists only while the body really scrolls (a 10px reserve would skew the pane).
   const [scrolls, setScrolls] = useState(false)
+  const [navMore, setNavMore] = useState(false)
   const measure = useCallback(() => {
     const body = bodyRef.current
     if (body) {
       setMore(body.scrollHeight - body.scrollTop - body.clientHeight > 4)
       setScrolls(body.scrollHeight > body.clientHeight + 1)
     }
+    const nav = navRef.current
+    if (nav) setNavMore(nav.scrollWidth - nav.scrollLeft - nav.clientWidth > 4)
+  }, [])
+
+  // The values the drafts were seeded from. Dirty is measured against this snapshot, not the live
+  // prop: the prop can still be the pre-init defaults when the dialog opens on a cold start, and
+  // comparing against it would invent unsaved changes (and let Save persist those defaults).
+  const baseRef = useRef(settings)
+
+  const resetDrafts = useCallback((s: HostSettings) => {
+    setAutostart(s.startOnLogin)
+    setDiagnosticLogs(s.diagnosticLogs)
+    setCap(s.maxItems)
+    setRowLines(s.previewLines)
+    setShowImagesInAll(s.showImagesInAll)
+    setSeconds(s.notification.durationSec)
+    setNotifWidth(s.notification.width)
+    setNotifHeight(s.notification.height)
+    setMainMonitorOnly(s.notification.mainMonitorOnly)
+    setNotifEnabled(s.notification.enabled)
+    setNotifPosition(s.notification.position)
+    setStorageFailed(false)
+    setThemeChoice(s.themeChoice)
+    setTimeFormat(s.timeFormat)
+    setHotkey(s.hotkey)
+    setPlainHotkey(s.hotkeyPlain)
+    setCapturing(null)
+    setSaving(false)
+    setError('')
+    setConfirmClear(false)
+    setConfirmExit(false)
   }, [])
 
   // Every open starts from the saved values; a live zoom change must not reset the draft underneath.
   useEffect(() => {
     if (open && !wasOpen.current) {
-      setAutostart(settings.startOnLogin)
-      setDiagnosticLogs(settings.diagnosticLogs)
-      setCap(settings.maxItems)
-      setRowLines(settings.previewLines)
-      setShowImagesInAll(settings.showImagesInAll)
-      setSeconds(settings.notification.durationSec)
-      setNotifWidth(settings.notification.width)
-      setNotifHeight(settings.notification.height)
-      setMainMonitorOnly(settings.notification.mainMonitorOnly)
-      setThemeChoice(settings.themeChoice)
-      setTimeFormat(settings.timeFormat)
-      setHotkey(settings.hotkey)
-      setPlainHotkey(settings.hotkeyPlain)
-      setCapturing(null)
-      setSaving(false)
-      setError('')
-      setConfirmClear(false)
-      setConfirmExit(false)
+      resetDrafts(settings)
+      baseRef.current = settings
       setStorage(null)
       setSection('general')
       committed.current = false
       // Advisory readout: a failure leaves the Clear row without a usage figure, never an error.
-      void onStorageUsage().then(setStorage).catch(() => {})
+      void onStorageUsage()
+        .then(setStorage)
+        .catch(() => setStorageFailed(true))
     }
     wasOpen.current = open
-  }, [open, settings, onStorageUsage])
+  }, [open, settings, onStorageUsage, resetDrafts])
 
   // The tray can switch "Start on login" while this dialog is shut, so that one switch is re-read live
   // on every open rather than trusting the snapshot the page loaded at startup. Anything else the user
@@ -182,8 +212,13 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
       .then((current) => {
         if (!live) return
         setAutostart(current.startOnLogin)
-        // The tray ticks this one too.
+        // The tray ticks these two too.
         setDiagnosticLogs(current.diagnosticLogs)
+        setNotifEnabled(current.notification.enabled)
+        baseRef.current = {
+          ...baseRef.current,
+          notification: { ...baseRef.current.notification, enabled: current.notification.enabled },
+        }
       })
       .catch(() => {}) // advisory: keep the snapshot when the host cannot answer
     return () => {
@@ -227,7 +262,8 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
 
   const pickTheme = (choice: 'light' | 'dark' | 'system') => {
     setThemeChoice(choice)
-    if (choice !== 'system') onPreviewTheme(choice)
+    // System previews too: resolve it the way the OS would, so no radio goes dead on screen.
+    onPreviewTheme(choice === 'system' ? (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : choice)
   }
 
   /**
@@ -255,6 +291,36 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
     bodyRef.current?.scrollTo({ top: 0 })
   }
 
+  // Zoom is excluded: it applies and persists the moment it moves, so it is never an unsaved draft.
+  const base = baseRef.current
+  const sectionDirty: Partial<Record<Section, boolean>> = {
+    general: autostart !== base.startOnLogin || diagnosticLogs !== base.diagnosticLogs,
+    appearance:
+      themeChoice !== base.themeChoice ||
+      timeFormat !== base.timeFormat ||
+      rowLines !== base.previewLines ||
+      showImagesInAll !== base.showImagesInAll,
+    shortcuts: hotkey !== base.hotkey || plainHotkey !== base.hotkeyPlain,
+    notifications:
+      notifEnabled !== base.notification.enabled ||
+      notifPosition !== base.notification.position ||
+      seconds !== base.notification.durationSec ||
+      notifWidth !== base.notification.width ||
+      notifHeight !== base.notification.height ||
+      mainMonitorOnly !== base.notification.mainMonitorOnly,
+    storage: cap !== base.maxItems,
+  }
+  const dirty = Object.values(sectionDirty).some(Boolean)
+
+  // Cold start: the dialog can open before the host's saved settings arrive, seeding drafts from
+  // defaults. While the draft is still untouched, re-seed it from the real values when they land;
+  // once the user edits anything, their draft wins and the snapshot stays put.
+  useEffect(() => {
+    if (!open || dirty || baseRef.current === settings) return
+    resetDrafts(settings)
+    baseRef.current = settings
+  }, [open, settings, dirty, resetDrafts])
+
   /** Resolves true only when everything saved and the dialog closed. */
   const save = async (): Promise<boolean> => {
     if (saving) return false
@@ -272,7 +338,7 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
         hotkeyPlain: plainHotkey,
         startOnLogin: autostart,
         diagnosticLogs,
-        notification: { durationSec: seconds, width: notifWidth, height: notifHeight, mainMonitorOnly },
+        notification: { enabled: notifEnabled, position: notifPosition, durationSec: seconds, width: notifWidth, height: notifHeight, mainMonitorOnly },
       })
       if (result.hotkeyError) {
         // The host kept the bindings that still work; say which ones are live and leave the dialog open.
@@ -287,8 +353,8 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
       onOpenChange(false)
       return true
     } catch (failure) {
+      // The banner above the footer carries the message; jumping sections would hide the draft that failed.
       setError(messageOf(failure))
-      setSection('general')
       setConfirmExit(false)
       return false
     } finally {
@@ -339,7 +405,7 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
           <div className="dialog-body-wrap">
             <div className={clsx('dialog-body', scrolls && 'scrolling')} ref={bodyRef} onScroll={measure}>
               <div className="settings-shell">
-                <nav className="settings-nav" aria-label="Settings sections" ref={navRef}>
+                <nav className={clsx('settings-nav', navMore && 'fade-right')} aria-label="Settings sections" ref={navRef} onScroll={measure}>
                   {SECTIONS.map(({ id, label, icon: Icon }) => (
                     <button
                       key={id}
@@ -351,6 +417,12 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
                     >
                       <Icon />
                       {label}
+                      {sectionDirty[id] && (
+                        <>
+                          <span className="nav-dirty" aria-hidden="true" />
+                          <span className="sr-only"> (unsaved changes)</span>
+                        </>
+                      )}
                     </button>
                   ))}
                 </nav>
@@ -360,7 +432,7 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
                     <>
                       <div className="settings-pane-head">
                         <div className="t-title">General</div>
-                        <div className="t-sec">Startup, keyboard, and how Clip fits around Windows.</div>
+                        <div className="t-sec">How Clip starts, and what it records to help fix problems.</div>
                       </div>
                       <div className="set-group">
                         <div className="set-subtitle">Startup</div>
@@ -373,50 +445,19 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
                             <span className="thumbdot" />
                           </Switch.Root>
                         </div>
+                        <div className="t-sec set-note">Clip always starts hidden in the tray. Open it with your shortcut — see Shortcuts.</div>
+                      </div>
+
+                      <div className="set-group">
+                        <div className="set-subtitle">Diagnostics</div>
                         <div className="set-row">
                           <div className="grow">
                             <div className="label">Diagnostic logs</div>
-                            <div className="t-sec">Saves technical notes about speed and paste problems to help fix them. Turn off to use fewer resources.</div>
+                            <div className="t-sec">Saves technical notes about speed and paste problems, in the data folder (see Storage), to help fix them. Turning this off stops the log threads and uses fewer resources.</div>
                           </div>
                           <Switch.Root className="switch" checked={diagnosticLogs} onCheckedChange={setDiagnosticLogs} aria-label="Diagnostic logs">
                             <span className="thumbdot" />
                           </Switch.Root>
-                        </div>
-                        <div className="set-row" data-disabled="true" title="Clip always starts in the tray">
-                          <div className="grow">
-                            <div className="label">Start hidden in the tray</div>
-                            <div className="t-sec">Clip always starts hidden in the tray. Open it with your shortcut.</div>
-                          </div>
-                          <Switch.Root className="switch" checked disabled aria-label="Start hidden in the tray">
-                            <span className="thumbdot" />
-                          </Switch.Root>
-                        </div>
-                      </div>
-
-                      <div className="set-group">
-                        <div className="set-subtitle">Clock</div>
-                        <div className="set-row">
-                          <div className="grow">
-                            <div className="label">Time format</div>
-                            <div className="t-sec">Show times in the list as 24-hour or 12-hour.</div>
-                          </div>
-                          <RadioGroup.Root
-                            className="radio-inline"
-                            value={timeFormat}
-                            onValueChange={(value) => setTimeFormat(value as '12h' | '24h')}
-                            aria-label="Time format"
-                            onKeyDownCapture={(event) => {
-                              const next = arrowPick(timeFormat, ['24h', '12h'] as const, event.key)
-                              if (next) setTimeFormat(next)
-                            }}
-                          >
-                            <RadioGroup.Item className="radio-card" value="24h" data-on={timeFormat === '24h'}>
-                              24-hour
-                            </RadioGroup.Item>
-                            <RadioGroup.Item className="radio-card" value="12h" data-on={timeFormat === '12h'}>
-                              12-hour
-                            </RadioGroup.Item>
-                          </RadioGroup.Root>
                         </div>
                       </div>
                     </>
@@ -436,11 +477,6 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
                             <div className="t-sec">
                               {capturing === 'open' ? 'Press the new shortcut. Esc keeps the current one.' : 'Click the keys, then press the new shortcut.'}
                             </div>
-                            {error && (
-                              <div className="t-sec set-error" role="alert">
-                                {error}
-                              </div>
-                            )}
                           </div>
                           <button
                             ref={captureRef}
@@ -454,7 +490,7 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
                             }}
                             aria-label="Change the open Clip shortcut"
                           >
-                            <Keycaps combo={capturing === 'open' ? 'Press keys' : hotkey} />
+                            {capturing === 'open' ? 'Press keys…' : <Keycaps combo={hotkey} />}
                           </button>
                         </div>
                         <div className="set-row">
@@ -475,7 +511,7 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
                             }}
                             aria-label="Change the plain-text paste shortcut"
                           >
-                            <Keycaps combo={capturing === 'plain' ? 'Press keys' : plainHotkey} />
+                            {capturing === 'plain' ? 'Press keys…' : <Keycaps combo={plainHotkey} />}
                           </button>
                         </div>
                       </div>
@@ -489,9 +525,7 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
                               {group.entries.map((entry) => (
                                 <div className="set-row" key={entry.combo + entry.label}>
                                   <div className="grow">
-                                    <div className="label" style={{ fontWeight: 400 }}>
-                                      {entry.label}
-                                    </div>
+                                    <div className="label readonly">{entry.label}</div>
                                   </div>
                                   <ShortcutCombo combo={entry.combo} />
                                 </div>
@@ -502,45 +536,11 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
                     </>
                   )}
 
-                  {section === 'capture' && (
-                    <>
-                      <div className="settings-pane-head">
-                        <div className="t-title">Capture</div>
-                        <div className="t-sec">What Clip keeps, and what it skips.</div>
-                      </div>
-                      <div className="set-group">
-                        <div className="set-subtitle">What to keep</div>
-                        <div className="set-row">
-                          <div className="grow">
-                            <div className="label">History limit</div>
-                            <div className="t-sec">Oldest unpinned clips are removed first.</div>
-                          </div>
-                          <Slider.Root className="slider" min={100} max={1000} step={100} value={[cap]} onValueChange={([value]) => setCap(value)}>
-                            <Slider.Track className="slider-track">
-                              <Slider.Range className="slider-range" />
-                            </Slider.Track>
-                            <Slider.Thumb className="slider-thumb" aria-label="History limit" />
-                          </Slider.Root>
-                          <span className="set-value">{cap.toLocaleString()}</span>
-                        </div>
-                        <div className="set-row">
-                          <div className="grow">
-                            <div className="label">Show images in Inbox</div>
-                            <div className="t-sec">When off, image clips appear only in the Images tab.</div>
-                          </div>
-                          <Switch.Root className="switch" checked={showImagesInAll} onCheckedChange={setShowImagesInAll} aria-label="Show images in Inbox">
-                            <span className="thumbdot" />
-                          </Switch.Root>
-                        </div>
-                      </div>
-                    </>
-                  )}
-
                   {section === 'appearance' && (
                     <>
                       <div className="settings-pane-head">
                         <div className="t-title">Appearance</div>
-                        <div className="t-sec">Theme and zoom preview live; zoom saves the moment it changes.</div>
+                        <div className="t-sec">Theme previews live, App size saves at once, the rest saves with the button.</div>
                       </div>
                       <div className="set-group">
                         <div className="set-subtitle">Theme</div>
@@ -569,11 +569,11 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
                         </RadioGroup.Root>
                       </div>
                       <div className="set-group">
-                        <div className="set-subtitle">Rows</div>
+                        <div className="set-subtitle">List display</div>
                         <div className="set-row">
                           <div className="grow">
                             <div className="label">Row preview lines</div>
-                            <div className="t-sec">How many wrapped lines each clip shows; images stay fixed.</div>
+                            <div className="t-sec">Wrapped lines shown per clip; images stay fixed.</div>
                           </div>
                           <Slider.Root className="slider" min={1} max={20} step={1} value={[rowLines]} onValueChange={([value]) => setRowLines(value)}>
                             <Slider.Track className="slider-track">
@@ -583,13 +583,45 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
                           </Slider.Root>
                           <span className="set-value">{rowLines}</span>
                         </div>
+                        <div className="set-row">
+                          <div className="grow">
+                            <div className="label">Show images in Inbox</div>
+                            <div className="t-sec">When off, image clips appear only in the Images tab.</div>
+                          </div>
+                          <Switch.Root className="switch" checked={showImagesInAll} onCheckedChange={setShowImagesInAll} aria-label="Show images in Inbox">
+                            <span className="thumbdot" />
+                          </Switch.Root>
+                        </div>
+                        <div className="set-row">
+                          <div className="grow">
+                            <div className="label">Time format</div>
+                            <div className="t-sec">Show times in the list as 24-hour or 12-hour.</div>
+                          </div>
+                          <RadioGroup.Root
+                            className="radio-inline"
+                            value={timeFormat}
+                            onValueChange={(value) => setTimeFormat(value as '12h' | '24h')}
+                            aria-label="Time format"
+                            onKeyDownCapture={(event) => {
+                              const next = arrowPick(timeFormat, ['24h', '12h'] as const, event.key)
+                              if (next) setTimeFormat(next)
+                            }}
+                          >
+                            <RadioGroup.Item className="radio-card" value="24h" data-on={timeFormat === '24h'}>
+                              24-hour
+                            </RadioGroup.Item>
+                            <RadioGroup.Item className="radio-card" value="12h" data-on={timeFormat === '12h'}>
+                              12-hour
+                            </RadioGroup.Item>
+                          </RadioGroup.Root>
+                        </div>
                       </div>
                       <div className="set-group">
                         <div className="set-subtitle">Zoom</div>
                         <div className="set-row">
                           <div className="grow">
                             <div className="label">App size</div>
-                            <div className="t-sec">Scales text and spacing together; 100% is the normal size.</div>
+                            <div className="t-sec">Scales text and spacing; 100% is the normal size.</div>
                           </div>
                           <Slider.Root className="slider" min={ZOOM_MIN} max={ZOOM_MAX} step={1} value={[settings.uiZoom]} onValueChange={([value]) => pickZoom(value)}>
                             <Slider.Track className="slider-track">
@@ -600,7 +632,7 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
                           </Slider.Root>
                           <span className="set-value">{settings.uiZoom}%</span>
                         </div>
-                        <div className="t-sec">Saved as soon as it changes. Ctrl++ and Ctrl+− change the size; Ctrl+0 resets it to 100%.</div>
+                        <div className="t-sec set-note">Saved at once; Ctrl++ and Ctrl+0 work with Settings closed.</div>
                       </div>
                     </>
                   )}
@@ -609,15 +641,25 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
                     <>
                       <div className="settings-pane-head">
                         <div className="t-title">Notifications</div>
-                        <div className="t-sec">The notification that confirms each copy. Preview shows the real one using the sizes set here, even before you save. Each click shows the next example: short text, long text, a table, then an image.</div>
+                        <div className="t-sec">The small confirmation that appears after each copy.</div>
                       </div>
                       <div className="set-group">
+                        <div className="set-subtitle">Copy confirmation</div>
                         <div className="set-row">
+                          <div className="grow">
+                            <div className="label">Show notifications</div>
+                            <div className="t-sec">A short notification confirms each copy.</div>
+                          </div>
+                          <Switch.Root className="switch" checked={notifEnabled} onCheckedChange={setNotifEnabled} aria-label="Show notifications">
+                            <span className="thumbdot" />
+                          </Switch.Root>
+                        </div>
+                        <div className="set-row" data-disabled={notifEnabled ? undefined : 'true'}>
                           <div className="grow">
                             <div className="label">Seconds to display</div>
                             <div className="t-sec">How long the toast stays on screen.</div>
                           </div>
-                          <Slider.Root className="slider" min={1} max={10} step={1} value={[seconds]} onValueChange={([value]) => setSeconds(value)}>
+                          <Slider.Root className="slider" min={1} max={10} step={1} value={[seconds]} onValueChange={([value]) => setSeconds(value)} disabled={!notifEnabled}>
                             <Slider.Track className="slider-track">
                               <Slider.Range className="slider-range" />
                             </Slider.Track>
@@ -625,12 +667,12 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
                           </Slider.Root>
                           <span className="set-value">{seconds}s</span>
                         </div>
-                        <div className="set-row">
+                        <div className="set-row" data-disabled={notifEnabled ? undefined : 'true'}>
                           <div className="grow">
                             <div className="label">Maximum width</div>
                             <div className="t-sec">How wide the notification can get.</div>
                           </div>
-                          <Slider.Root className="slider" min={240} max={900} step={10} value={[notifWidth]} onValueChange={([value]) => setNotifWidth(value)}>
+                          <Slider.Root className="slider" min={240} max={900} step={10} value={[notifWidth]} onValueChange={([value]) => setNotifWidth(value)} disabled={!notifEnabled}>
                             <Slider.Track className="slider-track">
                               <Slider.Range className="slider-range" />
                             </Slider.Track>
@@ -638,12 +680,12 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
                           </Slider.Root>
                           <span className="set-value">{notifWidth} px</span>
                         </div>
-                        <div className="set-row">
+                        <div className="set-row" data-disabled={notifEnabled ? undefined : 'true'}>
                           <div className="grow">
                             <div className="label">Maximum height</div>
-                            <div className="t-sec">Text shows as many whole lines as fit, and short text stays short. Images can be 1.8 times this tall.</div>
+                            <div className="t-sec">How tall the notification can get; short text stays short.</div>
                           </div>
-                          <Slider.Root className="slider" min={60} max={700} step={10} value={[notifHeight]} onValueChange={([value]) => setNotifHeight(value)}>
+                          <Slider.Root className="slider" min={60} max={700} step={10} value={[notifHeight]} onValueChange={([value]) => setNotifHeight(value)} disabled={!notifEnabled}>
                             <Slider.Track className="slider-track">
                               <Slider.Range className="slider-range" />
                             </Slider.Track>
@@ -651,21 +693,44 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
                           </Slider.Root>
                           <span className="set-value">{notifHeight} px</span>
                         </div>
-                        <div className="set-row">
+                        <div className="set-row" data-disabled={notifEnabled ? undefined : 'true'}>
+                          <div className="grow">
+                            <div className="label">Position</div>
+                            <div className="t-sec">Which corner of the screen the notification appears in.</div>
+                          </div>
+                          <RadioGroup.Root
+                            className="radio-inline radio-corners"
+                            value={notifPosition}
+                            onValueChange={setNotifPosition}
+                            aria-label="Position"
+                            disabled={!notifEnabled}
+                            onKeyDownCapture={(event) => {
+                              const next = arrowPick(notifPosition, NOTIF_POSITIONS.map((p) => p.value) as unknown as readonly string[], event.key)
+                              if (next) setNotifPosition(next)
+                            }}
+                          >
+                            {NOTIF_POSITIONS.map((p) => (
+                              <RadioGroup.Item key={p.value} className="radio-card" value={p.value} data-on={notifPosition === p.value}>
+                                {p.label}
+                              </RadioGroup.Item>
+                            ))}
+                          </RadioGroup.Root>
+                        </div>
+                        <div className="set-row" data-disabled={notifEnabled ? undefined : 'true'}>
                           <div className="grow">
                             <div className="label">Show on main monitor only</div>
                             <div className="t-sec">Off: appears on the monitor you copied from. On: always on your main monitor.</div>
                           </div>
-                          <Switch.Root className="switch" checked={mainMonitorOnly} onCheckedChange={setMainMonitorOnly} aria-label="Show on main monitor only">
+                          <Switch.Root className="switch" checked={mainMonitorOnly} onCheckedChange={setMainMonitorOnly} aria-label="Show on main monitor only" disabled={!notifEnabled}>
                             <span className="thumbdot" />
                           </Switch.Root>
                         </div>
                         <div className="set-row">
                           <div className="grow">
                             <div className="label">Preview notification</div>
-                            <div className="t-sec">Shows a real notification. Each click shows the next example.</div>
+                            <div className="t-sec">Shows a real one with these settings, before you save.</div>
                           </div>
-                          <button className="btn ghost sm" onClick={() => onPreviewToast({ width: notifWidth, height: notifHeight, durationSec: seconds, mainMonitorOnly })} type="button">
+                          <button className="btn ghost sm" disabled={!notifEnabled} onClick={() => onPreviewToast({ width: notifWidth, height: notifHeight, durationSec: seconds, position: notifPosition, mainMonitorOnly })} type="button">
                             Preview
                           </button>
                         </div>
@@ -677,10 +742,27 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
                     <>
                       <div className="settings-pane-head">
                         <div className="t-title">Storage</div>
-                        <div className="t-sec">Everything stays in a file on this PC.</div>
+                        <div className="t-sec">How much Clip keeps, and where it lives on this PC.</div>
+                      </div>
+                      <div className="set-group">
+                        <div className="set-subtitle">How much to keep</div>
+                        <div className="set-row">
+                          <div className="grow">
+                            <div className="label">History limit</div>
+                            <div className="t-sec">Oldest unpinned clips are removed first. Text clips and images each keep up to this many.</div>
+                          </div>
+                          <Slider.Root className="slider" min={100} max={1000} step={100} value={[cap]} onValueChange={([value]) => setCap(value)}>
+                            <Slider.Track className="slider-track">
+                              <Slider.Range className="slider-range" />
+                            </Slider.Track>
+                            <Slider.Thumb className="slider-thumb" aria-label="History limit" />
+                          </Slider.Root>
+                          <span className="set-value">{cap.toLocaleString()}</span>
+                        </div>
                       </div>
                       <div className="set-group">
                         <div className="set-subtitle">Local database</div>
+                        {storageFailed && <div className="t-sec set-note">Could not read the database size right now.</div>}
                         {storage && storage.limit > 0 && (
                           <div className="storage-meter">
                             <Progress.Root
@@ -708,6 +790,9 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
                             Open…
                           </button>
                         </div>
+                      </div>
+                      <div className="set-group">
+                        <div className="set-subtitle">Clear history</div>
                         {confirmClear ? (
                           <div className="set-row">
                             <div className="grow">
@@ -747,13 +832,57 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
                     <>
                       <div className="settings-pane-head">
                         <div className="t-title">About</div>
-                        <div className="t-sec">Known limits of this build.</div>
+                        <div className="t-sec">Build info, known limits, and ending the app.</div>
+                      </div>
+                      <div className="about-card">
+                        <span className="brand-mark">
+                          <LogoGlyph size={28} />
+                        </span>
+                        <div className="grow">
+                          <div className="about-name">
+                            {appName || 'Clip'}
+                            {appVersion && <span className="about-version">Version {appVersion}</span>}
+                          </div>
+                          <div className="t-sec">Clipboard history for Windows. Lives in the tray and keeps your copies on this PC only.</div>
+                        </div>
                       </div>
                       <div className="set-group">
-                        <div className="t-sec">Colour emoji may show as boxes in Clip. The copied text is not changed.</div>
-                        <div className="t-sec">Formatting from Google Docs, Notion or a web page is simplified when pasted back into those apps. The words stay.</div>
-                        <div className="t-sec">Text read from images is only there to help you find them. Never rely on it for amounts.</div>
-                        <div className="t-sec">Excel drops leading zeros (007 becomes 7) when it opens a CSV file. Clip saves the file correctly.</div>
+                        <div className="set-subtitle">Known limits</div>
+                        <ul className="limit-list">
+                          <li>Colour emoji may show as boxes in Clip. The copied text is not changed.</li>
+                          <li>Formatting from Google Docs, Notion or a web page is simplified when pasted back into those apps. The words stay.</li>
+                          <li>Text read from images is only there to help you find them. Never rely on it for amounts.</li>
+                          <li>Excel drops leading zeros (007 becomes 7) when it opens a CSV file. Clip saves the file correctly.</li>
+                        </ul>
+                      </div>
+                      <div className="set-group">
+                        <div className="set-subtitle">App</div>
+                        {confirmExit ? (
+                          <div className="set-row" role="group" aria-label="Exit Clip">
+                            <div className="grow">
+                              <div className="label">Exit Clip? It stops keeping your copies until you start it again.</div>
+                            </div>
+                            <button className="btn ghost sm" onClick={() => setConfirmExit(false)} autoFocus>
+                              Cancel
+                            </button>
+                            <button className="btn sm" onClick={onExit} disabled={saving}>
+                              Exit without saving
+                            </button>
+                            <button className="btn primary sm" onClick={() => void save().then((saved) => saved && onExit())} disabled={saving}>
+                              {saving ? 'Saving…' : 'Save and exit'}
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="set-row">
+                            <div className="grow">
+                              <div className="label">Exit Clip</div>
+                              <div className="t-sec">Stops Clip keeping your copies until you start it again. The tray icon goes with it.</div>
+                            </div>
+                            <button className="btn sm" onClick={() => setConfirmExit(true)}>
+                              Exit Clip…
+                            </button>
+                          </div>
+                        )}
                       </div>
                     </>
                   )}
@@ -767,40 +896,20 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
             )}
           </div>
 
-          {confirmExit ? (
-            <div className="dialog-foot" role="group" aria-label="Exit Clip">
-              <div className="label" style={{ marginRight: 'auto' }}>
-                Exit Clip? It stops keeping your copies until you start it again.
-              </div>
-              <button className="btn ghost" onClick={() => setConfirmExit(false)} autoFocus>
-                Cancel
-              </button>
-              <button className="btn" onClick={onExit} disabled={saving}>
-                Exit without saving
-              </button>
-              <button
-                className="btn primary"
-                onClick={() => void save().then((saved) => saved && onExit())}
-                disabled={saving}
-              >
-                {saving ? 'Saving…' : 'Save and exit'}
-              </button>
-            </div>
-          ) : (
-            <div className="dialog-foot">
-              <button className="btn ghost" onClick={() => setConfirmExit(true)}>
-                Exit Clip…
-              </button>
-              <Dialog.Close asChild>
-                <button className="btn ghost" style={{ marginRight: 'auto' }}>
-                  Cancel
-                </button>
-              </Dialog.Close>
-              <button className="btn primary" onClick={() => void save()} disabled={saving}>
-                {saving ? 'Saving…' : 'Save changes'}
-              </button>
+          {error && (
+            <div className="settings-error" role="alert">
+              {error}
             </div>
           )}
+          <div className="dialog-foot">
+            <span className="spacer" />
+            <Dialog.Close asChild>
+              <button className="btn ghost">Cancel</button>
+            </Dialog.Close>
+            <button className="btn primary" onClick={() => void save()} disabled={saving || !dirty}>
+              {saving ? 'Saving…' : 'Save changes'}
+            </button>
+          </div>
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

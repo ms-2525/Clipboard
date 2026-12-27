@@ -78,12 +78,23 @@ export function shortcutSections(openHotkey: string, plainHotkey: string): Short
   ]
 }
 
+/** "Ctrl++" splits to Ctrl / '' / '': the empty middle is the literal '+' key, the trailing empty is not a key. */
+function keyParts(word: string): string[] {
+  const parts = word.split('+')
+  const keys: string[] = []
+  for (let i = 0; i < parts.length; i++) {
+    if (parts[i] !== '') keys.push(parts[i])
+    else if (i > 0 && i < parts.length - 1) keys.push('+')
+  }
+  return keys
+}
+
 export function ShortcutCombo({ combo }: { combo: string }) {
   return (
     <span className="keycaps" style={{ justifyContent: 'flex-end', flexShrink: 0 }}>
       {combo.split(' ').map((word, index) => (
         <span key={`${word}-${index}`} style={{ display: 'inline-flex', gap: 3, alignItems: 'center' }}>
-          {word.split('+').map((part, partIndex) => (
+          {keyParts(word).map((part, partIndex) => (
             <span className="keycap" key={`${part}-${partIndex}`}>
               {part}
             </span>

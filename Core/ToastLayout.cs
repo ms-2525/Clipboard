@@ -1,39 +1,51 @@
 namespace Clip.Core
 {
     /// <summary>
-    /// One home for the image-toast box: the toast is capped by the notification
-    /// width/height settings, and the image fills everything except the header chrome.
-    /// Pure functions so the unit tests pin the size — the image toast has been shrunk
-    /// by drive-by edits before, and a red test is the only thing that stops that.
+    /// One home for the toast box: configured width/height are hard maximums for every toast kind
+    /// (text, table, message, image), clamped to the monitor and floored to whole physical pixels.
+    /// Pure functions so the unit tests pin the size — the toast has been shrunk or enlarged by
+    /// drive-by edits before, and a red test is the only thing that stops that.
     /// </summary>
     public static class ToastLayout
     {
         /// <summary>
         /// Vertical DIP the toast chrome occupies around the image, measured from the XAML:
-        /// root padding 16 (Padding 10,8) + header row ~20 (24px close button, -4 top margin)
-        /// + image top margin 6 = ~42, plus a few DIP slack so the toast stays inside its
-        /// height cap at every DPI. Raising this shrinks every image toast: don't.
+        /// root border 2 + padding 16 (Padding 10,8) + header row 16 (18px close button, -2 top margin)
+        /// + image top margin 6 = 40, plus 2 DIP slack so whole-pixel snapping stays inside the cap.
+        /// Raising this shrinks every image toast: don't.
         /// </summary>
-        public const double ImageChromeReserve = 50;
-
-        /// <summary>Below this the toast is a sliver: keep a recognizable thumbnail instead.</summary>
-        public const double ImageMinHeight = 60;
+        public const double ImageChromeReserve = 42;
 
         /// <summary>
-        /// Image toasts get a bigger box than text toasts: 1.8x the configured (owner, 3 Dec 2026)
-        /// width/height caps, clamped to the monitor's working area so the toast
-        /// never runs off screen. The chrome reserve still applies inside
-        /// <see cref="ImageBounds"/> — this only sizes the outer cap.
+        /// Usable max width/height in DIP: configured caps clamped to the monitor's available DIP
+        /// and floored to whole physical pixels, so no toast renders past what the user set.
         /// </summary>
-        public const double ImageScale = 1.8;
+        public static (double CapW, double CapH) Caps(double cfgW, double cfgH, double availW, double availH, double scale)
+        {
+            if (!(scale > 0)) scale = 1;
+            return (CapToPixel(System.Math.Min(cfgW, availW), scale),
+                    CapToPixel(System.Math.Min(cfgH, availH), scale));
+        }
 
-        /// <summary>Image-toast outer caps from the configured caps and the monitor's available DIP.</summary>
-        public static (double CapW, double CapH) ImageCaps(double cfgW, double cfgH, double availW, double availH) =>
-            (System.Math.Min(cfgW * ImageScale, availW), System.Math.Min(cfgH * ImageScale, availH));
+        /// <summary>
+        /// Rounds a DIP size up to a whole physical pixel, never past the pixel-aligned cap:
+        /// a fractional edge softens the hairline and corners, while crossing the cap breaks the setting.
+        /// </summary>
+        public static double SnapWithinCap(double dip, double cap, double scale)
+        {
+            if (!(scale > 0)) scale = 1;
+            double snapped = System.Math.Ceiling(dip * scale - 1e-9) / scale;
+            return System.Math.Min(snapped, cap);
+        }
 
-        /// <summary>Image box from the width/height caps after monitor clamping.</summary>
+        /// <summary>
+        /// Image box inside the same caps: width uses the full cap, height keeps the chrome reserve
+        /// inside it (shrinking on a tiny height cap instead of pushing the toast past the setting).
+        /// </summary>
         public static (double MaxWidth, double MaxHeight) ImageBounds(double capW, double capH) =>
-            (capW, System.Math.Max(ImageMinHeight, capH - ImageChromeReserve));
+            (capW, System.Math.Max(0, capH - ImageChromeReserve));
+
+        static double CapToPixel(double cap, double scale) => System.Math.Floor(cap * scale + 1e-9) / scale;
     }
 
     /// <summary>

@@ -18,7 +18,7 @@
 - `Autostart` / `AutostartLane` — Startup-folder shortcut, serialized shell-COM lane, `Known` cache, write-only-when-different (`Core\Autostart.cs`, `Core\AutostartLane.cs`)
 - `LargeClipPolicy` — text-only/too-large thresholds, Excel cell estimate, toast sampling, shape, top-rows preview (`Core\LargeClipPolicy.cs`)
 - `TextGrid` — tabular detection, padded grid formatting for toast (`Core\TextGrid.cs`)
-- `ToastLayout` / `ToastEcho` — image-toast sizing, monitor-clamped auto-fit, echo/stale-drop rules, length+hash signatures (`Core\ToastLayout.cs`)
+- `ToastLayout` / `ToastEcho` — toast cap clamping to monitor/whole pixels (`Caps`, `SnapWithinCap`), image-toast bounds inside the same caps, echo/stale-drop rules, length+hash signatures (`Core\ToastLayout.cs`)
 - `ClipboardActionQueue` — runs clipboard writes/pastes one at a time in request order (`Core\ClipboardActionQueue.cs`)
 - `FileDropCodec` — CF_HDROP encode/decode (including legacy ANSI multi-path), malformed-drop rebuild and copy-effect paste formats for file rows (`Core\FileDropCodec.cs`)
 - `ClipExport` / `HtmlToMarkdown*` / `CsvLocale` behavior — export formats and TSV row parsing (`Core\ClipExport.cs`, `Core\HtmlToMarkdown*.cs`)

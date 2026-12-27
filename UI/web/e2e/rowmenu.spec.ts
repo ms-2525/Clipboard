@@ -24,6 +24,9 @@ test('the header has no Edit/Save-as buttons; the menu holds every action', asyn
   }
   // Delete reads red; every other row reads the normal ink.
   await expect(page.locator('.ctx-item.danger')).toHaveCSS('color', 'rgb(180, 35, 24)')
+  // Menu rows are actions: arrow cursor, not a text I-beam.
+  await expect(page.locator('.ctx-item').first()).toHaveCSS('cursor', 'default')
+  await expect(page.locator('.ctx-item').first()).toHaveCSS('user-select', 'none')
 })
 
 test('Clip info shows the provenance grid, size and tags', async ({ page }) => {

@@ -21,6 +21,8 @@
   --accent-text: #c2410c;
   --on-accent: #1a0d02;
   --accent-soft: #fff3ea;
+  /* Fixed line ink on the logo's dark clipboard body (same in both themes). */
+  --logo-line: #fff3ea;
   /* Active tab: the same vivid accent + dark-ink treatment every other on-state uses (≈6.9:1). */
   --tab-active: var(--accent);
   --tab-active-ink: var(--on-accent);
@@ -149,6 +151,9 @@ button {
   color: inherit;
   cursor: pointer;
 }
+button:disabled {
+  cursor: default;
+}
 
 a {
   color: var(--accent-text);
@@ -216,6 +221,11 @@ a {
   row-gap: 8px;
   flex-shrink: 0;
   min-width: 0;
+  cursor: default;
+  user-select: none;
+}
+.topbar input {
+  user-select: text;
 }
 
 .brand {
@@ -261,14 +271,12 @@ a {
   gap: 8px;
   padding: 0 8px 0 11px;
   background: var(--field);
-  /* A field first: the soft edge appears on hover, the accent edge only while typing. */
-  border: 1px solid transparent;
+  /* Control edge at rest: --field is 1.04:1 on --app in light, so a transparent
+     border made the bar invisible until hover/focus. --control clears 3:1. */
+  border: 1px solid var(--control);
   border-radius: 10px;
   color: var(--fg48);
   transition: border-color 120ms, background 120ms, box-shadow 120ms;
-}
-.search:hover {
-  border-color: var(--line-soft);
 }
 .search:focus-within {
   border-color: var(--accent-text);
@@ -304,6 +312,8 @@ a {
   border-radius: 10px;
   box-shadow: var(--shadow);
   padding: 5px;
+  cursor: default;
+  user-select: none;
 }
 .suggest-row {
   display: flex;
@@ -314,6 +324,7 @@ a {
   border-radius: 7px;
   cursor: pointer;
   font-size: 12px;
+  user-select: none;
 }
 .suggest-row.active {
   background: var(--field);
@@ -358,6 +369,7 @@ mark.hit {
   line-height: 1;
   font-weight: 600;
   white-space: nowrap;
+  user-select: none;
 }
 
 .spacer {
@@ -370,7 +382,7 @@ mark.hit {
   display: grid;
   place-items: center;
   border-radius: 9px;
-  border: 1px solid var(--line-soft);
+  border: 1px solid var(--control);
   background: transparent;
   color: var(--fg55);
   transition: background 120ms, color 120ms, border-color 120ms;
@@ -380,14 +392,6 @@ mark.hit {
   background: var(--field);
   border-color: var(--control);
   color: var(--fg);
-}
-.icon-btn.ghost {
-  /* Quiet but still a button: a hairline edge, never borderless. */
-  border-color: var(--hairline);
-  background: transparent;
-}
-.icon-btn.ghost:hover {
-  border-color: var(--control);
 }
 .icon-btn:focus-visible,
 .tab:focus-visible,
@@ -596,6 +600,8 @@ mark.hit {
   border-bottom: 1px solid var(--divider);
   flex-shrink: 0;
   min-width: 0;
+  cursor: default;
+  user-select: none;
 }
 .chip {
   display: inline-flex;
@@ -612,6 +618,8 @@ mark.hit {
   letter-spacing: 0.2px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+  cursor: default;
+  user-select: none;
 }
 .chip.accent {
   background: var(--accent-soft);
@@ -730,6 +738,7 @@ mark.hit {
   gap: 8px;
   width: 100%;
   padding: 14px 8px 5px 8px;
+  cursor: default;
   user-select: none;
 }
 .date-sep + .row.vrow {
@@ -909,17 +918,18 @@ mark.hit {
   white-space: nowrap;
 }
 .chip.tag {
-  /* A filter toggle like any other button: hairline edge, control edge on hover. */
-  border: 1px solid var(--hairline);
-  cursor: pointer;
+  /* A filter toggle like any other button: control edge at rest (>=3:1). */
+  border: 1px solid var(--control);
   font-family: inherit;
   text-transform: capitalize;
   /* 20 px tall: passes WCAG 2.5.8 via the spacing exception (4–6 px gaps to the
      next chip clear the 24 px circle). Keep a gap if this row ever gets denser. */
 }
-.chip.tag:hover {
+button.chip.tag {
+  cursor: pointer;
+}
+button.chip.tag:hover {
   color: var(--fg);
-  border-color: var(--control);
   background: color-mix(in srgb, var(--fg) 12%, var(--badge));
 }
 /* Image rows: the picture IS the body — no letterbox frame, so no box inside the row.
@@ -1178,7 +1188,7 @@ mark.hit {
   display: grid;
   place-items: center;
   background: var(--field);
-  color: var(--fg40);
+  color: var(--fg48);
   margin-bottom: 14px;
 }
 .empty-title {
@@ -1213,6 +1223,8 @@ mark.hit {
   gap: 10px;
   background: var(--surface);
   min-width: 0;
+  cursor: default;
+  user-select: none;
 }
 .footer-left {
   display: flex;
@@ -1265,8 +1277,8 @@ mark.hit {
   background: var(--field);
 }
 .btn.ghost {
-  /* Quiet but still a button: a hairline edge, never borderless. */
-  border-color: var(--hairline);
+  /* Quiet but still a button: transparent fill, the same control edge as every button. */
+  border-color: var(--control);
   background: transparent;
   color: var(--fg55);
 }
@@ -1286,7 +1298,7 @@ mark.hit {
 .btn.danger {
   /* Destructive is a colour cue at rest, not only on hover: danger ink + tinted edge. */
   color: var(--danger);
-  border-color: color-mix(in srgb, var(--danger) 45%, transparent);
+  border-color: var(--danger);
   background: transparent;
 }
 .btn.danger:hover {
@@ -1353,6 +1365,8 @@ mark.hit {
   align-items: flex-start;
   gap: 12px;
   flex-shrink: 0;
+  cursor: default;
+  user-select: none;
 }
 .dialog.confirm {
   width: 420px;
@@ -1481,6 +1495,8 @@ mark.hit {
   border-top: 1px solid var(--divider);
   margin-top: 0;
   flex-shrink: 0;
+  cursor: default;
+  user-select: none;
 }
 .set-group {
   display: flex;
@@ -1526,7 +1542,7 @@ mark.hit {
 }
 .switch[data-state='checked'] {
   background: var(--accent);
-  border-color: var(--accent);
+  border-color: var(--accent-text);
 }
 .switch .thumbdot {
   display: block;
@@ -1566,7 +1582,7 @@ mark.hit {
 .slider-range {
   position: absolute;
   height: 100%;
-  background: var(--accent);
+  background: var(--accent-text);
   border-radius: 999px;
 }
 .slider-thumb {
@@ -1577,6 +1593,10 @@ mark.hit {
   background: var(--surface);
   border: 1px solid var(--control);
   box-shadow: var(--shadow-sm);
+  cursor: grab;
+}
+.slider-thumb:active {
+  cursor: grabbing;
 }
 .slider-thumb:focus-visible {
   outline: 2px solid var(--accent-text);
@@ -1636,6 +1656,8 @@ mark.hit {
   border: 1px solid var(--line-soft);
   box-shadow: var(--shadow);
   animation: toast-in 160ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  cursor: default;
+  user-select: none;
 }
 .toast .ok {
   width: 24px;
@@ -1715,6 +1737,8 @@ mark.hit {
   border-bottom: 1px solid var(--divider);
   background: var(--surface);
   min-width: 0;
+  cursor: default;
+  user-select: none;
 }
 .editor-head .grow {
   flex: 1 1 170px;
@@ -1774,6 +1798,8 @@ mark.hit {
   color: var(--amber-ink);
   font-size: 11px;
   font-weight: 500;
+  cursor: default;
+  user-select: none;
 }
 .discard-banner .grow {
   flex: 1;
@@ -1792,6 +1818,11 @@ mark.hit {
   background: var(--surface);
   overflow: visible;
   row-gap: 3px;
+  cursor: default;
+  user-select: none;
+}
+.toolbar input {
+  user-select: text;
 }
 .toolbar::-webkit-scrollbar {
   height: 4px;
@@ -1922,7 +1953,7 @@ mark.hit {
 }
 .editor-page.show-breaks .tiptap p.brk-para::after {
   content: '¶';
-  color: var(--control);
+  color: var(--fg48);
   font-size: 0.85em;
   margin-left: 2px;
   pointer-events: none;
@@ -1939,7 +1970,7 @@ mark.hit {
   display: inline-block;
   width: 0;
   margin-left: 0;
-  color: var(--control);
+  color: var(--fg48);
   font-style: normal;
   font-weight: 400;
   user-select: none;
@@ -1990,6 +2021,8 @@ mark.hit {
   border-top: 1px solid var(--divider);
   background: var(--surface);
   min-width: 0;
+  cursor: default;
+  user-select: none;
 }
 .popover {
   position: absolute;
@@ -2000,6 +2033,11 @@ mark.hit {
   box-shadow: var(--shadow);
   padding: 5px;
   min-width: 168px;
+  cursor: default;
+  user-select: none;
+}
+.popover input {
+  user-select: text;
 }
 .popover .pop-item,
 .move-list .pop-item {
@@ -2015,6 +2053,9 @@ mark.hit {
   font-size: 11px;
   color: var(--fg);
   text-align: left;
+  /* Menu rows are actions, not text: never an I-beam and never selectable. */
+  cursor: default;
+  user-select: none;
 }
 .popover .pop-item:hover,
 .move-list .pop-item:hover {
@@ -2030,6 +2071,8 @@ mark.hit {
   max-height: calc(100vh - 16px);
   overflow-y: auto;
   padding: 5px;
+  cursor: default;
+  user-select: none;
 }
 .ctx-title {
   padding: 3px 8px 7px;
@@ -2059,6 +2102,7 @@ mark.hit {
   font-size: 12px;
   color: var(--fg);
   text-align: left;
+  cursor: default;
 }
 .ctx-item:hover,
 .ctx-item:focus-visible {
@@ -2129,6 +2173,8 @@ mark.hit {
   display: flex;
   flex-direction: column;
   gap: 1px;
+  cursor: default;
+  user-select: none;
 }
 .move-current {
   margin-left: auto;
@@ -2401,6 +2447,10 @@ mark.hit {
 }
 .editor-page .tiptap ul[data-type='taskList'] li > label {
   margin-top: 3px;
+  cursor: pointer;
+}
+.editor-page .tiptap ul[data-type='taskList'] li > label input {
+  cursor: pointer;
 }
 .editor-page .tiptap ul[data-type='taskList'] li > div {
   flex: 1;
@@ -2451,6 +2501,7 @@ mark.hit {
   line-height: 16px;
   box-shadow: var(--shadow-sm);
   z-index: 80;
+  cursor: default;
   user-select: none;
 }
 .tip-arrow {
@@ -2750,8 +2801,8 @@ mark.hit {
 /* Thoughtful pane rhythm, scoped to the settings dialog: airy rows, real group
    headings, controls with room. Nothing outside the dialog is touched. */
 .dialog.settings .settings-pane {
-  gap: 18px;
-  padding: 8px 6px 12px 26px;
+  gap: 14px;
+  padding: 6px 6px 8px 26px;
 }
 .dialog.settings .settings-pane-head .t-title {
   font-size: 17px;
@@ -2760,6 +2811,99 @@ mark.hit {
 }
 .dialog.settings .set-group {
   gap: 0;
+  border: 1px solid var(--line-soft);
+  border-radius: 12px;
+  background: var(--raised);
+  padding: 0 16px 8px;
+}
+.dialog.settings .set-group .set-subtitle {
+  margin: 10px 0 2px;
+}
+/* The fixed shortcut matrix groups get the same cards as editable groups, just denser rows. */
+.dialog.settings .shortcut-groups .set-group {
+  padding-bottom: 4px;
+}
+.dialog.settings .set-note {
+  padding: 2px 0 10px;
+}
+.dialog.settings .set-row .label.readonly {
+  font-weight: 400;
+  color: var(--fg55);
+}
+.nav-dirty {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent-text);
+  margin-left: auto;
+  flex-shrink: 0;
+}
+.settings-error {
+  padding: 10px 22px;
+  border-top: 1px solid var(--divider);
+  color: var(--danger);
+  font-size: 12px;
+  line-height: 18px;
+}
+/* About: identity block + scannable known-limits list. */
+.about-card {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 16px;
+  border: 1px solid var(--line-soft);
+  border-radius: 12px;
+  background: var(--raised);
+}
+.about-card .brand-mark {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  flex-shrink: 0;
+}
+.about-name {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  font-size: 15px;
+  line-height: 22px;
+  font-weight: 600;
+  color: var(--fg);
+}
+.about-version {
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--fg55);
+}
+.dialog.settings .limit-list {
+  list-style: none;
+  margin: 6px 0 8px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.dialog.settings .limit-list li {
+  position: relative;
+  padding-left: 14px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--fg55);
+}
+.dialog.settings .limit-list li::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 7px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--control);
+}
+.set-row[data-disabled='true'] .slider,
+.set-row[data-disabled='true'] .radio-inline {
+  opacity: 0.45;
 }
 .dialog.settings .set-subtitle {
   font-size: 13px;
@@ -2773,7 +2917,7 @@ mark.hit {
 }
 .dialog.settings .set-row {
   gap: 16px;
-  padding: 12px 0;
+  padding: 9px 0;
 }
 .dialog.settings .set-row .label {
   font-size: 13px;
@@ -2783,7 +2927,7 @@ mark.hit {
   font-size: 11px;
 }
 .dialog.settings .slider {
-  width: 184px;
+  width: 168px;
 }
 .dialog.settings .hotkey-field {
   min-width: 148px;
@@ -2793,7 +2937,7 @@ mark.hit {
   gap: 10px;
 }
 .dialog.settings .radio-card {
-  padding: 13px 12px;
+  padding: 10px 12px;
   font-size: 13px;
   justify-content: center;
 }
@@ -2807,6 +2951,10 @@ mark.hit {
 .dialog.settings .radio-inline .radio-card {
   padding: 8px 6px;
   font-size: 12px;
+}
+/* The four notification corners sit in one row of narrow cards, labels wrapping to two lines. */
+.dialog.settings .radio-inline.radio-corners {
+  width: 248px;
 }
 /* Storage meter: the advisory usage figure, drawn instead of just stated. */
 .storage-meter {
@@ -2826,7 +2974,7 @@ mark.hit {
   height: 100%;
   min-width: 6px;
   border-radius: 999px;
-  background: var(--accent);
+  background: var(--accent-text);
 }
 /* One group below the other: two columns starved the labels (a word per line) for little saved scroll. */
 .shortcut-groups {
@@ -2845,7 +2993,7 @@ mark.hit {
 }
 /* Fixed shell height: switching sections must never resize the dialog. */
 .dialog.settings {
-  height: min(620px, calc(100vh - 32px));
+  height: min(668px, calc(100vh - 32px));
 }
 .dialog.settings .dialog-body {
   display: flex;
@@ -2879,14 +3027,20 @@ mark.hit {
     width: auto;
     align-self: stretch;
     flex-direction: row;
-    flex-wrap: wrap;
-    overflow: visible;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overflow-y: hidden;
     border-right: 0;
     border-bottom: 1px solid var(--divider);
     padding: 0 0 8px;
     position: sticky;
     top: -2px;
     z-index: 1;
+  }
+  /* Fade the right edge only while nav items remain off-screen; at the end the selected pill stays whole. */
+  .settings-nav.fade-right {
+    mask-image: linear-gradient(to right, black calc(100% - 28px), transparent);
+    -webkit-mask-image: linear-gradient(to right, black calc(100% - 28px), transparent);
   }
   .settings-nav-item {
     width: auto;
@@ -2929,7 +3083,6 @@ mark.hit {
   pointer-events: none;
 }
 .ProseMirror.resize-cursor {
-  cursor: ew-resize;
   cursor: col-resize;
 }
 .ProseMirror .selectedCell:after {

@@ -36,10 +36,10 @@ namespace Clip.Host
             {
                 width = n.Width,
                 height = n.Height,
-                maxLines = n.MaxLines,
                 durationSec = Math.Clamp((int)Math.Round(n.DurationMs / 1000.0), 1, 10),
                 position = n.Position,
-                mainMonitorOnly = n.MainMonitorOnly
+                mainMonitorOnly = n.MainMonitorOnly,
+                enabled = n.Enabled
             };
             return startOnLogin => new
             {
@@ -121,9 +121,9 @@ namespace Clip.Host
             {
                 if (n.ValueKind != JsonValueKind.Object) throw new ArgumentException("notification must be an object");
                 var t = _cfg.Notification;
-                var before = (t.Width, t.Height, t.MaxLines, t.DurationMs, t.Position, t.MainMonitorOnly);
+                var before = (t.Width, t.Height, t.DurationMs, t.Position, t.MainMonitorOnly, t.Enabled);
                 ApplyNotification(n); // reads every field before it writes one, so a bad value changes nothing
-                Mark("notification", before != (t.Width, t.Height, t.MaxLines, t.DurationMs, t.Position, t.MainMonitorOnly));
+                Mark("notification", before != (t.Width, t.Height, t.DurationMs, t.Position, t.MainMonitorOnly, t.Enabled));
             }
 
             bool themeChanged = false;

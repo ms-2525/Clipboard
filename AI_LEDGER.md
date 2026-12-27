@@ -34,7 +34,7 @@
 - Paste orchestration and focus readiness — `Host\ClipHost.Actions.cs` (`PasteAsync`, `WriteClipboardAsync`, `FocusReadyAsync`; `IsWindow`/`BlockedByElevation` checked BEFORE the clipboard write, then rechecked after) — review only + e2e `paste-busy.spec.ts`.
 - Foreground target memory and paste focus guard — `Interop\ForegroundWatch.cs` (background validation, `Suggest`/`Target`) + `Core\PasteTargetWindow.cs` (`IsTaskbarOrOverflow`, `MayTakeFocusForPaste`) — `PasteTargetWindowTests`.
 - Shell visibility/background work — `UI\ShellWindow.xaml.cs` (`ShowShellNative`, `HideShell`) + `UI\ShellWindow.Events.cs` — review only.
-- Toast lifecycle/staleness/placement/warm-up — `UI\NotificationWindow*.cs` + `Core\ToastLayout.cs` + `Core\ToastEcho` (`Signature`, `MessageSignature`) + `App.V2.cs` (`WarmHidden` at `DispatcherPriority.Normal`, ahead of capture's `Background`) — `ToastEchoTests`, `ToastLayoutTests`.
+- Toast lifecycle/staleness/placement/size caps/warm-up — `UI\NotificationWindow*.cs` + `Core\ToastLayout.cs` (`Caps`, `SnapWithinCap`, `ImageBounds`) + `Core\ToastEcho` (`Signature`, `MessageSignature`) + `App.V2.cs` (`WarmHidden` at `DispatcherPriority.Normal`, ahead of capture's `Background`) — `ToastEchoTests`, `ToastLayoutTests`.
 - Full-body search and list row projection — `Core\ClipboardStore.Items.cs` (`ReadFtsMatches`, `ReadTailMatches`, `ItemListColumns`, `ReadListItem`) — `FtsTests`, `ReadOnlyQueriesTests`.
 - Corruption recovery file move — `Core\ClipboardStore.cs` (`Recover`, `MoveAside`, `MoveFileWithRetry`) — `CorruptRecoveryTests`.
 - Startup hint ownership — `App.V2.cs` (`_popupHotkeyOk`, `_shell.LoadFailed`, `_store.RecoveredFromCorruption`, `_showSignal`), `UI\ShellWindow.xaml.cs` (`LoadFailed`, `WindowChrome.Apply(this, topmost: true)`) — review only.
@@ -81,7 +81,9 @@
 - Use `ConfigureAwait(false)` / `Task.Run` to keep disk/DFS/Win32 waits off the UI thread; bounded waits for non-cancellable Win32 calls; `shortcut:` comments for known limits.
 - Tests: xUnit in `tests\Clip.Tests` links pure Core/Interop files directly (no WPF/WinRT dependencies); page behavior is Playwright e2e on the built `dist/index.html` (`?mock=1000`); visual checks need a fresh sub-agent screenshot pass.
 - Build owner deliverable with `build-release.cmd` → `dist\Clip.exe`; never overwrite a running owner exe or edit `%APPDATA%\Clip`.
+- Cursor/selection contract (page): buttons/links/clickable controls `cursor: pointer`; `button:disabled` `default`; menus, rows, chips, toolbar/header/footer chrome, dialogs' heads/feet, toasts, tooltips, popovers `cursor: default` + `user-select: none`; text inputs/editor content stay `text`/selectable; never use `cursor: context-menu`; `ShellWindow` sets `AllowExternalDrop="False"` so a read-only shell never shows a drop cursor. Enforced by `UI\web\e2e\cursor.spec.ts` + `rowmenu.spec.ts`.
 - Do not add animations/loading screens unless asked; loading cues are delayed and state-based.
+- Contrast (page tokens in `UI\web\src\styles.css` `:root` / `[data-theme='dark']`): text >= 4.5:1, control rest/focus edges >= 3:1 via `--control` / `--accent-text`; `--hairline`, `--line-soft`, `--divider` are decorative container lines only; `--accent` is button/logo fill, `--accent-text` is ink for links, counts, slider ranges, meters and state dots on light surfaces; the logo glyph uses theme-fixed `--logo-line`.
 
 ## Traps (what broke before — how to avoid it)
 - WPF `Window.Hide()` / animation clocks wait on the render thread and froze the UI for seconds — use raw `ShowWindow(SW_HIDE/SW_SHOW)` for shell/toast and frame-gated show for toasts.
@@ -95,6 +97,7 @@
 - Legacy CF_HDROP with `fWide=0` is in the system ANSI code page; decode into a `char[]` (a `StringBuilder` P/Invoke buffer stops at the first NUL and drops every path after the first). `FileDropCodec.ForPaste` rebuilds a malformed `FileDrop` and returns no formats for a pathless files row so paste fails instead of reporting success.
 - The plain hotkey reads text/files and its sequence inside one owned clipboard lock (delayed rendering by Excel/Word can bump the sequence during a read, so sampling before/after a WPF read would reject valid copies).
 - Toast work must never copy or parse a multi-MB body: `LargeClipPolicy.Shape` walks quoted cells allocation-free, `ToastEcho.Signature` is length + hash (images by `ImageHash`), and the signature check runs before any formatting.
+- `Notification.Width`/`Height` are hard maximums for every toast kind: `ToastLayout.Caps` clamps to the monitor and floors to whole physical pixels, `SnapWithinCap` never rounds above the cap, and image toasts use `ImageBounds` inside the same caps (a 1.8x image multiplier broke the setting; never reintroduce per-kind scaling). Settings Preview must send the full draft including `position` (`NotificationPreviewDraft`), and the dialog re-reads the live tray `enabled` toggle against its dirty baseline so Save cannot revert it.
 - Capture warnings are raised after `Captured` so the warning is the last card; a mid-session corruption notice is raised by `CaptureService` after that save's `Captured`/`Skipped` events (the store only bumps `RecoveryCount`, because raising from the store before the retry write let the capture toast overwrite the notice) and dispatched at `ContextIdle`; a startup corruption notice suppresses the `Ready` running hint. A failed move-aside leaves recovery pending and is retried on the next capture write; unrelated store writes before that retry can still hit the disposed connection (documented residual).
 - FTS5 word/prefix indexes cannot answer infix substrings ("udget" in "budget") or exact punctuation phrases, so `ReadFtsMatches` delegates to `ReadTailMatches`'s exact `clip_search_match` over all `item_bodies.text` (including short bodies and OCR text); FTS remains a safe prefilter only for symbol terms and only when `items_fts` exists. On open, rebuild an empty `items_fts` when `item_bodies` has rows (checked via the shadow `items_fts_docsize`, not the external-content view), or old rows stay missing from symbol prefiltered searches. `MoveAside` moves `-wal`/`-shm` before `clip.db` and rolls back already-moved suffixes on failure, so a held WAL can never strand a fresh db beside the old WAL.
 - Popup paste must never snatch focus after the user moved on: before hiding, proceed only when Clip or the exact intended target owns the foreground (a zero foreground aborts); `FocusReadyAsync` tolerates a transient zero and refuses to re-activate when a third app came to the front. Do not widen that guard to same-PID windows: Explorer/Excel share one PID across windows. The plain hotkey verifies its clipboard sequence inside the clipboard lock before every write attempt (so a newer copy is never overwritten during long retries) and again before Ctrl+V (so a copy during the wait is not pasted by mistake).
@@ -111,6 +114,7 @@
 - Compile zero warnings/errors — MSBuild — `dotnet build -c Release`.
 - Unit tests — xUnit — `dotnet test tests\Clip.Tests`.
 - Page types/build/e2e — tsc/Vite/Playwright — `cd UI\web; npm.cmd run typecheck; npm.cmd run build; npm.cmd run e2e`.
+- Cursor/selection contract — Playwright computed-style assertions — `UI\web\e2e\cursor.spec.ts`, `rowmenu.spec.ts`, `countmenu.spec.ts`.
 - No whitespace/conflict markers — git — `git diff --check`.
 - No hardcoded colors outside `UI\Themes\*.xaml` — review only (AGENTS gate gap).
 - No TODO/FIXME/stubs/Console.WriteLine — review only (AGENTS gate gap).
@@ -126,4 +130,4 @@
 4. `SaveEditor`, `Delete` undo snapshot and `BeginReOcr` load full bodies/images on the UI thread; no log evidence yet — move to queued worker reads when next touched.
 5. Bulk undo still calls `host.restore` once per clip sequentially (`App.tsx` `undoDelete`); a 740-text-clip undo took ~23 s on the 1,000-row mock. A bulk host restore path would remove the wait; currently re-entry is guarded by `lastDeleted.current = null` only after all calls finish.
 
-## Last verified: 2026-12-27
+## Last verified: 2026-12-28

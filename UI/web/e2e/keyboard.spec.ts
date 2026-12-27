@@ -243,9 +243,9 @@ test('the Settings preview and the known-limits note are on screen', async ({ pa
   await expect(page.locator('.dialog')).toHaveCount(1)
   // Sidebar lands on General; the limits note lives under About.
   await page.getByRole('button', { name: 'About' }).click()
-  await expect(page.getByText('Known limits')).toBeVisible()
+  await expect(page.getByText('Known limits', { exact: true })).toBeVisible()
   // G-03: at 900x700 each section must fit without a scroll; the limits note once pushed the sheet over.
-  for (const section of ['General', 'Capture', 'Appearance', 'Notifications', 'Storage', 'About']) {
+  for (const section of ['General', 'Appearance', 'Notifications', 'Storage', 'About']) {
     await page.getByRole('button', { name: section }).click()
     // The pane remounts per section (transition); measure only once the new section has committed.
     await expect(page.locator('.settings-pane .t-title')).toHaveText(section)
@@ -287,6 +287,7 @@ test('the Shortcuts section stacks one group below the other with room to read',
 
 test('arrow keys change time format, theme and zoom', async ({ page }) => {
   await page.locator('button[aria-label="Settings"]').click()
+  await page.getByRole('button', { name: 'Appearance' }).click()
   const time = page.getByRole('radiogroup', { name: 'Time format' })
   await time.getByRole('radio', { name: '24-hour' }).focus()
   await page.keyboard.press('ArrowRight')

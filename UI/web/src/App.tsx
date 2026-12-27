@@ -1781,7 +1781,6 @@ export default function App() {
             )}
             <span
               className="t-meta shown-count"
-              style={{ cursor: 'context-menu' }}
               title={activeSearch ? `${visible.length.toLocaleString()} of ${activeSearch.total.toLocaleString()} matches on screen · Right-click to delete shown` : `${tabCount.toLocaleString()} clips in ${tabLabel} · Right-click to delete shown`}
               onContextMenu={(event) => {
                 event.preventDefault()
@@ -1892,6 +1891,8 @@ export default function App() {
           if (!open) window.setTimeout(() => listRef.current?.focusSelected(), 50)
         }}
         settings={settings}
+        appName={init?.name}
+        appVersion={init?.version}
         onPreviewTheme={setTheme}
         onZoom={applyZoom}
         onSave={saveSettings}

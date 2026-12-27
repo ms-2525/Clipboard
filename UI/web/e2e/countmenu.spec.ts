@@ -21,6 +21,8 @@ test('count right-click menu fits in viewport', async ({ page }) => {
   const viewport = page.viewportSize()!
   expect(box!.x).toBeGreaterThanOrEqual(0)
   expect(box!.x + box!.width).toBeLessThanOrEqual(viewport.width + 1)
+  await expect(item).toHaveCSS('cursor', 'default')
+  await expect(item).toHaveCSS('user-select', 'none')
 })
 
 test('count menu deletes the shown clips after confirm', async ({ page }) => {

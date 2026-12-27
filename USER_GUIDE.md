@@ -267,10 +267,10 @@ sections down the left: **General**, **Shortcuts**, **Capture**, **Appearance**,
     grow. A short copy gets a narrow, short toast; a long one widens to the maximum, wraps,
     and shows as many whole lines as the height holds, ending in "…". A table shows whole rows
     with its columns lined up, and names its full size ("30 rows × 12 columns") on the last
-    line when not every row fits. Image copies preview large, up to 1.8x those maximums
-    (clamped to the monitor), so the picture stays recognizable.
+    line when not every row fits. Image copies shrink to fit those same maximums in proportion
+    (clamped to the monitor).
     **Preview** shows the real toast, where it will appear, with your current settings. Each click
-    shows the next case — short text, long text, then an image — so every limit can be judged.
+    shows the next case — short text, long text, a table, then an image — so every limit can be judged.
 - **Storage**
   - Everything lives in one storage file with a 1 GB guide, far above normal use (a full day of
     copying is a few MB). If it is ever crossed, Clip says so the next time the list opens and

@@ -8,7 +8,7 @@
  */
 import { createMockHost } from './mock'
 import { diag, elapsed, startDiag } from './diag'
-import { toSettings, type HostConfig, type HostSettings, type SaveConfigResult, type SettingsPatch } from './settings'
+import { toSettings, type HostConfig, type HostSettings, type NotificationPreviewDraft, type SaveConfigResult, type SettingsPatch } from './settings'
 
 export type ClipKind = 'text' | 'rich' | 'image' | 'files' | 'sheet'
 
@@ -70,7 +70,7 @@ export interface HostCounts {
   all?: number
 }
 
-export type { HostConfig, HostSettings, SettingsPatch, SaveConfigResult } from './settings'
+export type { HostConfig, HostSettings, SettingsPatch, SaveConfigResult, NotificationPreviewDraft } from './settings'
 export { toSettings } from './settings'
 
 interface EditorSaveResult {
@@ -89,6 +89,9 @@ export interface InitResult {
   tabs: HostTab[]
   config: HostSettings
   items: ClipItem[]
+  /** Assembly name and version of the running host (empty on an older host). */
+  name: string
+  version: string
 }
 export interface ItemsQuery {
   tabId?: number | null
@@ -191,7 +194,7 @@ export interface Host {
   reorderTabs(params: { order: number[] }): Promise<void>
   hide(): Promise<void>
   /** The draft is the Settings sliders as they stand, unsaved: applied to this one toast only. */
-  previewNotification(draft?: Partial<{ width: number; height: number; durationSec: number; mainMonitorOnly: boolean }>): Promise<{ shown: boolean }>
+  previewNotification(draft?: Partial<NotificationPreviewDraft>): Promise<{ shown: boolean }>
   exportClip(params: { id: number; format: string }): Promise<ExportResult>
   openInApp(params: { id: number }): Promise<OpenInAppResult>
   saveConfig(patch: SettingsPatch): Promise<SaveConfigResult>
@@ -349,12 +352,14 @@ class WebViewHost implements Host {
   }
 
   init = async (): Promise<InitResult> => {
-    const result = await this.send<{ counts?: Counts; tabs?: HostTab[]; config?: HostConfig; items?: ClipItem[] }>('init')
+    const result = await this.send<{ counts?: Counts; tabs?: HostTab[]; config?: HostConfig; items?: ClipItem[]; name?: string; version?: string }>('init')
     return {
       counts: result?.counts ?? {},
       tabs: (result?.tabs ?? []).map(normalizeTab),
       config: toSettings(result?.config),
       items: (result?.items ?? []).map(normalizeItem),
+      name: result?.name ?? '',
+      version: result?.version ?? '',
     }
   }
 
@@ -534,7 +539,7 @@ class WebViewHost implements Host {
   }
 
   /** Shows the real native toast at its real coordinates: the Settings preview. */
-  previewNotification = async (draft: Partial<{ width: number; height: number; durationSec: number; mainMonitorOnly: boolean }> = {}): Promise<{ shown: boolean }> => {
+  previewNotification = async (draft: Partial<NotificationPreviewDraft> = {}): Promise<{ shown: boolean }> => {
     const result = await this.send<{ shown?: boolean }>('previewNotification', draft)
     return { shown: result?.shown === true }
   }

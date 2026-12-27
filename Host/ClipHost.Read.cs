@@ -43,7 +43,9 @@ namespace Clip.Host
                         }
                         using (DiagLog.Step("reads", "init: first page (open read connection + rows + tags)", 50))
                             page = ReadPage(_dbPath, _pinnedTabId, maxItems, null, 0, 200, null, 0);
-                        return new { counts, tabs, config, items = page.Items };
+                        // Assembly name and version are the single product identity (Clip.csproj AssemblyName).
+                        var asm = typeof(ClipHost).Assembly.GetName();
+                        return new { counts, tabs, config, items = page.Items, name = asm.Name ?? "", version = asm.Version?.ToString(3) ?? "" };
                     }));
                     return;
                 }

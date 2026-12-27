@@ -23,7 +23,7 @@ export interface HostSettings {
   startOnLogin: boolean
   /** Diagnostic log on/off (also a tray tick); off stops the host's log threads and the page's collection. */
   diagnosticLogs: boolean
-  notification: { width: number; height: number; maxLines: number; durationSec: number; position: string; mainMonitorOnly: boolean }
+  notification: { width: number; height: number; durationSec: number; position: string; mainMonitorOnly: boolean; enabled: boolean }
 }
 
 /** Only the fields the dialog edits; the host clamps and validates them. */
@@ -49,6 +49,15 @@ export interface SaveConfigResult {
   hotkeyError?: string | null
 }
 
+/** Draft notification controls applied to one Settings preview toast; never saved. */
+export interface NotificationPreviewDraft {
+  width: number
+  height: number
+  durationSec: number
+  position: string
+  mainMonitorOnly: boolean
+}
+
 /** Host config → a complete settings object; fields a build does not send keep their defaults. */
 export function toSettings(config: HostConfig | null | undefined): HostSettings {
   const n = (config?.notification ?? {}) as Partial<HostSettings['notification']>
@@ -72,7 +81,6 @@ export function toSettings(config: HostConfig | null | undefined): HostSettings 
     notification: {
       width: typeof n.width === 'number' ? n.width : 420,
       height: typeof n.height === 'number' ? n.height : 160,
-      maxLines: typeof n.maxLines === 'number' ? n.maxLines : 3,
       durationSec: (() => {
         const raw = n as { durationSec?: unknown; durationMs?: unknown }
         if (typeof raw.durationSec === 'number' && Number.isFinite(raw.durationSec))
@@ -83,6 +91,7 @@ export function toSettings(config: HostConfig | null | undefined): HostSettings 
       })(),
       position: typeof n.position === 'string' ? n.position : 'bottom-right',
       mainMonitorOnly: n.mainMonitorOnly === true,
+      enabled: n.enabled !== false,
     },
   }
 }

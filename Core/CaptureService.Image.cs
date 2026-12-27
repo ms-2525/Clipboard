@@ -18,8 +18,8 @@ namespace Clip.Core
         // a few MB as PNG. Bound it by the largest allowed pixel grid (32 bpp) plus header slack instead.
         const long MaxRawDibBytes = 50_000_000L * 4 + 1_048_576;
         const int ThumbMaxPx = 96;
-        // Toast preview size, larger side in pixels: the image toast box is ~756 DIP (1.8x), so 1600 stays sharp to 200 % DPI.
-        const int ToastMaxPx = 1600;
+        // Toast preview size, larger side in pixels: covers the 900 DIP maximum toast width at 200 % DPI (1800 px).
+        const int ToastMaxPx = 1800;
 
         /// <summary>An over-limit size rounded up to one decimal, so 15,728,641 bytes never reads "15 MB, over the 15 MB limit".</summary>
         string MegabytesUp(long bytes) => (Math.Ceiling(bytes / BytesPerMb * 10) / 10).ToString("0.#");

@@ -75,12 +75,15 @@ rem ---- 4. publish the self-contained exe -------------------------------------
 echo Building Clip - this takes a minute...
 echo.
 dotnet publish Clip.csproj -c Release -r win-x64 --self-contained true ^
-    -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=none ^
+    -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true ^
+    -p:EnableCompressionInSingleFile=true -p:DebugType=none ^
     -o dist
 if errorlevel 1 goto failed
 
 for %%F in ("%~dp0dist\Clip.exe") do set exesize=%%~zF
-findstr /M /C:"clip.assets.web/index.html" "%~dp0dist\Clip.exe" >nul
+rem Compression hides plain strings in the exe, so verify the exact DLL packed into it.
+set "packed=%~dp0bin\Release\net10.0-windows10.0.19041.0\win-x64\Clip.dll"
+findstr /M /C:"clip.assets.web/index.html" "%packed%" >nul
 if errorlevel 1 (
     echo ERROR: the published exe does not contain the web page. Nothing was started.
     echo Fix the embed in Clip.csproj, then run this script again.
@@ -89,7 +92,7 @@ if errorlevel 1 (
 )
 rem The marker above exists in EVERY build. The stamp is what proves this exe has THIS page; a stale
 rem page used to pass the name-only check and ship an old UI.
-findstr /M /C:"clip-build content=%buildstamp%" "%~dp0dist\Clip.exe" >nul
+findstr /M /C:"clip-build content=%buildstamp%" "%packed%" >nul
 if errorlevel 1 goto stampmismatch
 echo Embedded page build: %buildstamp%
 echo.

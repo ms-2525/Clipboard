@@ -134,6 +134,9 @@ namespace Clip
                     }, CaptureService.ToastPreview(png));
                 }
             }, message => _notif?.ShowMessage(message));
+            // Both windows are topmost; activating the shell raises it above a toast still on screen.
+            // Re-raise the toast after activation so a notification is never buried behind the main window.
+            _shell.Activated += (s, e) => Dispatcher.BeginInvoke(new Action(() => _notif?.RaiseIfOnScreen()));
             _shell.ExitRequested += ExitV2;
             _shell.Closed += (s, e) =>
             {

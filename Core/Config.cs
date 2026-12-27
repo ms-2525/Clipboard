@@ -122,7 +122,6 @@ namespace Clip.Core
             public int OffsetY { get; set; } = 16;
             public bool ShowApp { get; set; } = true;
             public bool ShowTime { get; set; } = true;
-            public int MaxLines { get; set; } = 3;
             /// <summary>
             /// Where the toast appears. False (default): the screen the capture came from — the monitor of the
             /// app the user copied from, so a toast never pulls the eye to another display. True: always the
@@ -192,7 +191,6 @@ namespace Clip.Core
             var n = cfg.Notification;
             n.Width = Math.Clamp(n.Width, 240, 900);
             n.Height = Math.Clamp(n.Height, 60, 700);
-            n.MaxLines = Math.Clamp(n.MaxLines, 1, 10);
             n.DurationMs = Math.Clamp(n.DurationMs, 1000, 10_000);
             n.OffsetX = Math.Clamp(n.OffsetX, 0, 1000);
             n.OffsetY = Math.Clamp(n.OffsetY, 0, 1000);
