@@ -69,7 +69,7 @@
 - Shell visibility state `_shown` + `_warming` lives in `UI\ShellWindow` and is the only source for hidden timers (`ArmHiddenReset`, `ArmLowMemory`).
 - Paste busy state and landed-check timer live in `Host\ClipHost.Actions.cs` (UI thread); page `pasteInFlight` prevents duplicate Enter.
 - Ephemeral UI state (search text, dialog drafts, hover, selection per tab) lives in `UI\web\src\App.tsx` and its hooks; never persisted unless sent through `saveConfig`.
-- Logs/persistence privacy: diagnostics log timings/counts/format names/window titles only where legacy diagnostics do; never include clip bodies.
+- Logs/persistence privacy: diagnostics log timings/counts/format names/app names only — never clip bodies or window titles; never include clip bodies.
 
 ## Known conventions (naming, styling, folder structure, tests)
 - Smallest complete diff; reuse sibling patterns; delete replaced code in the same change; never weaken tests; never swallow errors without a one-line why-comment.

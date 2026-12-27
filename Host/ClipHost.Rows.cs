@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Linq;
 using Microsoft.Data.Sqlite;
 using Clip.Core;
@@ -23,18 +22,6 @@ namespace Clip.Host
             cmd.CommandText = "SELECT text FROM item_bodies WHERE item_id = $id";
             cmd.Parameters.AddWithValue("$id", id);
             return cmd.ExecuteScalar() as string;
-        }
-
-        internal static (string html, string rtf) ReadRichAt(string dbPath, long id)
-        {
-            using var conn = OpenRead(dbPath);
-            using var cmd = conn.CreateCommand();
-            cmd.CommandText = "SELECT html, rtf FROM item_bodies WHERE item_id = $id";
-            cmd.Parameters.AddWithValue("$id", id);
-            using var r = cmd.ExecuteReader();
-            return r.Read()
-                ? (r.IsDBNull(0) ? null : r.GetString(0), r.IsDBNull(1) ? null : r.GetString(1))
-                : (null, null);
         }
 
         /// <summary>One cached picture per id, at most about 24 MB; the list asks for the same rows again on every tab switch.</summary>
@@ -192,7 +179,7 @@ FROM items i LEFT JOIN item_bodies b ON b.item_id = i.id WHERE i.id IN ({string.
                     if (!_metaFailureLogged)
                     {
                         _metaFailureLogged = true;
-                        Trace.WriteLine("Clip: item metadata failed; badges are partial for this reply. " + ex.Message);
+                        DiagLog.Write("meta", "item metadata failed; badges are partial for this reply: " + ex.GetType().Name);
                     }
                     return map;
                 }

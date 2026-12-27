@@ -70,13 +70,6 @@ namespace Clip.Interop
             return NativeMethods.GetClipboardSequenceNumber();
         }
 
-        /// <summary>Global-hotkey plain paste: write the text, then the chord, in one call.</summary>
-        public static uint CopyAndPastePlain(ClipboardItem item)
-        {
-            WriteClipboard(item, plain: true);
-            return SendPaste();
-        }
-
         /// <summary>BITMAPINFOHEADER(40) + 24-bpp BGR rows, 4-byte stride, bottom-up, alpha composited over white.</summary>
         internal static byte[] BuildDib(byte[] png)
         {

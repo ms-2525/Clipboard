@@ -621,15 +621,15 @@ namespace Clip.Host
             later.Start();
         }
 
-        /// <summary>"process: title" of a window, for the log only.</summary>
+        /// <summary>App name of a window, for the log only — window titles can hold document names, so they stay out of diag.log.</summary>
         static string Describe(IntPtr hwnd)
         {
             if (hwnd == IntPtr.Zero) return "(none)";
             var sb = new StringBuilder(256);
             NativeMethods.GetWindowText(hwnd, sb, sb.Capacity);
             NativeMethods.GetWindowThreadProcessId(hwnd, out uint pid);
-            var (app, title) = ForegroundApp.Attribute(sb.ToString(), pid, Environment.ProcessId);
-            return $"{app}: {title}";
+            var (app, _) = ForegroundApp.Attribute(sb.ToString(), pid, Environment.ProcessId);
+            return app;
         }
 
         static string FocusError(IntPtr target)

@@ -48,6 +48,11 @@
                       LogicalName="clip.assets.web/%(RecursiveDir)%(Filename)%(Extension)" />
   </ItemGroup>
 
+  <!-- Publishing must never silently ship the fallback page: fail loud when the web bundle is missing. -->
+  <Target Name="RequireWebBundleOnPublish" BeforeTargets="Publish">
+    <Error Condition="!Exists('UI\web\dist\index.html')" Text="UI\web\dist\index.html is missing — run npm run build in UI\web first (build-release.cmd does this)." />
+  </Target>
+
   <ItemGroup>
     <PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.0" />
     <PackageReference Include="H.NotifyIcon.Wpf" Version="2.4.1" />

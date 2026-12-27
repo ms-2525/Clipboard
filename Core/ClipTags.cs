@@ -303,12 +303,12 @@ namespace Clip.Core
             if (formats != null)
             {
                 for (int i = 0; i < formats.Count; i++)
-                    ScanFormat(formats[i], ref fileDrop, ref spreadsheet);
+                    ClipExport.ScanFormat(formats[i], ref fileDrop, ref spreadsheet);
             }
             else if (item.Formats != null)
             {
                 foreach (var format in item.Formats)
-                    ScanFormat(format.Item1, ref fileDrop, ref spreadsheet);
+                    ClipExport.ScanFormat(format.Item1, ref fileDrop, ref spreadsheet);
             }
 
             if (fileDrop) tags = Add(tags, "files");
@@ -343,19 +343,6 @@ namespace Clip.Core
             }
 
             return Result(tags);
-        }
-
-        static void ScanFormat(string name, ref bool fileDrop, ref bool spreadsheet)
-        {
-            if (string.IsNullOrEmpty(name)) return;
-            if (name.Equals("FileDrop", StringComparison.OrdinalIgnoreCase) ||
-                name.Equals("CF_HDROP", StringComparison.OrdinalIgnoreCase))
-                fileDrop = true;
-            else if (name.Equals("Biff12", StringComparison.OrdinalIgnoreCase) ||
-                     name.Equals("Biff8", StringComparison.OrdinalIgnoreCase) ||
-                     name.Equals("Biff5", StringComparison.OrdinalIgnoreCase) ||
-                     name.Equals("XML Spreadsheet", StringComparison.OrdinalIgnoreCase))
-                spreadsheet = true;
         }
 
         static bool IsSingleUrl(string text)

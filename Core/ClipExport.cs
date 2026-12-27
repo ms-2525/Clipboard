@@ -89,7 +89,8 @@ namespace Clip.Core
             return spreadsheet ? ClipExportKind.Spreadsheet : ClipExportKind.Text;
         }
 
-        static void ScanFormat(string name, ref bool fileDrop, ref bool spreadsheet)
+        // One home for format-name scanning: ClipTags classification shares this too.
+        internal static void ScanFormat(string name, ref bool fileDrop, ref bool spreadsheet)
         {
             if (string.IsNullOrEmpty(name)) return;
             if (name.Equals("FileDrop", StringComparison.OrdinalIgnoreCase) ||
