@@ -20,6 +20,23 @@ test('Cancel backs out without exiting and keeps Settings open', async ({ page }
   expect(await exits(page)).toBe(0)
 })
 
+test('Esc in the Exit confirm cancels only the confirm, Settings stays open', async ({ page }) => {
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('button', { name: 'Exit Clip…' })).toBeVisible()
+  await expect(page.getByRole('dialog')).toBeVisible()
+  expect(await exits(page)).toBe(0)
+})
+
+test('Esc in the Clear history confirm cancels only the confirm, Settings stays open', async ({ page }) => {
+  await page.getByRole('group', { name: 'Exit Clip' }).getByRole('button', { name: 'Cancel' }).click()
+  await page.getByRole('button', { name: 'Storage' }).click()
+  await page.getByRole('button', { name: 'Clear…' }).click()
+  await expect(page.getByRole('button', { name: 'Delete clips' })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('button', { name: 'Clear…' })).toBeVisible()
+  await expect(page.getByRole('dialog')).toBeVisible()
+})
+
 test('Exit without saving exits once', async ({ page }) => {
   await page.getByRole('button', { name: 'Exit without saving' }).click()
   await expect.poll(() => exits(page)).toBe(1)

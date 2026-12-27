@@ -305,7 +305,15 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
           className="dialog settings"
           aria-describedby="settings-desc"
           aria-modal="true"
-          onEscapeKeyDown={stopDialogEscape}
+          onEscapeKeyDown={(event) => {
+            stopDialogEscape(event)
+            // One Esc, one layer: an inline confirm takes the first Esc, Settings stays open.
+            if (confirmClear || confirmExit) {
+              event.preventDefault()
+              setConfirmClear(false)
+              setConfirmExit(false)
+            }
+          }}
           onCloseAutoFocus={(event) => {
             // Radix restores focus to a Dialog.Trigger; this dialog has none, so name the button.
             event.preventDefault()

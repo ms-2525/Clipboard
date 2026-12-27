@@ -390,7 +390,9 @@ export function EditorOverlay({ clip, timeFormat, getItem, getItemPreview, getIm
       setError('Large clips open as a read-only preview. Use Open in app to see all of it. Paste still pastes everything.')
       return false
     }
-    if (!dirty) return true
+    // Compare the live document with the baseline, not the dirty flag: right after Re-read
+    // the flag can lag one render behind setContent, and a Ctrl+S in that window must save.
+    if (editor.getHTML() === baseline.current) return true
     const html = editor.getHTML()
     const text = bodyTextOf(editor)
     if (!text.trim()) {
