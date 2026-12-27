@@ -5,6 +5,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Threading;
 using Clip.Core;
@@ -201,9 +202,11 @@ namespace Clip.Host
                 SuppressCapture?.Invoke(seq);
                 DiagLog.Write("paste", $"clipboard written (sequence {seq}) {DiagLog.Ms(begun)} ms since Enter");
 
-                // The clipboard write can wait seconds behind a busy owner: if the user moved to another app (or
-                // hid Clip) meanwhile, never drag the old target back and paste into it.
-                if (!IsClipWindow(NativeMethods.GetForegroundWindow()))
+                // The clipboard write can wait seconds behind a busy owner: if the user moved to another app
+                // meanwhile, never drag the old target back and paste into it. Already being in the intended
+                // target app is fine: no focus steal is needed. A zero foreground aborts like before.
+                IntPtr front = NativeMethods.GetForegroundWindow();
+                if (!PasteTargetWindow.MayTakeFocusForPaste(IsClipWindow(front), front == target))
                 {
                     string moved = "Clip did not paste because the app changed while it was getting ready." + OnClipboardNote;
                     DiagLog.Write("paste", $"ABORTED before hide: the foreground is no longer Clip ({DiagLog.Ms(begun)} ms since Enter)");
@@ -487,22 +490,47 @@ namespace Clip.Host
                 uint readSeq = 0;
                 string text = await ClipboardFormats.OnWriterAsync(() =>
                 {
-                    // Over the history text limit: refuse before GetText copies hundreds of MB from Excel.
-                    if (LargeClipPolicy.IsTooLargePeek(ClipboardFormats.PeekUnicodeTextBytes(), _cfg.MaxTextBytes))
+                    // Read under one owned clipboard lock: while we hold it no other app can replace the clip,
+                    // and the version is sampled after any delayed render our own read triggered, so the
+                    // text and readSeq belong together without rejecting Excel/Word delayed-render copies.
+                    string t = null;
+                    for (int attempt = 0; ; attempt++)
                     {
-                        refusal = "Nothing was pasted: this clipboard text is too large to paste as plain text.";
-                        return null;
+                        if (!ClipboardFormats.TryOpen())
+                        {
+                            if (attempt >= 19)
+                            {
+                                refusal = "Nothing was pasted: the clipboard stayed busy. Try again.";
+                                return null;
+                            }
+                            Thread.Sleep(50);
+                            continue;
+                        }
+                        try
+                        {
+                            // Over the history text limit: refuse before ReadTextOpen copies hundreds of MB from Excel.
+                            if (LargeClipPolicy.IsTooLargePeek(ClipboardFormats.SizeOpen(13), _cfg.MaxTextBytes))
+                            {
+                                refusal = "Nothing was pasted: this clipboard text is too large to paste as plain text.";
+                                return null;
+                            }
+                            t = ClipboardFormats.ReadTextOpen();
+                            // A file copied in Explorer has no text: paste its path(s), same join as the stored "files" row.
+                            if (string.IsNullOrEmpty(t))
+                            {
+                                var files = ClipboardFormats.ReadFilesOpen();
+                                if (files != null) t = string.Join(Environment.NewLine, files);
+                            }
+                            readSeq = ClipboardFormats.SequenceNumber();
+                        }
+                        finally { ClipboardFormats.Close(); }
+                        break;
                     }
-                    string t = System.Windows.Clipboard.GetText();
-                    // A file copied in Explorer has no text: paste its path(s), same join as the stored "files" row.
-                    if (string.IsNullOrEmpty(t) && System.Windows.Clipboard.ContainsFileDropList())
-                        t = string.Join(Environment.NewLine, System.Windows.Clipboard.GetFileDropList().Cast<string>());
                     if (string.IsNullOrEmpty(t))
                     {
                         refusal = "Nothing was pasted: the clipboard has no text or files.";
                         return null;
                     }
-                    readSeq = ClipboardFormats.SequenceNumber();
                     return t;
                 });
                 if (text == null) { if (refusal != null) PlainFail(refusal); return; }
@@ -551,9 +579,10 @@ namespace Clip.Host
             catch (Exception ex)
             {
                 DiagLog.Write("plainhotkey", $"FAILED: {ex.GetType().Name}: {ex.Message}");
-                PlainFail(written
+                string reason = written
                     ? "Could not finish the plain-text paste. The text is on the clipboard: press Ctrl+V in that app."
-                    : "Could not paste as plain text: the clipboard stayed busy. Try again.");
+                    : ex is InvalidOperationException ? ex.Message : "Could not paste as plain text. Try again.";
+                PlainFail(reason);
             }
             finally { ClipboardPriority.EndWrite(); }
         }

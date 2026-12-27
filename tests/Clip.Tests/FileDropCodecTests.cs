@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text;
 using Clip.Core;
 using Xunit;
 
@@ -30,6 +32,34 @@ namespace Clip.Tests
             raw[0] = 4; // pFiles before the header
             Assert.Null(FileDropCodec.Decode(raw));
         }
+
+        [Fact]
+        public void Decode_LegacyNonWideFileDropUsesAnsiBytesAndKeepsEveryPath()
+        {
+            var first = Encoding.ASCII.GetBytes("C:\\caf").Concat(new byte[] { 0xE9 })
+                .Concat(Encoding.ASCII.GetBytes(".txt\0")).ToArray();
+            var second = Encoding.ASCII.GetBytes("D:\\two.txt\0\0");
+            var payload = first.Concat(second).ToArray();
+            var raw = new byte[20 + payload.Length];
+            BitConverter.GetBytes(20).CopyTo(raw, 0); // pFiles
+            BitConverter.GetBytes(0).CopyTo(raw, 16); // fWide = 0 (ANSI)
+            payload.CopyTo(raw, 20);
+
+            var expectedFirst = "C:\\caf" + Ansi(new byte[] { 0xE9 }) + ".txt";
+            Assert.Equal(new[] { expectedFirst, "D:\\two.txt" }, FileDropCodec.Decode(raw));
+        }
+
+        static string Ansi(byte[] bytes)
+        {
+            int n = MultiByteToWideChar(0, 0, bytes, bytes.Length, null, 0);
+            var buf = new char[n];
+            MultiByteToWideChar(0, 0, bytes, bytes.Length, buf, n);
+            return new string(buf, 0, n);
+        }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        static extern int MultiByteToWideChar(uint codePage, uint flags, byte[] multiByteStr, int cbMultiByte,
+            [Out] char[] wideCharStr, int cchWideChar);
 
         [Fact]
         public void ForPaste_KeepsSnapshottedFormats_AndForcesCopyInsteadOfMove()
@@ -81,6 +111,33 @@ namespace Clip.Tests
         {
             var item = new ClipboardItem { Kind = "files", Uris = "", Text = "", Formats = null };
             Assert.Empty(FileDropCodec.ForPaste(item));
+        }
+
+        [Fact]
+        public void ForPaste_RebuildsMalformedSnapshotDropAndRefusesPathlessDrop()
+        {
+            var withPaths = new ClipboardItem
+            {
+                Kind = "files",
+                Uris = "C:\\one.txt\r\nC:\\two.txt",
+                Formats = new List<(string fmt, byte[] bytes)>
+                {
+                    ("Preferred DropEffect", BitConverter.GetBytes(1u)),
+                    ("FileDrop", new byte[4])
+                }
+            };
+            var rebuilt = FileDropCodec.ForPaste(withPaths);
+            Assert.Equal(new[] { "FileDrop", "Preferred DropEffect" }, rebuilt.Select(f => f.fmt));
+            Assert.Equal(new[] { @"C:\one.txt", @"C:\two.txt" }, FileDropCodec.Decode(rebuilt[0].bytes));
+
+            var pathless = new ClipboardItem
+            {
+                Kind = "files",
+                Uris = "",
+                Text = "",
+                Formats = new List<(string fmt, byte[] bytes)> { ("Preferred DropEffect", BitConverter.GetBytes(2u)) }
+            };
+            Assert.Empty(FileDropCodec.ForPaste(pathless));
         }
 
         [Fact]

@@ -26,7 +26,6 @@ namespace Clip.UI
         // The narrowest a short toast can get; content decides between this and the configured cap.
         const double ToastMinWidth = 240;
 
-
         readonly Config _cfg;
         readonly DispatcherTimer _timer;
         int _generation;
@@ -109,8 +108,7 @@ namespace Clip.UI
                 : "";
             Time.Visibility = n.ShowTime ? Visibility.Visible : Visibility.Collapsed;
 
-            ThumbImg.Source = null;
-            ThumbImg.Visibility = Visibility.Collapsed;
+            ThumbImg.Source = null; ThumbImg.Visibility = Visibility.Collapsed;
             Body.Visibility = Visibility.Visible;
             // A resource reference, not a resolved brush: a theme swap while the toast is up must re-colour it.
             Body.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "Fg75");
@@ -193,8 +191,7 @@ namespace Clip.UI
             AppName.Text = Assembly.GetEntryAssembly().GetName().Name;
             AppName.Visibility = n.ShowApp ? Visibility.Visible : Visibility.Collapsed;
             Time.Visibility = Visibility.Collapsed;
-            ThumbImg.Source = null;
-            ThumbImg.Visibility = Visibility.Collapsed;
+            ThumbImg.Source = null; ThumbImg.Visibility = Visibility.Collapsed;
             Body.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "Fg75");
             Body.FontFamily = new FontFamily("Segoe UI"); // not Sora: blotchy at toast sizes (see XAML note) // the toast is reused: never inherit a grid face
             Body.TextWrapping = TextWrapping.Wrap; // the toast is reused: never inherit a grid's no-wrap
@@ -214,9 +211,8 @@ namespace Clip.UI
         /// up and the whole app frozen. The window is shown only after WPF has rendered a frame with this
         /// toast's own content, so a frozen render thread can never leave an empty rectangle on screen.
         /// </summary>
-        static MonitorPlacement.Monitor ResolveTarget(Config cfg) => cfg.Notification.MainMonitorOnly
-            ? MonitorPlacement.Primary()
-            : MonitorPlacement.Active();
+        static MonitorPlacement.Monitor ResolveTarget(Config cfg) =>
+            cfg.Notification.MainMonitorOnly ? MonitorPlacement.Primary() : MonitorPlacement.Active();
 
         MonitorPlacement.Monitor ResolveTarget() => ResolveTarget(_cfg);
 
@@ -346,7 +342,11 @@ namespace Clip.UI
 
         void OnDismissTick(object sender, EventArgs e)
         {
-            if (ToastEcho.StaleDismiss(_armedGeneration, _generation)) return;
+            if (ToastEcho.StaleDismiss(_armedGeneration, _generation))
+            {
+                _timer.Stop(); // a stale tick must not keep firing; the pending presentation re-arms it after rendering
+                return;
+            }
             DismissNow();
         }
 

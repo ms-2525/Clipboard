@@ -46,6 +46,9 @@ namespace Clip.Interop
                 // must throw so the caller's retry loop writes the rich formats again, never a plain downgrade.
                 // Files always re-offer CF_HDROP and a copy effect (older rows have text only; cut clips stay copies).
                 var formats = item.Kind == "files" ? FileDropCodec.ForPaste(item) : item.Formats;
+                // A corrupt/empty files row can never be built into a payload: fail now, never retry for 8 s.
+                if (formats == null || formats.Count == 0)
+                    throw new InvalidOperationException("This file list is missing from the clip and cannot be pasted.");
                 var state = ClipboardFormats.Restore(formats);
                 if (ClipboardWriteRule.FallBackToText(state) && !string.IsNullOrEmpty(item.Text))
                     state = ClipboardFormats.WriteText(item.Text);
@@ -67,11 +70,15 @@ namespace Clip.Interop
             return Written(ClipboardFormats.WriteText(item?.Text ?? string.Empty));
         }
 
-        /// <summary>Refuses when the write did not land: injecting then would paste whatever the clipboard held before.</summary>
+        /// <summary>
+        /// Refuses when the write did not land: injecting then would paste whatever the clipboard held before.
+        /// Busy and a post-open failure are retryable within the write budget; missing payloads were refused
+        /// before the clipboard was touched, so they fail immediately with their own message.
+        /// </summary>
         static uint Written(ClipboardWriteState state)
         {
             if (!ClipboardWriteRule.Succeeded(state)) throw new InvalidOperationException(ClipboardWriteError);
-            return NativeMethods.GetClipboardSequenceNumber();
+            return ClipboardFormats.LastWriteSequence;
         }
 
         /// <summary>BITMAPINFOHEADER(40) + 24-bpp BGR rows, 4-byte stride, bottom-up, alpha composited over white.</summary>

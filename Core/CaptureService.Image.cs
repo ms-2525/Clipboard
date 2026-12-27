@@ -18,6 +18,9 @@ namespace Clip.Core
         // Toast preview size, larger side in pixels: the image toast box is ~756 DIP (1.8x), so 1600 stays sharp to 200 % DPI.
         const int ToastMaxPx = 1600;
 
+        /// <summary>An over-limit size rounded up to one decimal, so 15,728,641 bytes never reads "15 MB, over the 15 MB limit".</summary>
+        string MegabytesUp(long bytes) => (Math.Ceiling(bytes / BytesPerMb * 10) / 10).ToString("0.#");
+
         /// <summary>
         /// Inside the open clipboard session: PNG, else CF_DIB, else CF_DIBV5 as a .bmp image, copied out and nothing else.
         /// A lower choice is sized only when the higher ones are absent, so an unused format is not rendered.
@@ -32,7 +35,7 @@ namespace Clip.Core
             {
                 if (png > _cfg.MaxImageBytes)
                 {
-                    Skipped?.Invoke($"This image was not saved: it is {Megabytes(png)} MB, over the {Megabytes(_cfg.MaxImageBytes)} MB limit.");
+                    Skipped?.Invoke($"This image was not saved: it is {MegabytesUp(png)} MB, over the {Megabytes(_cfg.MaxImageBytes)} MB limit.");
                     return null;
                 }
                 var bytes = ClipboardFormats.ReadOpen(ClipboardFormats.PngId());
@@ -44,6 +47,12 @@ namespace Clip.Core
             if (v5 > 0) ClipboardFormats.Note(seen, "DeviceIndependentBitmapV5", v5);
             var choice = ImageChoice.Choose(0, dib, v5);
             if (choice == ChosenImage.None) return null; // intentional: the clipboard holds no image
+            long declared = choice == ChosenImage.Dib ? dib : v5;
+            if (declared > _cfg.MaxImageBytes)
+            {
+                Skipped?.Invoke($"This image was not saved: it is {MegabytesUp(declared)} MB, over the {Megabytes(_cfg.MaxImageBytes)} MB limit.");
+                return null;
+            }
             var raw = ClipboardFormats.ReadOpen(choice == ChosenImage.Dib ? ClipboardFormats.DibId : ClipboardFormats.DibV5Id);
             if (!DibFile.TryDimensions(raw, out int w, out int h)) { Skipped?.Invoke("This image was not saved: it could not be read. Copy it again."); return null; }
             if (w > MaxDimension || h > MaxDimension || (long)w * h > MaxPixels) { Skipped?.Invoke("This image was not saved: it has too many pixels."); return null; }
@@ -69,7 +78,7 @@ namespace Clip.Core
                 png = EncodePng(src);
                 if (!WithinLimit(png, _cfg.MaxImageBytes))
                 {
-                    Skipped?.Invoke($"This image was not saved: it is {Megabytes(png?.Length ?? 0)} MB, over the {Megabytes(_cfg.MaxImageBytes)} MB limit.");
+                    Skipped?.Invoke($"This image was not saved: it is {MegabytesUp(png?.Length ?? 0)} MB, over the {Megabytes(_cfg.MaxImageBytes)} MB limit.");
                     return null;
                 }
             }

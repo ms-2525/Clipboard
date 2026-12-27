@@ -42,6 +42,9 @@ namespace Clip.Core
         /// <summary>A copy was deliberately not stored; the text says why and always says it was NOT saved.</summary>
         public event Action<string> Skipped;
 
+        /// <summary>A mid-session database recovery finished; always raised after Captured/Skipped for that save.</summary>
+        public event Action CorruptionRecovered;
+
         const int DebounceMs = 100;
         const double BytesPerMb = 1048576.0;
 
@@ -182,10 +185,25 @@ namespace Clip.Core
                 if (text != null) ClipboardFormats.Note(seen, "UnicodeText", Encoding.Unicode.GetByteCount(text));
                 // Length checks run BEFORE Trim: Trim copies a 5 MB range just to test emptiness.
                 if (!string.IsNullOrEmpty(text) && LargeClipPolicy.IsTooLarge(text, _cfg.MaxTextBytes)) { Skipped?.Invoke(TooLarge()); return; }
-                // Whitespace-only (e.g. a blank Excel cell, which also carries a cell picture): no history row at all.
-                if (!string.IsNullOrEmpty(text) && text.Length < 1000 && text.Trim().Length == 0) return;
+                // Whitespace-only (e.g. a blank Excel cell, which also carries a cell picture) is not a text row,
+                // but its image/files payload must still be captured instead of dropping the whole copy.
+                bool blankText = !string.IsNullOrEmpty(text) && text.Length < 1000 && text.Trim().Length == 0;
                 // Text below MinTextLength counts as no text, so a file list or image copied with it is still captured.
-                bool hasText = !string.IsNullOrEmpty(text) && !(text.Length < 1000 && text.Trim().Length < _cfg.MinTextLength);
+                bool hasText = !string.IsNullOrEmpty(text) && !blankText && !(text.Length < 1000 && text.Trim().Length < _cfg.MinTextLength);
+
+                // One retry narrows the yield race: SnapshotOpen can abort because WriteWaiting briefly turned true
+                // and cleared before DeferForWrite re-checked, while we still hold the clipboard open.
+                List<(string fmt, byte[] bytes)> SnapshotWithRetry(List<string> dropList)
+                {
+                    for (int tries = 0; tries < 2; tries++)
+                    {
+                        var snap = ClipboardFormats.SnapshotOpen(_cfg.MaxItemBytes, dropList, _cfg.IgnoreFormats, seen,
+                            () => ClipboardPriority.WriteWaiting || Superseded(generation));
+                        if (snap != null) return snap;
+                        if (Superseded(generation) || ClipboardPriority.WriteWaiting) return null;
+                    }
+                    return null;
+                }
 
                 if (hasText)
                 {
@@ -201,8 +219,7 @@ namespace Clip.Core
                         dropped = new List<string>();
                         // One pass: HTML and RTF come out of the same snapshot instead of a second render.
                         // Null means a paste started waiting: yield the clipboard now rather than finish for seconds.
-                        item.Formats = ClipboardFormats.SnapshotOpen(_cfg.MaxItemBytes, dropped, _cfg.IgnoreFormats, seen,
-                            () => ClipboardPriority.WriteWaiting || Superseded(generation));
+                        item.Formats = SnapshotWithRetry(dropped);
                         if (item.Formats == null)
                         {
                             if (DeferForWrite()) return;
@@ -227,8 +244,7 @@ namespace Clip.Core
                         // Snapshot the file payload too (CF_HDROP + Explorer's formats) so paste puts files back on the
                         // clipboard, not just their paths. The text branch already does the same one-pass snapshot.
                         dropped = new List<string>();
-                        item.Formats = ClipboardFormats.SnapshotOpen(_cfg.MaxItemBytes, dropped, _cfg.IgnoreFormats, seen,
-                            () => ClipboardPriority.WriteWaiting || Superseded(generation));
+                        item.Formats = SnapshotWithRetry(dropped);
                         if (item.Formats == null)
                         {
                             if (DeferForWrite()) return;
@@ -297,10 +313,14 @@ namespace Clip.Core
         /// <summary>Write + toast hand-off, all on the capture thread; the store takes its own lock.</summary>
         void Save(ClipboardItem item, BitmapSource toastImage, List<string> dropped)
         {
-            if (dropped != null && dropped.Count > 0)
-                Skipped?.Invoke($"Part of this copy was not saved: some of its formats were over the {Megabytes(_cfg.MaxItemBytes)} MB limit, so pasting it may lose formatting.");
+            // Raised after the capture toast so the warning is the last card on screen, not overwritten by it.
+            string partialWarning = dropped != null && dropped.Count > 0
+                ? $"Part of this copy was not saved: some of its formats were over the {Megabytes(_cfg.MaxItemBytes)} MB limit, so pasting it may lose formatting."
+                : null;
             var write = DiagLog.Step("capture", "database write", 0);
             bool republished = false;
+            long recoveriesBefore = _store.RecoveryCount;
+            bool recovered;
             try
             {
                 // A data page that opens but fails on write recovers once inside the store instead of crash-looping (AUDIT P1).
@@ -314,11 +334,13 @@ namespace Clip.Core
                     else _store.InsertWithFormats(item);
                     _store.EnforceCap(_cfg.MaxItems);
                 });
+                recovered = _store.RecoveryCount != recoveriesBefore;
             }
             catch (Microsoft.Data.Sqlite.SqliteException)
             {
                 DiagLog.Write("capture", "database write FAILED (busy/read-only)");
                 Skipped?.Invoke("This copy was not saved: the Clip history file is busy. Copy it again.");
+                if (_store.RecoveryCount != recoveriesBefore) CorruptionRecovered?.Invoke();
                 return;
             }
             finally { write.Dispose(); }
@@ -328,6 +350,8 @@ namespace Clip.Core
                 // selection changes or on paste (OleFlushClipboard), also after Clip's own Enter-paste or Ctrl+C.
                 // The row is refreshed; a second toast would announce nothing new.
                 DiagLog.Write("capture", $"id {item.Id} re-published by its source: refreshed silently, no toast");
+                if (partialWarning != null) Skipped?.Invoke(partialWarning);
+                if (recovered) CorruptionRecovered?.Invoke();
                 return;
             }
             // Already in the database. The toast and the page keep this object and never read these blobs;
@@ -339,6 +363,8 @@ namespace Clip.Core
             DiagLog.Write("capture", $"stored id {item.Id} {item.Kind}, {item.SizeBytes:N0} bytes, {formats} formats, " +
                 $"{(item.Text?.Length ?? 0):N0} chars | copy-to-saved {DiagLog.Ms(_changedAt)} ms");
             Captured?.Invoke(item, toastImage);
+            if (partialWarning != null) Skipped?.Invoke(partialWarning);
+            if (recovered) CorruptionRecovered?.Invoke();
 
             // After the commit, never inside it: a slow or failed OCR pass can neither delay the capture nor lose the picture.
             if (item.Kind == "image" && item.Image != null)

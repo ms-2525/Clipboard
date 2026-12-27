@@ -183,7 +183,9 @@ namespace Clip
             ClipHost.SuppressCapture = seq => _capture?.Suppress(seq);
 
             // A damaged data page is only found on the first write: say so once and let the page drop stale rows.
-            _store.CorruptionRecovered += () => Dispatcher.BeginInvoke(new Action(() =>
+            // Raised by capture after that save's Captured/Skipped event (already queued at Background), so the
+            // ContextIdle action runs last and the notice is never overwritten by the capture card.
+            _capture.CorruptionRecovered += () => Dispatcher.BeginInvoke(DispatcherPriority.ContextIdle, new Action(() =>
             {
                 _notif?.ShowMessage(ClipboardStore.CorruptionNotice);
                 _shell?.NotifyCorruption();
@@ -199,8 +201,12 @@ namespace Clip
 
             // A launch that lands silently in the tray is a mystery: once the shell is fully
             // loaded, name the hotkey. It fires from Ready on every cold start, never during startup.
-            _shell.Ready += () => _notif?.ShowMessage(
-                $"{Product} is running. Press {_cfg.Hotkey} to open the list.");
+            // A startup corruption notice already owns the toast: never let "Clip is running" replace it.
+            _shell.Ready += () =>
+            {
+                if (_store?.RecoveredFromCorruption == true) return;
+                _notif?.ShowMessage($"{Product} is running. Press {_cfg.Hotkey} to open the list.");
+            };
 
             RegisterV2Hotkeys();
             ListenForShow();

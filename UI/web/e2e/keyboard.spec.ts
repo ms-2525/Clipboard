@@ -460,6 +460,8 @@ test('Left/Right/Home/End in the search field move the caret, never the list or 
   await page.keyboard.press('Control+k')
   await expect(search(page)).toBeFocused()
   await page.keyboard.type('ab')
+  // Let the debounced search replace the unfiltered list before snapshotting the selected row.
+  await expect(selectedRow(page).locator('mark.hit').first()).toHaveText(/ab/i)
   const tab = await activeTab(page).textContent()
   const sel = await selectedRow(page).textContent()
   await page.keyboard.press('ArrowLeft')

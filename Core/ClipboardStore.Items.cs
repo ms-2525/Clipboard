@@ -458,9 +458,16 @@ ORDER BY i.sort_seq DESC, i.id DESC LIMIT $m";
             for (int i = 0; i < terms.Count; i++) sets.Add(null);
             var missing = new List<int>();
             var midWord = new List<int>();
+            bool ftsUnavailable;
+            using (var probe = conn.CreateCommand())
+            {
+                probe.CommandText = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'items_fts'";
+                ftsUnavailable = probe.ExecuteScalar() == null;
+            }
             string scope = tabId.HasValue ? "items.tab_id = $tab" : "items.tab_id IS NULL";
             for (int i = 0; i < terms.Count; i++)
             {
+                if (ftsUnavailable) { missing.Add(i); continue; } // old database: exact scan, no MATCH
                 string match = ClipSearch.ToFtsTerm(terms[i]);
                 if (match == null) { missing.Add(i); continue; } // symbols: the exact scan below
                 bool phrase = match.Contains(' ');
@@ -485,6 +492,7 @@ ORDER BY items.sort_seq DESC, items.id DESC LIMIT $m";
                 }
                 catch (SqliteException)
                 {
+                    ftsUnavailable = true;
                     missing.Add(i); // no FTS table on an old database, or a term the index rejects
                 }
             }
@@ -492,7 +500,8 @@ ORDER BY items.sort_seq DESC, items.id DESC LIMIT $m";
             {
                 var words = new List<string>(missing.Count);
                 foreach (int i in missing) words.Add(terms[i]);
-                var scanned = ReadTailMatches(conn, words, max, tabId);
+                // A missing FTS table also breaks the prefilter's MATCH: scan the bodies directly instead.
+                var scanned = ReadTailMatches(conn, words, max, tabId, prefilter: !ftsUnavailable);
                 for (int k = 0; k < missing.Count; k++) sets[missing[k]] = scanned[k];
             }
             if (midWord.Count > 0)

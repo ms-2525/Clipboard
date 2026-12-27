@@ -4,20 +4,18 @@ using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
-using System.Threading;
-using System.Threading.Tasks;
-using System.Windows.Threading;
 using Clip.Core;
 
 namespace Clip.Interop
 {
-    /// <summary>The write side: putting a clip back on the clipboard, the writer STA, and the slow-write diagnostics.</summary>
+    /// <summary>The write side: putting a clip back on the clipboard and the slow-write diagnostics.</summary>
     internal static partial class ClipboardFormats
     {
-        /// <summary>Set on the writer STA while a call runs: true once the caller abandoned that STA.</summary>
-        [ThreadStatic] static Func<bool> _writeCancelled;
+        /// <summary>Sequence number read while still holding the clipboard after the last format was set.</summary>
+        [ThreadStatic] static uint _lastWriteSequence;
 
-        static bool Cancelled() => _writeCancelled?.Invoke() == true;
+        /// <summary>Sequence number of the last successful write on this writer STA (0 when unknown).</summary>
+        internal static uint LastWriteSequence => _lastWriteSequence;
 
         /// <summary>
         /// Puts the stored format set back on the clipboard as raw HGLOBALs. False when nothing was written
@@ -63,6 +61,7 @@ namespace Clip.Interop
         /// </summary>
         static ClipboardWriteState RestoreRaw(List<(string fmt, byte[] bytes)> formats, string expected, bool markPrivate = true, string alsoExpected = null, uint expectedSeq = 0)
         {
+            _lastWriteSequence = 0;
             if (Cancelled()) return ClipboardWriteState.Failed; // an abandoned writer must not land a stale clip later
             long begun = Stopwatch.GetTimestamp();
             // Prepare every HGLOBAL before opening the clipboard (ShareX/PowerToys pattern): the clipboard stays
@@ -88,6 +87,7 @@ namespace Clip.Interop
             long openMs = 0, emptyMs = 0, setMs = 0;
             uint blocker = 0;
             bool written = false;
+            uint landedSeq = 0;
             var state = ClipboardWriteState.Failed;
             long t = Stopwatch.GetTimestamp();
             bool opened = OpenClipboard(ThreadOwner());
@@ -124,13 +124,22 @@ namespace Clip.Interop
                         if (SetClipboardData(id, handle) == IntPtr.Zero) throw new COMException("SetClipboardData failed for " + name);
                         prepared[i] = (id, IntPtr.Zero, name); // the clipboard owns the handle now
                     }
-                    if (!partial) { setMs = DiagLog.Ms(t); partial = Cancelled(); }
+                    if (!partial)
+                    {
+                        setMs = DiagLog.Ms(t);
+                        // Read the version while no other writer can open the clipboard: reading it after close
+                        // could return another manager's sequence and suppress the wrong copy or pass the hotkey guard.
+                        landedSeq = SequenceNumber();
+                        partial = Cancelled(); // a timeout that raced the last check must clear, not land a stale clip
+                    }
                     if (partial) EmptyClipboard(); // still open here, so no other app can have written meanwhile
                     else written = true;
                 }
                 catch (COMException)
                 {
                     written = false;
+                    // Still open here: clear formats set before a mid-loop failure instead of leaving a partial clip.
+                    EmptyClipboard();
                 }
                 finally
                 {
@@ -146,8 +155,9 @@ namespace Clip.Interop
             if (!written) return state;
 
             // Prove the write landed where the caller expects it. No clipboard open and no OLE call: neither can sleep or fail.
-            return IsPresent(expected) && (alsoExpected == null || IsPresent(alsoExpected))
-                ? ClipboardWriteState.Written : ClipboardWriteState.Failed;
+            if (!(IsPresent(expected) && (alsoExpected == null || IsPresent(alsoExpected)))) return ClipboardWriteState.Failed;
+            _lastWriteSequence = landedSeq;
+            return ClipboardWriteState.Written;
         }
 
         static void AddRaw(List<(uint id, string name, byte[] bytes)> entries, string fmt, byte[] bytes)
@@ -259,117 +269,6 @@ namespace Clip.Interop
 
         [DllImport("user32.dll")]
         static extern IntPtr GetOpenClipboardWindow();
-
-        // ---- background clipboard writes --------------------------------------------
-
-        /// <summary>
-        /// Dedicated STA thread with its own message loop for clipboard WRITES. Raw Win32 clipboard calls and the
-        /// old WPF SetDataObject path can block while another app holds the clipboard, so no write may run on the UI
-        /// thread (Ctrl+C froze the popup for up to 500 ms). Callers read the DB on a worker, await
-        /// <see cref="OnWriterAsync{T}"/> for the write, and marshal the reply back with OnUi.
-        /// </summary>
-        sealed class WriterHost
-        {
-            internal readonly Dispatcher Dispatcher;
-            internal int Abandoned;
-
-            internal WriterHost(Dispatcher dispatcher) { Dispatcher = dispatcher; }
-        }
-
-        static WriterHost _writer;
-
-        static readonly object WriterGate = new object();
-
-        static WriterHost Writer
-        {
-            get
-            {
-                var ready = Volatile.Read(ref _writer);
-                if (ready != null) return ready;
-                lock (WriterGate)
-                {
-                    if (_writer != null) return _writer;
-                    using var started = new ManualResetEventSlim(false);
-                    Dispatcher disp = null;
-                    var thread = new Thread(() =>
-                    {
-                        disp = Dispatcher.CurrentDispatcher;
-                        started.Set();
-                        Dispatcher.Run();
-                    })
-                    { IsBackground = true, Name = "Clip clipboard writes" };
-                    thread.SetApartmentState(ApartmentState.STA);
-                    thread.Start();
-                    started.Wait(); // the worker never takes WriterGate, so this cannot deadlock
-                    return _writer = new WriterHost(disp);
-                }
-            }
-        }
-
-        /// <summary>Cap for one call on the writer STA: a hostile clipboard owner must not wedge the app forever.</summary>
-        internal const int WriterCallTimeoutMs = 8000;
-
-        /// <summary>
-        /// Runs a clipboard write on the writer STA and returns its result; never touches the UI thread. A call
-        /// that exceeds <paramref name="timeoutMs"/> is reported as a timeout and its STA is abandoned so later
-        /// writes start on a fresh thread instead of queueing behind a hung Win32 clipboard call forever. Any call
-        /// still queued on that abandoned STA is failed without running its work, so it cannot land a stale write.
-        /// </summary>
-        internal static async Task<T> OnWriterAsync<T>(Func<T> work, int timeoutMs = WriterCallTimeoutMs)
-        {
-            var host = Writer;
-            var disp = host.Dispatcher;
-            var done = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
-            var gate = new object();
-            bool finished = false, abandoned = false;
-            try
-            {
-                _ = disp.BeginInvoke(new Action(() =>
-                {
-                    if (Volatile.Read(ref host.Abandoned) != 0)
-                    {
-                        lock (gate) { finished = true; }
-                        done.TrySetException(new TimeoutException("The clipboard writer was abandoned."));
-                        return;
-                    }
-                    T result = default;
-                    Exception error = null;
-                    var previousCancel = _writeCancelled;
-                    _writeCancelled = () => Volatile.Read(ref host.Abandoned) != 0;
-                    try { result = work(); }
-                    catch (Exception ex) { error = ex; }
-                    finally { _writeCancelled = previousCancel; }
-                    bool shutDown;
-                    lock (gate)
-                    {
-                        finished = true;
-                        shutDown = abandoned;
-                    }
-                    if (error != null) done.TrySetException(error);
-                    else done.TrySetResult(result);
-                    if (shutDown)
-                    {
-                        DiagLog.Write("clipboard", "abandoned clipboard writer returned; its STA is shutting down");
-                        disp.BeginInvokeShutdown(DispatcherPriority.Background);
-                    }
-                }));
-            }
-            catch (Exception ex) { done.TrySetException(ex); return await done.Task.ConfigureAwait(false); } // shutting down: the caller reports the failure
-            var first = await Task.WhenAny(done.Task, Task.Delay(timeoutMs)).ConfigureAwait(false);
-            if (first == done.Task) return await done.Task.ConfigureAwait(false);
-            bool takeOver;
-            lock (gate)
-            {
-                takeOver = !finished;
-                if (takeOver) abandoned = true;
-            }
-            if (!takeOver) return await done.Task.ConfigureAwait(false); // work finished just as the timeout fired
-            // shortcut: a stuck Win32 call cannot be cancelled; only this STA is abandoned (rare hung clipboard owner).
-            Volatile.Write(ref host.Abandoned, 1);
-            lock (WriterGate) { if (ReferenceEquals(_writer, host)) _writer = null; }
-            DiagLog.Write("clipboard", $"writer call timed out after {timeoutMs} ms: starting a fresh clipboard writer");
-            throw new TimeoutException("The clipboard did not answer in time.");
-        }
 
         /// <summary>The clipboard's change counter: lets the capture hook prove a write was Clip's own.</summary>
         internal static uint SequenceNumber() => NativeMethods.GetClipboardSequenceNumber();

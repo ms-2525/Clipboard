@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text;
 
 namespace Clip.Core
@@ -51,7 +52,7 @@ namespace Clip.Core
             if (start < HeaderBytes || start >= data.Length) return null;
             string all = wide
                 ? Encoding.Unicode.GetString(data, start, (data.Length - start) & ~1)
-                : Encoding.Default.GetString(data, start, data.Length - start);
+                : DecodeAnsi(data, start);
             var paths = new List<string>();
             foreach (var path in all.Split('\0'))
             {
@@ -60,6 +61,25 @@ namespace Clip.Core
             }
             return paths.Count == 0 ? null : paths.ToArray();
         }
+
+        /// <summary>Legacy fWide=0 CF_HDROP is in the system ANSI code page, not UTF-8 (Encoding.Default on .NET Core).</summary>
+        static string DecodeAnsi(byte[] data, int start)
+        {
+            int length = data.Length - start;
+            if (length <= 0) return "";
+            var bytes = new byte[length];
+            Buffer.BlockCopy(data, start, bytes, 0, length);
+            int chars = MultiByteToWideChar(0, 0, bytes, length, null, 0);
+            if (chars <= 0) return "";
+            // A char[] keeps embedded NULs; a StringBuilder P/Invoke buffer stops at the first path.
+            var wide = new char[chars];
+            int written = MultiByteToWideChar(0, 0, bytes, length, wide, chars);
+            return written <= 0 ? "" : new string(wide, 0, written);
+        }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        static extern int MultiByteToWideChar(uint codePage, uint flags, byte[] multiByteStr, int cbMultiByte,
+            [Out] char[] wideCharStr, int cchWideChar);
 
         /// <summary>Path list of a "files" row: Uris when present, else its text plane, one path per line.</summary>
         public static string[] PathsOf(ClipboardItem item)
@@ -81,11 +101,12 @@ namespace Clip.Core
                 ? new List<(string fmt, byte[] bytes)>(item.Formats)
                 : new List<(string fmt, byte[] bytes)>();
 
-            bool hasDrop = formats.Exists(f => string.Equals(f.fmt, FileDropFormat, StringComparison.OrdinalIgnoreCase));
-            if (!hasDrop)
+            int dropAt = formats.FindIndex(f => string.Equals(f.fmt, FileDropFormat, StringComparison.OrdinalIgnoreCase));
+            if (dropAt < 0 || Decode(formats[dropAt].bytes) == null)
             {
+                if (dropAt >= 0) formats.RemoveAt(dropAt); // corrupt/empty snapshot blob: rebuild from the paths
                 byte[] drop = Encode(PathsOf(item));
-                if (drop == null) return formats;
+                if (drop == null) return new List<(string fmt, byte[] bytes)>(); // nothing pasteable
                 formats.Insert(0, (FileDropFormat, drop));
             }
 

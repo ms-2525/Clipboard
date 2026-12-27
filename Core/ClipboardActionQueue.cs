@@ -30,7 +30,10 @@ namespace Clip.Core
         {
             try
             {
-                await previous; // the prior action already caught its own failure
+                // A prior task is caught inside RunAfterAsync; guard the await too so one unexpected fault
+                // can never wedge every later clipboard action on the queue.
+                try { await previous; }
+                catch (Exception ex) { DiagLog.Write("clipboard", $"previous action FAILED: {ex.GetType().Name}: {ex.Message}"); }
                 try { await action(); }
                 catch (Exception ex)
                 {

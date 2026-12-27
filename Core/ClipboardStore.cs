@@ -9,8 +9,8 @@ namespace Clip.Core
     /// SQLite persistence for items / tabs / item_formats. This file owns the connection, the schema and
     /// the PRAGMAs; the queries live in the partial files next to it (Items, Dedupe, Eviction, Tabs).
     /// <para>
-    /// Fresh schema only: the owner deletes the data folder and starts over, so there are no upgrades —
-    /// <see cref="CreateSchema"/> is the whole schema and every statement in it is idempotent.
+    /// Schema is created fresh and idempotently with no data migrations (the owner can delete the data folder);
+    /// the one legacy accommodation is rebuilding an empty FTS index from existing bodies in Open.
     /// <para>
     /// THREAD SAFETY: there is exactly ONE writer connection and every public member is safe to call from any
     /// thread. Each one takes the single private <c>_gate</c> lock around its database calls only (hashing and other
@@ -39,11 +39,12 @@ namespace Clip.Core
             "Clip could not read its history file, so it started a new, empty history. The old file was kept in the data folder.";
 
         /// <summary>
-        /// Raised after a MID-SESSION recovery — a capture hit a damaged data page, which the constructor never
-        /// sees because the header still opens. The App shows one notice and reloads; a startup recovery is
-        /// reported by <see cref="RecoveredFromCorruption"/> instead.
+        /// Incremented by every successful recovery (startup or mid-session): capture compares it around a write
+        /// to raise its notice only after the capture/skip events for that same save.
         /// </summary>
-        public event Action CorruptionRecovered;
+        public int RecoveryCount { get; private set; }
+
+        int _recoveryPending;
 
         public ClipboardStore(string dbPath)
         {
@@ -67,12 +68,15 @@ namespace Clip.Core
         /// </summary>
         public void WriteWithRecovery(Action write)
         {
+            // A previous move-aside failed (file still held): retry it before writing on the disposed connection.
+            if (Volatile.Read(ref _recoveryPending) != 0) Recover();
             try
             {
                 write(); // not under _gate: the write takes it per store call, and the caller may do CPU work too
             }
             catch (SqliteException ex) when (IsCorruption(ex))
             {
+                Volatile.Write(ref _recoveryPending, 1);
                 Recover();
                 write();
             }
@@ -93,8 +97,9 @@ namespace Clip.Core
                 Migrate(conn);
                 _conn = conn;
                 RecoveredFromCorruption = true;
+                RecoveryCount++;
+                Volatile.Write(ref _recoveryPending, 0);
             }
-            CorruptionRecovered?.Invoke(); // outside the lock: a handler may call back into the store from any thread
         }
 
         static SqliteConnection Open(string dbPath)
@@ -122,6 +127,19 @@ namespace Clip.Core
                     pragma.ExecuteNonQuery();
                 }
                 CreateSchema(conn);
+                // A database from before the FTS table has bodies but an empty index: build it once on open
+                // so later searches (especially symbol terms that use the index as a prefilter) see old rows.
+                using (var fts = conn.CreateCommand())
+                {
+                    // The FTS5 docsize shadow table (not the external-content view) is empty until a row is indexed.
+                    fts.CommandText = "SELECT EXISTS(SELECT 1 FROM item_bodies WHERE text IS NOT NULL AND text <> '' LIMIT 1) " +
+                                      "AND NOT EXISTS(SELECT 1 FROM items_fts_docsize LIMIT 1)";
+                    if (Convert.ToInt64(fts.ExecuteScalar()) != 0)
+                    {
+                        fts.CommandText = "INSERT INTO items_fts(items_fts) VALUES('rebuild')";
+                        fts.ExecuteNonQuery();
+                    }
+                }
                 return conn;
             }
             catch
@@ -196,7 +214,7 @@ END;";
             cmd.ExecuteNonQuery();
         }
 
-        /// <summary>Fresh-schema only (no upgrades): resolves the built-in Pinned tab. Runs on every open.</summary>
+        /// <summary>Resolves the built-in Pinned tab on every open; the only legacy fix is the FTS rebuild in Open.</summary>
         void Migrate(SqliteConnection conn)
         {
             using (var cmd = conn.CreateCommand())
