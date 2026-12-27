@@ -111,6 +111,36 @@ namespace Clip.Tests
         }
 
         [Fact]
+        public void QuotedPhrase_RejectsPunctuationAcrossWords()
+        {
+            var hyphen = Text(new string('z', 2000) + " foo-bar ledger");
+            var spaced = Text(new string('z', 2000) + " foo bar ledger");
+            _store.Insert(hyphen);
+            _store.Insert(spaced);
+
+            using var conn = OpenRead();
+            // FTS tokenises on '-', so "foo bar" would otherwise match foo-bar and wrongly hide the
+            // other clip when negated (SearchService uses an exact case-insensitive substring).
+            Assert.Equal(new HashSet<long> { spaced.Id }, Fts(conn, "foo bar"));
+            // The bridge strips the '-' before the store sees the term, so negation is the parser's rule.
+            var negated = ClipSearch.Parse("-\"foo bar\"");
+            Assert.Equal(new[] { "-foo bar" }, negated.Terms);
+            Assert.True(ClipSearch.Matches(hyphen, null, negated));
+            Assert.False(ClipSearch.Matches(spaced, null, negated));
+        }
+
+        [Fact]
+        public void MidWordFragment_MatchesLongBody()
+        {
+            var row = Text(new string('z', 2000) + " budget ledger");
+            _store.Insert(row);
+
+            using var conn = OpenRead();
+            Assert.Equal(new HashSet<long> { row.Id }, Fts(conn, "udget"));
+            Assert.Empty(Fts(conn, "zzznotpresent"));
+        }
+
+        [Fact]
         public void Insert_Update_Delete_Restore_KeepIndexInStep()
         {
             var row = Text("original word here");

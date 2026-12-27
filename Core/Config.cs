@@ -171,7 +171,8 @@ namespace Clip.Core
         {
             cfg.Hotkey = LooksLikeHotkey(cfg.Hotkey) ? cfg.Hotkey.Trim() : "Alt+V";
             cfg.HotkeyPlain = LooksLikeHotkey(cfg.HotkeyPlain) ? cfg.HotkeyPlain.Trim() : "Ctrl+Shift+V";
-            cfg.Theme = cfg.Theme is "light" or "dark" or "system" ? cfg.Theme : "light";
+            string theme = cfg.Theme?.Trim().ToLowerInvariant();
+            cfg.Theme = theme is "light" or "dark" or "system" ? theme : "light";
             cfg.TimeFormat = cfg.TimeFormat == "12h" ? "12h" : "24h";
             cfg.MaxItems = Math.Clamp(cfg.MaxItems, 20, MaxItemsCap);
             cfg.PreviewLines = Math.Clamp(cfg.PreviewLines, 1, 20);

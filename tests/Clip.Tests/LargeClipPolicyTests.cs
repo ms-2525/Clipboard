@@ -124,6 +124,41 @@ namespace Clip.Tests
         }
 
         [Fact]
+        public void Shape_MatchesParseRows_OnRandomQuotedPayloads()
+        {
+            var random = new System.Random(20261227);
+            const string alphabet = "ab \"\t\r\n";
+            for (int n = 0; n < 5000; n++)
+            {
+                int length = random.Next(0, 60);
+                var chars = new char[length];
+                for (int i = 0; i < length; i++) chars[i] = alphabet[random.Next(alphabet.Length)];
+                string text = new string(chars);
+                var parsed = ClipExport.ParseRows(text);
+                int widest = 0;
+                foreach (var row in parsed) if (row.Count > widest) widest = row.Count;
+                var expected = parsed.Count == 0 ? (0, 0) : (parsed.Count, widest == 0 ? 1 : widest);
+                Assert.Equal(expected, LargeClipPolicy.Shape(text));
+            }
+        }
+
+        [Fact]
+        public void Shape_LargeQuotedTable_DoesNotAllocatePerCell()
+        {
+            var sb = new System.Text.StringBuilder(3_200_000);
+            sb.Append("\"H1\nline\"\tH2\tH3\n");
+            while (sb.Length < 3_000_000) sb.Append("\"cell\ntext\"\t123\t456\n");
+            string text = sb.ToString();
+            LargeClipPolicy.Shape(text); // warm any static/JIT cost
+            long before = System.GC.GetAllocatedBytesForCurrentThread();
+            var (rows, cols) = LargeClipPolicy.Shape(text);
+            long allocated = System.GC.GetAllocatedBytesForCurrentThread() - before;
+            Assert.True(rows > 100_000);
+            Assert.Equal(3, cols);
+            Assert.True(allocated < 64 * 1024, $"Shape allocated {allocated} bytes on a 3 MB quoted table");
+        }
+
+        [Fact]
         public void ExcelSelection_ScalesWithBudgetAndNeverOverflows()
         {
             Assert.True(LargeClipPolicy.IsExcelSelectionTooLarge(long.MaxValue / 10, 10_485_760));

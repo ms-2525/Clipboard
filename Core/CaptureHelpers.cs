@@ -9,8 +9,17 @@ namespace Clip.Core
     /// <summary>Pure rules for the capture thread: no WPF, no clipboard, so tests can assert them.</summary>
     internal static class CaptureRetry
     {
-        /// <summary>Waits between attempts to open a clipboard another app holds: 1.5 s in all, short first.</summary>
-        internal static readonly int[] LockBackoffMs = { 10, 20, 40, 80, 150, 250, 400, 550 };
+        /// <summary>
+        /// Waits between attempts to open a clipboard another app holds: 4.8 s in all, short first, capped at
+        /// 550 ms so a newer copy supersedes the wait promptly. CopyQ's clipboard read guard uses 5 s.
+        /// </summary>
+        internal static readonly int[] LockBackoffMs = { 10, 20, 40, 80, 150, 250, 400, 550, 550, 550, 550, 550, 550, 550 };
+
+        /// <summary>
+        /// Waits between attempts for a paste/copy write: 7.75 s across the 8 s <see cref="ClipboardWritePlan.BudgetMs"/>.
+        /// Busy clipboard owners (a slow Excel render, another manager) can hold it for more than a moment.
+        /// </summary>
+        internal static readonly int[] WriteBackoffMs = { 10, 20, 40, 80, 150, 250, 400, 550, 750, 1000, 1500, 2000, 1000 };
 
         /// <summary>Wait before retry number <paramref name="attempt"/> (0-based), or -1 when the budget is spent.</summary>
         internal static int DelayMs(int attempt) =>

@@ -163,10 +163,10 @@ namespace Clip.Core
             }
             if (Superseded(generation)) return;
 
-            if (!OpenWithBackoff(generation)) return;
-            // Names only. Sizes are filled from reads below; a second size query would make Excel render each format again.
+            // Allocated before the open so a failure here cannot leave the clipboard held open by this thread.
+            // Names only: sizes are filled from reads below; a second size query would make Excel render each format again.
             var seen = DiagLog.Enabled ? new List<FormatSize>() : null;
-            if (seen != null) ClipboardFormats.ListNames(seen);
+            if (!OpenWithBackoff(generation)) return;
             ClipboardItem item = null;
             BitmapSource image = null;
             byte[] rawImage = null;
@@ -174,6 +174,7 @@ namespace Clip.Core
             long opened = Stopwatch.GetTimestamp();
             try
             {
+                if (seen != null) ClipboardFormats.ListNames(seen);
                 if (DeferForWrite()) return;
                 if (OptedOutOpen()) return; // intentional: the copying app said 0 = keep out of clipboard history
                 if (LargeClipPolicy.IsTooLargePeek(ClipboardFormats.SizeOpen(13), _cfg.MaxTextBytes)) { Skipped?.Invoke(TooLarge()); return; }
@@ -223,6 +224,17 @@ namespace Clip.Core
                         if (LargeClipPolicy.IsTooLarge(list, _cfg.MaxTextBytes)) { Skipped?.Invoke(TooLarge()); return; }
                         item = NewItem("files", list);
                         item.Uris = list;
+                        // Snapshot the file payload too (CF_HDROP + Explorer's formats) so paste puts files back on the
+                        // clipboard, not just their paths. The text branch already does the same one-pass snapshot.
+                        dropped = new List<string>();
+                        item.Formats = ClipboardFormats.SnapshotOpen(_cfg.MaxItemBytes, dropped, _cfg.IgnoreFormats, seen,
+                            () => ClipboardPriority.WriteWaiting || Superseded(generation));
+                        if (item.Formats == null)
+                        {
+                            if (DeferForWrite()) return;
+                            DiagLog.Write("capture", "dropped: a newer copy arrived during the file read");
+                            return;
+                        }
                     }
                     else if ((rawImage = ReadImageBytes(seen)) == null)
                     {

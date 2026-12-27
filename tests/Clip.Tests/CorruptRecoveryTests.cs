@@ -1,6 +1,8 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using Clip.Core;
 using Microsoft.Data.Sqlite;
 using Xunit;
@@ -35,6 +37,25 @@ namespace Clip.Tests
             // The fresh store is usable, not just constructible.
             store.Insert(new ClipboardItem { Kind = "text", Text = "after recovery", CapturedAt = "2026-12-27T10:00:00.000", SizeBytes = 14 });
             Assert.Equal(1, store.Counts().clips);
+        }
+
+        [Fact]
+        public async Task Recovery_waits_out_an_inflight_reader_before_moving_aside()
+        {
+            // Windows blocks File.Move while a read-only bridge connection holds the file, even when the
+            // data is unreadable. A 400 ms reader used to defeat recovery's 300 ms retry window.
+            File.WriteAllBytes(_dbPath, Enumerable.Repeat((byte)0xAB, 4096).ToArray());
+            var blocker = new FileStream(_dbPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            var release = Task.Run(() =>
+            {
+                Thread.Sleep(400);
+                blocker.Dispose();
+            });
+
+            using var store = new ClipboardStore(_dbPath);
+            await release;
+            Assert.True(store.RecoveredFromCorruption);
+            Assert.NotEmpty(Directory.GetFiles(Path.GetDirectoryName(_dbPath), Path.GetFileName(_dbPath) + ".corrupt-*"));
         }
 
         [Fact]

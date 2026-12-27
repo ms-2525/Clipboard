@@ -509,7 +509,11 @@ export default function App() {
           afterPaint((p) => diag('tab', `${cacheKeyOf(next)} fetch ${fetched}ms rows=${rows.length} painted ${p}`))
           setItems(rows)
           const pick = remembered != null && rows.some((row) => row.id === remembered) ? remembered : (rows[0]?.id ?? null)
-          setSelectedId(pick)
+          // A cached tab is already on screen while this refresh runs: keep whatever row the user picked
+          // meanwhile instead of snapping the cursor back to the remembered/first row.
+          setSelectedId((current) =>
+            current != null && rows.some((row) => row.id === current) ? current : pick,
+          )
         })
         .catch((error) => {
           if (servedTab.current?.seq === seq) servedTab.current = null
@@ -1342,11 +1346,14 @@ export default function App() {
         afterPaint((p) => diag('reset', `inbox fetch ${fetched}ms rows=${rows.length} painted ${p}`))
         setItems(rows)
         const first = rows[0]?.id ?? null
-        setSelectedId(first)
-        if (first != null) selByTab.current.set(cacheKeyOf(null), first)
-        if (first != null) {
+        // The cached Inbox is already on screen during this refresh: a row picked in the meantime wins.
+        const current = selByTab.current.get(cacheKeyOf(null))
+        const keep = current != null && rows.some((row) => row.id === current) ? current : first
+        setSelectedId(keep)
+        if (keep != null) selByTab.current.set(cacheKeyOf(null), keep)
+        if (keep != null) {
           window.setTimeout(() => {
-            listRef.current?.revealTop(first)
+            if (keep === first) listRef.current?.revealTop(first)
             listRef.current?.focusSelected()
           }, 50)
         } else {

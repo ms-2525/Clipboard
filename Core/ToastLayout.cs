@@ -54,5 +54,29 @@ namespace Clip.Core
 
         /// <summary>A toast queued behind a frozen UI thread arrives late and startling; after this age it is dropped.</summary>
         internal static bool IsStale(double waitedMs) => waitedMs >= StaleMs;
+
+        /// <summary>
+        /// Identity of a capture toast for burst-echo suppression: an image by its stored SHA-256 (never a byte
+        /// length, which collides between distinct pictures), text/messages by length + hash so a multi-MB body
+        /// is never copied just to compare it.
+        /// </summary>
+        internal static string Signature(ClipboardItem item)
+        {
+            if (item == null) return "null";
+            if (item.Kind == "image")
+            {
+                if (!string.IsNullOrEmpty(item.ImageHash)) return "i:" + item.ImageHash;
+                if (item.Image != null && item.Image.Length > 0) return "i:n:" + item.Image.Length;
+                return "i:t:" + (item.Thumb?.Length ?? 0);
+            }
+            string text = item.Text ?? "";
+            return "t:" + text.Length + ":" + text.GetHashCode().ToString("x8");
+        }
+
+        internal static string MessageSignature(string message)
+        {
+            string text = message ?? "";
+            return "m:" + text.Length + ":" + text.GetHashCode().ToString("x8");
+        }
     }
 }

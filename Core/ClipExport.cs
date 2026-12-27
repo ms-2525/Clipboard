@@ -476,7 +476,14 @@ namespace Clip.Core
         /// it and be followed by a tab, line break or the end. A span holding both a tab and a CR crosses a row
         /// end, so the opener was literal data (two ditto-mark cells); stopping there keeps the scan O(row).
         /// </summary>
-        internal static bool HasClosingQuote(string s, int open)
+        internal static bool HasClosingQuote(string s, int open) => ClosingQuoteIndex(s, open) >= 0;
+
+        /// <summary>
+        /// Index of the closing quote for the quote at <paramref name="open"/>, or -1 when that quote is literal
+        /// data (the same rule as <see cref="HasClosingQuote"/>). Lets allocation-free callers skip a quoted cell
+        /// without building its text.
+        /// </summary>
+        internal static int ClosingQuoteIndex(string s, int open)
         {
             bool quotedContent = false, tab = false, cr = false;
             for (int i = open + 1; i < s.Length; i++)
@@ -484,13 +491,14 @@ namespace Clip.Core
                 char c = s[i];
                 if (c == '\t') tab = true;
                 if (c == '\r') cr = true;
-                if (tab && cr) return false;
+                if (tab && cr) return -1;
                 if (c == '\t' || c == '\r' || c == '\n') quotedContent = true;
                 if (c != '"') continue;
                 if (i + 1 < s.Length && s[i + 1] == '"') { i++; continue; }
-                return quotedContent && (i + 1 == s.Length || s[i + 1] == '\t' || s[i + 1] == '\r' || s[i + 1] == '\n');
+                return quotedContent && (i + 1 == s.Length || s[i + 1] == '\t' || s[i + 1] == '\r' || s[i + 1] == '\n')
+                    ? i : -1;
             }
-            return false;
+            return -1;
         }
 
         /// <summary>

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using Microsoft.Data.Sqlite;
 
@@ -394,18 +395,17 @@ ORDER BY sort_seq DESC, id DESC LIMIT $m";
         /// so the caller adds these ids to its own in-memory match without reading long bodies into memory.
         /// </summary>
         internal static List<HashSet<long>> ReadTailMatches(SqliteConnection conn, List<string> terms,
-            int max, long? tabId)
+            int max, long? tabId, bool prefilter = true)
         {
             var sets = new List<HashSet<long>>(terms.Count);
-            // One registration per connection; every term below reuses it.
-            conn.CreateFunction("clip_search_match", (string value, string q) =>
-                SearchService.Matches(value, q) ? 1L : 0L);
+            EnsureExactMatch(conn);
             foreach (string term in terms)
             {
                 var ids = new HashSet<long>();
                 // Symbol terms (emails, paths, URLs) scan only bodies the word index says can hold them:
                 // a full scan pushes every long body (hundreds of MB at stress scale) through the callback.
-                string pre = ClipSearch.ToFtsPrefilter(term);
+                // A word term the index returned empty for cannot be prefiltered: its own letters may sit mid-token.
+                string pre = prefilter ? ClipSearch.ToFtsPrefilter(term) : null;
                 using var cmd = conn.CreateCommand();
                 cmd.CommandText = @"
 SELECT b.item_id FROM item_bodies b JOIN items i ON i.id = b.item_id WHERE " + (tabId.HasValue ? "i.tab_id = $tab" : "i.tab_id IS NULL") + @"
@@ -424,6 +424,17 @@ ORDER BY i.sort_seq DESC, i.id DESC LIMIT $m";
             return sets;
         }
 
+        /// <summary>Registers SearchService's exact predicate once per connection; CreateFunction rejects duplicates.</summary>
+        static readonly ConditionalWeakTable<SqliteConnection, object> _exactMatchRegistered = new();
+
+        static void EnsureExactMatch(SqliteConnection conn) =>
+            _exactMatchRegistered.GetValue(conn, _ =>
+            {
+                conn.CreateFunction("clip_search_match", (string value, string q) =>
+                    SearchService.Matches(value, q) ? 1L : 0L);
+                return new object();
+            });
+
         /// <summary>Empty rich bodies store as NULL: ReadMeta's typeof() counts '' as present (pending small bug).</summary>
         static object NullIfEmpty(string s) => string.IsNullOrEmpty(s) ? DBNull.Value : (object)s;
 
@@ -434,8 +445,9 @@ ORDER BY i.sort_seq DESC, i.id DESC LIMIT $m";
         /// answers are unchanged. Terms the index cannot express (symbols, e.g. "C:") and databases without
         /// the table fall back to the exact scan for those terms only. Tab scope is enforced in SQL via the
         /// join, so a bounded LIMIT can never cut an in-tab hit.
-        /// shortcut: a mid-word substring ("udget" in "budget") is a token miss in the index and stays one
-        /// only when the term reaches the exact-scan fallback; add trigram if users ever search that way.
+        /// A multi-word FTS phrase can match across punctuation ("foo-bar" for "foo bar"), so phrase hits
+        /// are verified against SearchService's exact rule. A term with no index hit may still be a mid-word
+        /// substring ("udget" in "budget"), so it gets one unfiltered exact scan of the long bodies.
         /// </summary>
         internal static List<HashSet<long>> ReadFtsMatches(SqliteConnection conn, List<string> terms,
             int max, long? tabId)
@@ -443,25 +455,31 @@ ORDER BY i.sort_seq DESC, i.id DESC LIMIT $m";
             var sets = new List<HashSet<long>>(terms.Count);
             for (int i = 0; i < terms.Count; i++) sets.Add(null);
             var missing = new List<int>();
+            var midWord = new List<int>();
             string scope = tabId.HasValue ? "items.tab_id = $tab" : "items.tab_id IS NULL";
             for (int i = 0; i < terms.Count; i++)
             {
                 string match = ClipSearch.ToFtsTerm(terms[i]);
                 if (match == null) { missing.Add(i); continue; } // symbols: the exact scan below
+                bool phrase = match.Contains(' ');
                 try
                 {
                     var ids = new HashSet<long>();
                     using var cmd = conn.CreateCommand();
                     cmd.CommandText = @"
-SELECT fts.rowid FROM items_fts AS fts JOIN items ON items.id = fts.rowid
-WHERE items_fts MATCH $q AND " + scope + @"
+SELECT fts.rowid FROM items_fts AS fts JOIN items ON items.id = fts.rowid" +
+                        (phrase ? " JOIN item_bodies b ON b.item_id = fts.rowid" : "") + @"
+WHERE items_fts MATCH $q AND " + scope +
+                        (phrase ? " AND clip_search_match(b.text, $t) = 1" : "") + @"
 ORDER BY items.sort_seq DESC, items.id DESC LIMIT $m";
                     cmd.Parameters.AddWithValue("$q", match);
+                    if (phrase) { EnsureExactMatch(conn); cmd.Parameters.AddWithValue("$t", terms[i]); }
                     if (tabId.HasValue) cmd.Parameters.AddWithValue("$tab", tabId.Value);
                     cmd.Parameters.AddWithValue("$m", max);
                     using var r = cmd.ExecuteReader();
                     while (r.Read()) ids.Add(r.GetInt64(0));
                     sets[i] = ids;
+                    if (ids.Count == 0) midWord.Add(i);
                 }
                 catch (SqliteException)
                 {
@@ -474,6 +492,13 @@ ORDER BY items.sort_seq DESC, items.id DESC LIMIT $m";
                 foreach (int i in missing) words.Add(terms[i]);
                 var scanned = ReadTailMatches(conn, words, max, tabId);
                 for (int k = 0; k < missing.Count; k++) sets[missing[k]] = scanned[k];
+            }
+            if (midWord.Count > 0)
+            {
+                var words = new List<string>(midWord.Count);
+                foreach (int i in midWord) words.Add(terms[i]);
+                var scanned = ReadTailMatches(conn, words, max, tabId, prefilter: false);
+                for (int k = 0; k < midWord.Count; k++) sets[midWord[k]] = scanned[k];
             }
             return sets;
         }

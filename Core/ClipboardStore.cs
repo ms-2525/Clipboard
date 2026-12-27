@@ -224,9 +224,9 @@ END;";
         }
 
         /// <summary>
-        /// A bridge read connection stays open for the ~80 ms one list read takes, and Windows lets that handle
-        /// block the rename even though the data is unreadable. Three 100 ms retries cover a request-sized read;
-        /// after that the failure is real (a foreign process holding the file) and must surface.
+        /// A bridge read connection stays open while its query runs, and Windows lets that handle block the rename
+        /// even though the data is unreadable. Three seconds of retries cover a slow full-body read; after that the
+        /// failure is real (a foreign process holding the file) and must surface.
         /// </summary>
         static void MoveFileWithRetry(string from, string to)
         {
@@ -237,7 +237,7 @@ END;";
                     File.Move(from, to, overwrite: true);
                     return;
                 }
-                catch (IOException) when (attempt < 4)
+                catch (IOException) when (attempt < 31)
                 {
                     Thread.Sleep(100);
                 }

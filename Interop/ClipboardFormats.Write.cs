@@ -111,14 +111,19 @@ namespace Clip.Interop
                     emptyMs = DiagLog.Ms(t);
                     if (!emptied) throw new COMException("EmptyClipboard failed");
                     t = Stopwatch.GetTimestamp();
+                    bool partial = false;
                     for (int i = 0; i < prepared.Count; i++)
                     {
+                        // The caller gave up while we own the clipboard: clear anything already set rather than
+                        // leave a partial or stale clip behind for the next paste to find.
+                        if (Cancelled()) { partial = true; break; }
                         var (id, handle, name) = prepared[i];
                         if (SetClipboardData(id, handle) == IntPtr.Zero) throw new COMException("SetClipboardData failed for " + name);
                         prepared[i] = (id, IntPtr.Zero, name); // the clipboard owns the handle now
                     }
-                    setMs = DiagLog.Ms(t);
-                    written = true;
+                    if (!partial) { setMs = DiagLog.Ms(t); partial = Cancelled(); }
+                    if (partial) EmptyClipboard(); // still open here, so no other app can have written meanwhile
+                    else written = true;
                 }
                 catch (COMException)
                 {

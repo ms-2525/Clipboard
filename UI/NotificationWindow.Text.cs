@@ -12,7 +12,7 @@ namespace Clip.UI
         /// Fills Body/Foot for a text-shaped clip. A files copy lands here too: its Text is the newline-joined
         /// path list, so no shell icon, file probe or disk read ever runs on the UI thread for a toast.
         /// </summary>
-        void FillText(ClipboardItem item)
+        void FillText(ClipboardItem item, double capW, double capH)
         {
             // A spreadsheet copy is cells joined by tabs. WPF's tab stops are fixed 48 px, unrelated
             // to the sheet's columns, so the raw text staggers (measured: header at 48/96/192, data
@@ -28,7 +28,7 @@ namespace Clip.UI
             var (rows, cols) = large ? LargeClipPolicy.Shape(body) : (0, 0);
             if (large) body = LargeClipPolicy.SampleForToast(body);
             // The height setting alone sizes text: as many whole lines as it holds, footer included.
-            int lines = LinesThatFit();
+            int lines = LinesThatFit(capW, capH);
             string grid = TextGrid.Format(body, lines, out int shown, out int parsed);
             string summary = null;
             if (grid != null)
@@ -76,14 +76,13 @@ namespace Clip.UI
         /// Whole body lines the configured height holds under the header, measured on the live chrome
         /// (header shown or hidden, current DPI and fonts), so the window edge never slices a line in half.
         /// </summary>
-        int LinesThatFit()
+        int LinesThatFit(double capW, double capH)
         {
-            var n = _cfg.Notification;
             Foot.Visibility = Visibility.Collapsed;
             Body.MaxHeight = double.PositiveInfinity;
             Body.Text = "X";
-            MeasureRoot(n.Width);
-            double spare = n.Height - Math.Ceiling(Root.DesiredSize.Height);
+            MeasureRoot(capW);
+            double spare = capH - Math.Ceiling(Root.DesiredSize.Height);
             return Math.Max(1, 1 + (int)Math.Floor(spare / LineHeight()));
         }
 
@@ -142,8 +141,10 @@ namespace Clip.UI
             var wrapping = Body.TextWrapping;
             try
             {
-                FillText(new ClipboardItem { Kind = "files", Text = @"C:\Users\Public\Documents\report.xlsx" });
-                FillText(new ClipboardItem { Kind = "text", Text = "Name\tAmount\nRent\t5,000\n" });
+                FillText(new ClipboardItem { Kind = "files", Text = @"C:\Users\Public\Documents\report.xlsx" },
+                    _cfg.Notification.Width, _cfg.Notification.Height);
+                FillText(new ClipboardItem { Kind = "text", Text = "Name\tAmount\nRent\t5,000\n" },
+                    _cfg.Notification.Width, _cfg.Notification.Height);
             }
             catch (Exception) { } // a warm-up is only a speed-up: if it fails the first real toast just pays the cost
             finally

@@ -62,20 +62,7 @@ namespace Clip.Interop
         internal static string[] ReadFilesOpen()
         {
             if (!IsClipboardFormatAvailable(CfHdrop)) return null;
-            byte[] data = ReadOpen(CfHdrop);
-            if (data == null || data.Length < 20) return null;
-            int start = BitConverter.ToInt32(data, 0);
-            bool wide = BitConverter.ToInt32(data, 16) != 0;
-            if (start < 20 || start >= data.Length) return null;
-            string all = wide ? Encoding.Unicode.GetString(data, start, (data.Length - start) & ~1)
-                              : Encoding.Default.GetString(data, start, data.Length - start);
-            var paths = new List<string>();
-            foreach (var p in all.Split('\0'))
-            {
-                if (p.Length == 0) break; // the list ends with an empty string
-                paths.Add(p);
-            }
-            return paths.Count == 0 ? null : paths.ToArray();
+            return FileDropCodec.Decode(ReadOpen(CfHdrop));
         }
 
         /// <summary>Names of every format on the clipboard the caller already has open. Never copies the bytes and never opens it again.</summary>

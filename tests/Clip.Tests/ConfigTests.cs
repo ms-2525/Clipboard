@@ -172,6 +172,17 @@ namespace Clip.Tests
         }
 
         [Theory]
+        [InlineData("Dark", "dark")]
+        [InlineData(" SYSTEM ", "system")]
+        [InlineData("LIGHT", "light")]
+        public void Theme_IsCaseInsensitiveAndCanonicalised(string written, string expected)
+        {
+            Directory.CreateDirectory(DataDir);
+            File.WriteAllText(ConfigFile, "{\"theme\":\"" + written + "\"}");
+            Assert.Equal(expected, Config.Load().Theme);
+        }
+
+        [Theory]
         [InlineData("12h", "12h")]
         [InlineData("24h", "24h")]
         [InlineData("13h", "24h")]

@@ -19,7 +19,7 @@
 ## Architecture (per module: what it owns, what it may use)
 - Repo layout: `Core\` domain + persistence + pure rules; `Interop\` Win32/OS + shared infrastructure; `Host\` WebView2 bridge implementation; `UI\` WPF shell/toast/themes + React page in `UI\web`; `App.xaml(.cs)` + `App.V2.cs` composition root. `docs\CHECKLIST-features.md` and `docs\CHECKLIST-uiux.md` are the acceptance source of truth; `docs\AUDIT-*.md` hold milestone audits.
 - Lifecycle: `App.OnStartup` → `StartV2Shell` (single-instance mutex, store, theme, tray, hotkeys, capture listener, shell warm) → `ShellWindow.Warm` builds the hidden warm surface → `EndWarm` raw-hides it → hotkey/tray `Toggle`/`ShowShell` raw-shows and focuses it; copy/paste go page → `ClipHost` → `ClipboardFormats`/`PasteInjector` writer STA.
-- `Core\` — owns models, SQLite store, config/autostart, capture rules and service, search/export/tags, large-clip policy, toast layout/echo policy, diagnostics. May use `Interop\` listeners/models (accepted `Core ↔ Interop` deviation). Never imports `UI\` or `Host\`.
+- `Core\` — owns models, SQLite store, config/autostart, capture rules and service, search/export/tags, large-clip policy, clipboard action ordering, file-drop codec, toast layout/echo policy, diagnostics. May use `Interop\` listeners/models (accepted `Core ↔ Interop` deviation). Never imports `UI\` or `Host\`.
 - `Interop\` — owns Win32 declarations, clipboard read/write, foreground watch/activation, keyboard chords, hotkey/listener windows, tray, monitor placement, freeze probe. May consume `Core` models. Never imports `UI\` or `Host\`.
 - `Host\` — owns the page bridge: dispatch, queued read-only queries, single-row/body/blob reads, copy/paste/delete/settings/editor/export actions, modal gate. May use `Core` and `Interop`; never touched by `Core`/`Interop`.
 - `UI\` — owns `ShellWindow` (WPF + WebView2 host, raw show/hide, hidden timers), `NotificationWindow` (reused native toast), theme dictionaries, and the React page (`UI\web\src`). May use `Core`, `Interop`, `Host`. Nothing outside `UI` imports `UI`.
@@ -29,10 +29,12 @@
 ## One home for every step (cross-cutting step — the one place it lives — how it is enforced)
 - Capture pipeline (debounce, sequence dedupe, Excel guard, clipboard session, image build, OCR hand-off) — `Core\CaptureService.cs` + `Core\CaptureHelpers.cs` + `Interop\ExcelGuard.cs` — review only + `CaptureHelpersTests`.
 - Clipboard write outcome/fallback policy — `Core\CaptureHelpers.cs` (`ClipboardWriteRule`) + `Interop\ClipboardFormats.Write.cs` (writer STA, busy/failed, cancellation) + `Interop\PasteInjector.cs` — `CaptureHelpersTests`.
+- Clipboard action ordering — `Core\ClipboardActionQueue.cs` (one at a time, request order, failure never stalls) — `CaptureHelpersTests`.
+- File-drop payload encode/decode and paste formats — `Core\FileDropCodec.cs` — `FileDropCodecTests`.
 - Paste orchestration and focus readiness — `Host\ClipHost.Actions.cs` (`PasteAsync`, `WriteClipboardAsync`, `FocusReadyAsync`) — review only + e2e `paste-busy.spec.ts`.
-- Foreground target memory — `Interop\ForegroundWatch.cs` (background validation, `Suggest`/`Target`) + `Core\PasteTargetWindow.cs` — `PasteTargetWindowTests`.
+- Foreground target memory and paste focus guard — `Interop\ForegroundWatch.cs` (background validation, `Suggest`/`Target`) + `Core\PasteTargetWindow.cs` (`IsTaskbarOrOverflow`, `MayTakeFocusForPaste`) — `PasteTargetWindowTests`.
 - Shell visibility/background work — `UI\ShellWindow.xaml.cs` (`ShowShellNative`, `HideShell`) + `UI\ShellWindow.Events.cs` — review only.
-- Toast lifecycle/staleness/placement — `UI\NotificationWindow*.cs` + `Core\ToastLayout.cs` + `Core\ToastEcho` — `ToastEchoTests`, `ToastLayoutTests`.
+- Toast lifecycle/staleness/placement — `UI\NotificationWindow*.cs` + `Core\ToastLayout.cs` + `Core\ToastEcho` (`Signature`, `MessageSignature`) — `ToastEchoTests`, `ToastLayoutTests`.
 - Settings persistence ordering — `Core\ConfigWriter.cs`, `Core\AutostartLane.cs`, `Host\ClipHost.SaveConfig.cs` — `ConfigWriterTests`, `AutostartTests`.
 - Diagnostics/freeze watchdog — `Core\DiagLog.cs` + `Interop\FreezeProbe.cs` — `DiagLogTests`, `FreezeSnapshotTests`.
 - Theme resolution/application — `App.xaml.cs` (`ApplyTheme`, `ResolveTheme`) + `Host\ClipHost.Settings.cs` — `ConfigTests` (resolution) + review only (dictionary swap-on-change).
@@ -85,6 +87,10 @@
 - Excel delayed clipboard rendering freezes Excel for 10-15 s on any read — guard with `ExcelGuard` before touching clipboard; slice the wait so newer copies cancel it.
 - Repeated `WM_CLIPBOARDUPDATE` for one sequence number restarts debounce/supersedes capture — dedupe with `CaptureSequence`.
 - A busy clipboard must not downgrade rich formats to plain: `Restore` returns `Busy` separately from `Failed`.
+- An abandoned writer STA must check `Cancelled()` before every `SetClipboardData` and clear a partial write while still holding the clipboard — checking only before `EmptyClipboard` lets a timed-out write land stale content.
+- Toast work must never copy or parse a multi-MB body: `LargeClipPolicy.Shape` walks quoted cells allocation-free, `ToastEcho.Signature` is length + hash (images by `ImageHash`), and the signature check runs before any formatting.
+- FTS phrases tokenise across punctuation (`foo-bar` matches `"foo bar"`) and missed mid-word substrings (`udget`); phrase hits are verified with the exact predicate and zero-hit words get one unfiltered exact scan.
+- Popup paste must never snatch focus after the user moved on: check Clip still owns the foreground before hiding, and `FocusReadyAsync` refuses to re-activate when a third app came to the front; plain hotkey re-checks the clipboard sequence before writing so a newer copy is never overwritten.
 - Autostart Startup-folder shell COM takes 0.5-2.4 s per read — never on UI thread or first-page `init`; reuse `Autostart.Known` when a save does not touch the switch.
 - `UserPreferenceChanged` fires for unrelated OS events — only swap theme dictionaries when resolved light/dark changes.
 - UI-thread `GC.Collect(blocking: true, compacting: true)` pauses input — kick the browser memory target to Low and let the GC run naturally.

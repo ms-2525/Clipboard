@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
+using System.Threading.Tasks;
 using Clip.Core;
 using Xunit;
 
@@ -8,12 +10,24 @@ namespace Clip.Tests
     public class CaptureHelpersTests
     {
         [Fact]
-        public void BackoffIsBoundedToAboutOneAndAHalfSeconds()
+        public void BackoffIsBoundedToAboutFiveSecondsWithShortFirstAndSmallSteps()
         {
-            Assert.Equal(1500, CaptureRetry.LockBackoffMs.Sum());
+            Assert.Equal(14, CaptureRetry.LockBackoffMs.Length);
+            Assert.Equal(4800, CaptureRetry.LockBackoffMs.Sum());
+            Assert.Equal(550, CaptureRetry.LockBackoffMs.Max()); // a newer copy supersedes within this step
             Assert.Equal(10, CaptureRetry.DelayMs(0));
+            Assert.Equal(550, CaptureRetry.DelayMs(CaptureRetry.LockBackoffMs.Length - 1));
             Assert.Equal(-1, CaptureRetry.DelayMs(CaptureRetry.LockBackoffMs.Length));
             Assert.Equal(-1, CaptureRetry.DelayMs(-1));
+        }
+
+        [Fact]
+        public void WriteBackoffUsesTheEightSecondBudgetWithoutExceedingIt()
+        {
+            Assert.True(ClipboardWritePlan.BudgetMs == 8000);
+            Assert.Equal(7750, CaptureRetry.WriteBackoffMs.Sum());
+            Assert.True(CaptureRetry.WriteBackoffMs.Sum() + 250 <= ClipboardWritePlan.BudgetMs);
+            Assert.Equal(250, ClipboardWritePlan.RetryWaitMs(7750, ClipboardWritePlan.BudgetMs, CaptureRetry.WriteBackoffMs.Length - 1, CaptureRetry.WriteBackoffMs));
         }
 
         [Fact]
@@ -31,6 +45,51 @@ namespace Clip.Tests
             Assert.Equal(-1, ClipboardWritePlan.RetryWaitMs(8000, ClipboardWritePlan.BudgetMs, 0, delays));
             Assert.Equal(-1, ClipboardWritePlan.RetryWaitMs(0, ClipboardWritePlan.BudgetMs, delays.Length, delays));
             Assert.Equal(-1, ClipboardWritePlan.RetryWaitMs(0, ClipboardWritePlan.BudgetMs, -1, delays));
+        }
+
+        [Fact]
+        public void ClipboardWritePlan_RetriesBusyWritesAcrossMostOfTheBudget()
+        {
+            var delays = CaptureRetry.WriteBackoffMs;
+            Assert.Equal(10, ClipboardWritePlan.RetryWaitMs(0, ClipboardWritePlan.BudgetMs, 0, delays));
+            Assert.Equal(400, ClipboardWritePlan.RetryWaitMs(500, ClipboardWritePlan.BudgetMs, 6, delays));
+            Assert.Equal(-1, ClipboardWritePlan.RetryWaitMs(8000, ClipboardWritePlan.BudgetMs, 0, delays));
+            Assert.Equal(-1, ClipboardWritePlan.RetryWaitMs(0, ClipboardWritePlan.BudgetMs, delays.Length, delays));
+        }
+
+        [Fact]
+        public async Task ClipboardActionQueue_RunsInRequestOrderAndContinuesAfterAFailure()
+        {
+            var queue = new ClipboardActionQueue();
+            var log = new List<string>();
+            var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            queue.Enqueue(async () =>
+            {
+                log.Add("copy-start");
+                await gate.Task;
+                log.Add("copy-end");
+            });
+            queue.Enqueue(() =>
+            {
+                log.Add("copy2");
+                throw new InvalidOperationException("boom");
+            });
+            queue.Enqueue(() =>
+            {
+                log.Add("paste");
+                done.SetResult();
+                return Task.CompletedTask;
+            });
+
+            Assert.Equal(new[] { "copy-start" }, log); // the second action waits for the first
+            Assert.True(queue.Busy);
+            gate.SetResult();
+            await done.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await queue.Idle;
+            Assert.Equal(new[] { "copy-start", "copy-end", "copy2", "paste" }, log);
+            Assert.False(queue.Busy);
         }
 
         [Fact]

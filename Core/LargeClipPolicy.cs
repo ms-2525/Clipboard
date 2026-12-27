@@ -98,7 +98,7 @@ namespace Clip.Core
                 // line, not the first. Excel trims trailing empty cells per row, so the first
                 // line is often shorter than the sheet (a title row, or empties Excel dropped);
                 // reading only it undercounted 10 columns as 5.
-                int rows = 1, tabsThisLine = 0, maxTabs = 0;
+                int lineCount = 1, tabsThisLine = 0, maxTabs = 0;
                 for (int i = 0; i < text.Length; i++)
                 {
                     char c = text[i];
@@ -106,22 +106,66 @@ namespace Clip.Core
                     {
                         if (tabsThisLine > maxTabs) maxTabs = tabsThisLine;
                         tabsThisLine = 0;
-                        rows++;
+                        lineCount++;
                         if (c == '\r' && i + 1 < text.Length && text[i + 1] == '\n') i++;
                     }
                     else if (c == '\t') tabsThisLine++;
                 }
                 // A single trailing line break ends the last row; it does not start a new one.
                 char last = text[text.Length - 1];
-                if (last == '\n' || last == '\r') rows--;
+                if (last == '\n' || last == '\r') lineCount--;
                 else if (tabsThisLine > maxTabs) maxTabs = tabsThisLine;
-                return (rows, maxTabs > 0 ? maxTabs + 1 : 1);
+                return (lineCount, maxTabs > 0 ? maxTabs + 1 : 1);
             }
-            var parsed = ClipExport.ParseRows(text);
-            if (parsed.Count == 0) return (0, 0);
-            int widest = 0;
-            foreach (var row in parsed) if (row.Count > widest) widest = row.Count;
-            return (parsed.Count, widest == 0 ? 1 : widest);
+            // Quoted payloads (Excel cell line breaks, quoted CSV): the same row/cell rules as ParseRows, walked
+            // without allocating a string per cell — a multi-MB table must be countable on the UI thread.
+            int rowCount = 0, maxCols = 0, cells = 0;
+            bool fieldEmpty = true, rowHasContent = false;
+            for (int i = 0; i < text.Length;)
+            {
+                char c = text[i];
+                if (c == '"' && fieldEmpty)
+                {
+                    int close = ClipExport.ClosingQuoteIndex(text, i);
+                    if (close >= 0)
+                    {
+                        i = close + 1;
+                        fieldEmpty = false;
+                        rowHasContent = true;
+                        continue;
+                    }
+                }
+                if (c == '\t')
+                {
+                    cells++;
+                    fieldEmpty = true;
+                    rowHasContent = true;
+                    i++;
+                    continue;
+                }
+                if (c == '\r' || c == '\n')
+                {
+                    cells++;
+                    if (cells > maxCols) maxCols = cells;
+                    rowCount++;
+                    cells = 0;
+                    fieldEmpty = true;
+                    rowHasContent = false;
+                    i += (c == '\r' && i + 1 < text.Length && text[i + 1] == '\n') ? 2 : 1;
+                    continue;
+                }
+                fieldEmpty = false;
+                rowHasContent = true;
+                i++;
+            }
+            // A single trailing line break ends the last row; it does not add an empty one.
+            if (rowHasContent || !fieldEmpty || cells > 0)
+            {
+                cells++;
+                if (cells > maxCols) maxCols = cells;
+                rowCount++;
+            }
+            return (rowCount, maxCols == 0 ? 1 : maxCols);
         }
 
         /// <summary>

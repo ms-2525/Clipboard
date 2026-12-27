@@ -66,3 +66,44 @@ test('revisiting a custom tab never flashes the empty state', async ({ page }) =
   await expect(page.locator('.shown-count')).toHaveText(firstCount ?? '')
   await expect(page.locator('.list .empty')).toHaveCount(0)
 })
+
+test('a cached tab refresh keeps the row picked while it was loading', async ({ page }) => {
+  await page.goto(dist + '?mock=1')
+  await page.waitForSelector('.row')
+  const inbox = page.getByRole('tab', { name: /^Inbox/ })
+  const work = page.getByRole('tab', { name: /^Work/ })
+
+  // Populate both tab caches, then slow the next fetch down.
+  await work.click()
+  await page.waitForSelector('.row')
+  await inbox.click()
+  await page.waitForSelector('.row')
+  await page.evaluate(() => {
+    ;(window as unknown as { __mockItemsDelayMs?: number }).__mockItemsDelayMs = 600
+  })
+  await work.click()
+  await page.waitForSelector('.row')
+  await inbox.click()
+
+  // Cached Inbox rows are on screen at once: pick row 2 before the refresh lands.
+  const second = page.locator('.row').nth(1)
+  await second.click()
+  const picked = await second.getAttribute('data-id')
+  await page.waitForTimeout(900)
+  await expect(page.locator('.row[aria-selected="true"]')).toHaveAttribute('data-id', picked ?? '')
+})
+
+test('reset keeps a row picked while the refreshed Inbox is still loading', async ({ page }) => {
+  await page.goto(dist + '?mock=1000')
+  await page.waitForSelector('.row')
+  await page.evaluate(() => {
+    ;(window as unknown as { __mockItemsDelayMs?: number }).__mockItemsDelayMs = 600
+    window.dispatchEvent(new CustomEvent('clip:mock-event', { detail: { event: 'reset' } }))
+  })
+  // The cached Inbox paints instantly: pick row 2 before the refresh reply arrives.
+  const second = page.locator('.row').nth(1)
+  await second.click()
+  const picked = await second.getAttribute('data-id')
+  await page.waitForTimeout(900)
+  await expect(page.locator('.row[aria-selected="true"]')).toHaveAttribute('data-id', picked ?? '')
+})

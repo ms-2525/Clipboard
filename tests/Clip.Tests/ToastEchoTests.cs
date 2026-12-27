@@ -36,5 +36,30 @@ namespace Clip.Tests
         {
             Assert.Equal(stale, ToastEcho.IsStale(waitedMs));
         }
+
+        [Fact]
+        public void Signature_ImagesUseTheHash_SoEqualLengthPicturesDoNotSwallowEachOther()
+        {
+            var a = new ClipboardItem { Kind = "image", Image = new byte[10], ImageHash = "AA" };
+            var b = new ClipboardItem { Kind = "image", Image = new byte[10], ImageHash = "BB" };
+            Assert.NotEqual(ToastEcho.Signature(a), ToastEcho.Signature(b));
+            Assert.Equal(ToastEcho.Signature(a), ToastEcho.Signature(new ClipboardItem { Kind = "image", Image = new byte[99], ImageHash = "AA" }));
+        }
+
+        [Fact]
+        public void Signature_TextIsLengthAndHash_SoDifferentTextNeverMatchesAndHugeBodiesAllocateLittle()
+        {
+            string huge = new string('x', 1_000_000);
+            Assert.NotEqual(ToastEcho.Signature(new ClipboardItem { Kind = "text", Text = "alpha" }),
+                ToastEcho.Signature(new ClipboardItem { Kind = "text", Text = "alphb" }));
+            Assert.Equal(ToastEcho.Signature(new ClipboardItem { Kind = "text", Text = huge }),
+                ToastEcho.Signature(new ClipboardItem { Kind = "text", Text = huge }));
+            ToastEcho.Signature(new ClipboardItem { Kind = "text", Text = huge });
+            long before = System.GC.GetAllocatedBytesForCurrentThread();
+            string signature = ToastEcho.Signature(new ClipboardItem { Kind = "text", Text = huge });
+            long allocated = System.GC.GetAllocatedBytesForCurrentThread() - before;
+            Assert.StartsWith("t:1000000:", signature);
+            Assert.True(allocated < 4096, $"signature allocated {allocated} bytes");
+        }
     }
 }

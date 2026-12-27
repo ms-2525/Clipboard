@@ -35,13 +35,14 @@ namespace Clip.Host
                 return;
             }
             var item = new ClipboardItem { Kind = "image", Image = png };
-            _ = Task.Run(async () =>
+            // Queued on the UI thread after the PNG checks, so it keeps its place in the clipboard order with copy/paste.
+            _clipboardActions.Enqueue(() => Task.Run(async () =>
             {
                 ClipboardPriority.BeginWrite();
                 try
                 {
                     byte[] dib = PasteInjector.BuildDib(png); // decode off the writer STA, as paste does
-                    await WriteClipboardAsync(item, false, dib, "copyImage", CaptureRetry.LockBackoffMs, true);
+                    await WriteClipboardAsync(item, false, dib, "copyImage", CaptureRetry.WriteBackoffMs, true);
                     OnUi(() => Reply(Ok(id, new { copied = true })));
                 }
                 catch (Exception ex)
@@ -50,7 +51,7 @@ namespace Clip.Host
                     OnUi(() => Reply(Ok(id, new { copied = false, error = PasteInjector.ClipboardWriteError })));
                 }
                 finally { ClipboardPriority.EndWrite(); }
-            });
+            }));
         }
     }
 }

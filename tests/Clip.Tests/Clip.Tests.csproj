@@ -54,6 +54,8 @@
     <Compile Include="..\..\Core\ToastLayout.cs" Link="Prod\Core\ToastLayout.cs" />
     <Compile Include="..\..\Core\PasteTargetWindow.cs" Link="Prod\Core\PasteTargetWindow.cs" />
     <Compile Include="..\..\Core\CaptureHelpers.cs" Link="Prod\Core\CaptureHelpers.cs" />
+    <Compile Include="..\..\Core\ClipboardActionQueue.cs" Link="Prod\Core\ClipboardActionQueue.cs" />
+    <Compile Include="..\..\Core\FileDropCodec.cs" Link="Prod\Core\FileDropCodec.cs" />
     <!-- The OCR queue POLICY only. OcrService itself stays out (WinRT above); the capacity, drop-oldest
          and single-consumer rules it uses were extracted into this pure file so they are testable. -->
     <Compile Include="..\..\Core\OcrQueue.cs" Link="Prod\Core\OcrQueue.cs" />

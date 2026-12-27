@@ -18,11 +18,13 @@
 - `Autostart` / `AutostartLane` — Startup-folder shortcut, serialized shell-COM lane, `Known` cache, write-only-when-different (`Core\Autostart.cs`, `Core\AutostartLane.cs`)
 - `LargeClipPolicy` — text-only/too-large thresholds, Excel cell estimate, toast sampling, shape, top-rows preview (`Core\LargeClipPolicy.cs`)
 - `TextGrid` — tabular detection, padded grid formatting for toast (`Core\TextGrid.cs`)
-- `ToastLayout` / `ToastEcho` — image-toast sizing, echo suppression/stale-drop rules (`Core\ToastLayout.cs`)
+- `ToastLayout` / `ToastEcho` — image-toast sizing, monitor-clamped auto-fit, echo/stale-drop rules, length+hash signatures (`Core\ToastLayout.cs`)
+- `ClipboardActionQueue` — runs clipboard writes/pastes one at a time in request order (`Core\ClipboardActionQueue.cs`)
+- `FileDropCodec` — CF_HDROP encode/decode and copy-effect paste formats for file rows (`Core\FileDropCodec.cs`)
 - `ClipExport` / `HtmlToMarkdown*` / `CsvLocale` behavior — export formats and TSV row parsing (`Core\ClipExport.cs`, `Core\HtmlToMarkdown*.cs`)
 - `ClipSearch` / `SearchService` / `ClipTags` / `ClipLinks` — tag/text query parsing, filtering, badges, link extraction (`Core\ClipSearch.cs`, `Core\SearchService.cs`, `Core\ClipTags.cs`, `Core\ClipLinks.cs`)
 - `OcrQueue` / `OcrService` — shared single-consumer OCR queue policy and WinRT OCR runner (`Core\OcrQueue.cs`, `Core\OcrService.cs`)
-- `PasteTargetWindow` — taskbar/tray-overflow class names that are never paste targets (`Core\PasteTargetWindow.cs`)
+- `PasteTargetWindow` — taskbar/tray-overflow class names and the popup-paste foreground guard (`Core\PasteTargetWindow.cs`)
 - `DiagLog` — async diagnostic log, step labels, freeze watchdog and snapshot policy (`Core\DiagLog.cs`)
 
 ### Interop — Win32 and OS infrastructure

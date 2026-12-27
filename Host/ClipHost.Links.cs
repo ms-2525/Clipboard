@@ -29,13 +29,14 @@ namespace Clip.Host
                 Reply(Error(id, new ArgumentException("There is nothing to copy, or the text is too long (limit " + MaxCopyTextChars + " characters).")));
                 return;
             }
-            _ = Task.Run(async () =>
+            // Queued on the UI thread so a copy-address requested beside a paste keeps its clipboard order.
+            _clipboardActions.Enqueue(() => Task.Run(async () =>
             {
                 ClipboardPriority.BeginWrite();
                 try
                 {
                     var item = new ClipboardItem { Kind = "text", Text = text };
-                    uint seq = await WriteClipboardAsync(item, true, null, "copyText", CaptureRetry.LockBackoffMs);
+                    uint seq = await WriteClipboardAsync(item, true, null, "copyText", CaptureRetry.WriteBackoffMs);
                     // Suppression is set before priority drops, so a deferred capture never stores our own write.
                     SuppressCapture?.Invoke(seq);
                     OnUi(() => Reply(Ok(id, new { copied = true })));
@@ -46,7 +47,7 @@ namespace Clip.Host
                     OnUi(() => Reply(Ok(id, new { copied = false, error = PasteInjector.ClipboardWriteError })));
                 }
                 finally { ClipboardPriority.EndWrite(); }
-            });
+            }));
         }
 
         object OpenLink(JsonElement p)

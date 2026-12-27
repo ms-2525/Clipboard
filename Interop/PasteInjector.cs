@@ -34,15 +34,19 @@ namespace Clip.Interop
             {
                 // Caller is expected to have loaded the full image blob (ClipboardStore.GetImage) onto the item.
                 // captureBack leaves the privacy opt-out off so Clip stores this write as a new image clip.
-                if (item.Image is not { Length: > 0 }) throw new InvalidOperationException(ClipboardWriteError);
+                // A permanent data problem, not a busy clipboard: WriteClipboardAsync must not retry it for 8 s.
+                if (item.Image is not { Length: > 0 })
+                    throw new InvalidOperationException("This image is missing from the clip and cannot be pasted.");
                 return Written(ClipboardFormats.WriteImage(item.Image, dib ?? BuildDib(item.Image), !captureBack));
             }
 
-            if (item?.Formats != null && item.Formats.Count > 0)
+            if (item != null && (item.Kind == "files" || (item.Formats != null && item.Formats.Count > 0)))
             {
                 // Round-trip every format; only a format failure may fall back to plain text. A busy clipboard
                 // must throw so the caller's retry loop writes the rich formats again, never a plain downgrade.
-                var state = ClipboardFormats.Restore(item.Formats);
+                // Files always re-offer CF_HDROP and a copy effect (older rows have text only; cut clips stay copies).
+                var formats = item.Kind == "files" ? FileDropCodec.ForPaste(item) : item.Formats;
+                var state = ClipboardFormats.Restore(formats);
                 if (ClipboardWriteRule.FallBackToText(state) && !string.IsNullOrEmpty(item.Text))
                     state = ClipboardFormats.WriteText(item.Text);
                 return Written(state);

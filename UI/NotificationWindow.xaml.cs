@@ -92,10 +92,13 @@ namespace Clip.UI
         /// <param name="preview">Image copies: a frozen bitmap already at toast size, prepared off the UI thread.</param>
         public void ShowFor(ClipboardItem item, BitmapSource preview = null)
         {
-            if (SwallowBurstEcho(SignatureOf(item))) return;
+            if (SwallowBurstEcho(ToastEcho.Signature(item))) return;
             long started = Stopwatch.GetTimestamp();
             var n = _cfg.Notification;
             _timer?.Stop();
+            var target = ResolveTarget();
+            double capW = Math.Min(n.Width, target.DipWidth - EdgeGap * 2);
+            double capH = Math.Min(n.Height, target.DipHeight - EdgeGap * 2);
 
             AppName.Text = item.AppName;
             AppName.Visibility = n.ShowApp ? Visibility.Visible : Visibility.Collapsed;
@@ -109,12 +112,14 @@ namespace Clip.UI
             ThumbImg.Source = null;
             ThumbImg.Visibility = Visibility.Collapsed;
             Body.Visibility = Visibility.Visible;
-            Body.Foreground = (Brush)FindResource("Fg75");
+            // A resource reference, not a resolved brush: a theme swap while the toast is up must re-colour it.
+            Body.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "Fg75");
             // The window instance is reused for every capture, so each body starts on the toast's own
             // face; only the spreadsheet branch below switches to monospace for its padded grid.
             Body.FontFamily = new FontFamily("Segoe UI"); // not Sora: blotchy at toast sizes (see XAML note)
             Body.TextWrapping = TextWrapping.Wrap;
             Foot.Visibility = Visibility.Collapsed;
+            Foot.Text = "";
 
             bool image = item.Kind == "image";
             // The preview is decoded and frozen off the UI thread at toast size; never decode a stored
@@ -124,36 +129,28 @@ namespace Clip.UI
                 ThumbImg.Source = preview;
                 ThumbImg.Visibility = Visibility.Visible;
                 Body.Visibility = Visibility.Collapsed;
-                PresentIfFresh(started);
+                PresentIfFresh(started, target, capW, capH);
                 return;
             }
             if (image)
             {
                 Body.Text = "Image copied";
-                Body.Foreground = (Brush)FindResource("Muted");
+                Body.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "Muted");
             }
             else
             {
                 using var step = DiagLog.Step("toast", "body text", 30);
-                FillText(item);
+                FillText(item, capW, capH);
             }
 
-            PresentIfFresh(started);
+            PresentIfFresh(started, target, capW, capH);
         }
 
         /// <summary>Present only if ShowFor's formatting stayed inside the stale window; drop a frozen half-built toast.</summary>
-        void PresentIfFresh(long started)
+        void PresentIfFresh(long started, MonitorPlacement.Monitor target, double capW, double capH)
         {
             if (ToastEcho.IsStale(DiagLog.Ms(started))) { DiagLog.Write("toast", "dropped stale toast mid-build"); DismissNow(); return; }
-            Present(started);
-        }
-
-        /// <summary>Toast identity for burst-echo suppression: text by body, an image by payload size.</summary>
-        static string SignatureOf(ClipboardItem item)
-        {
-            if (item == null) return "null";
-            if (item.Kind == "image") return "i:" + (item.Image?.Length ?? item.Thumb?.Length ?? 0);
-            return "t:" + (item.Text ?? "");
+            Present(started, target, capW, capH);
         }
 
         /// <summary>
@@ -174,22 +171,40 @@ namespace Clip.UI
         /// <summary>A plain message (first run, skipped capture, hotkey conflict) in the same reused toast.</summary>
         public void ShowMessage(string message)
         {
-            if (SwallowBurstEcho("m:" + (message ?? ""))) return;
+            if (SwallowBurstEcho(ToastEcho.MessageSignature(message)))
+            {
+                // Same message still on screen (e.g. a second oversized copy): a new attempt deserves a full
+                // toast, not the few milliseconds left on the first one. Keep the card up and re-clock it.
+                if (_onScreen && _timer != null)
+                {
+                    _lastSignatureUtc = DateTime.UtcNow;
+                    _timer.Stop();
+                    _timer.Interval = TimeSpan.FromMilliseconds(_cfg.Notification.DurationMs);
+                    _timer.Start();
+                }
+                return;
+            }
             long started = Stopwatch.GetTimestamp();
             var n = _cfg.Notification;
             _timer?.Stop();
+            var target = ResolveTarget();
+            double capW = Math.Min(n.Width, target.DipWidth - EdgeGap * 2);
+            double capH = Math.Min(n.Height, target.DipHeight - EdgeGap * 2);
             AppName.Text = Assembly.GetEntryAssembly().GetName().Name;
             AppName.Visibility = n.ShowApp ? Visibility.Visible : Visibility.Collapsed;
             Time.Visibility = Visibility.Collapsed;
             ThumbImg.Source = null;
             ThumbImg.Visibility = Visibility.Collapsed;
-            Body.Foreground = (Brush)FindResource("Fg75");
+            Body.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "Fg75");
             Body.FontFamily = new FontFamily("Segoe UI"); // not Sora: blotchy at toast sizes (see XAML note) // the toast is reused: never inherit a grid face
             Body.TextWrapping = TextWrapping.Wrap; // the toast is reused: never inherit a grid's no-wrap
             Body.Visibility = Visibility.Visible;
-            SetBody(message ?? "", LinesThatFit());
+            // The toast is reused: a message must never keep the previous table's "N rows × C columns" footer.
+            Foot.Visibility = Visibility.Collapsed;
+            Foot.Text = "";
+            SetBody(message ?? "", LinesThatFit(capW, capH));
             if (ToastEcho.IsStale(DiagLog.Ms(started))) { DiagLog.Write("toast", "dropped stale message toast mid-build"); DismissNow(); return; }
-            Present(started);
+            Present(started, target, capW, capH);
         }
 
         /// <summary>
@@ -199,9 +214,19 @@ namespace Clip.UI
         /// up and the whole app frozen. The window is shown only after WPF has rendered a frame with this
         /// toast's own content, so a frozen render thread can never leave an empty rectangle on screen.
         /// </summary>
-        void Present(long started)
+        static MonitorPlacement.Monitor ResolveTarget(Config cfg) => cfg.Notification.MainMonitorOnly
+            ? MonitorPlacement.Primary()
+            : MonitorPlacement.Active();
+
+        MonitorPlacement.Monitor ResolveTarget() => ResolveTarget(_cfg);
+
+        void Present(long started, MonitorPlacement.Monitor target, double capW, double capH)
         {
             var n = _cfg.Notification;
+            // Duration is snapshotted now: Settings' Preview restores its draft as soon as this method
+            // returns, while the dismissal timer is armed later on the next rendered frame. Width and
+            // height are only read synchronously below, before that return.
+            int durationMs = n.DurationMs;
             // Â§3.2: content decides both dimensions, the configured values cap them. A one-word copy
             // gets a narrow toast; a long paragraph stops at the maximum width and wraps until the
             // maximum height, never a fixed box with dead space.
@@ -212,19 +237,11 @@ namespace Clip.UI
             // way the HWND is moved to the chosen monitor FIRST, so the DIP Left/Top written below are
             // interpreted at that monitor's scale; the old cursor-screen DIP math used another monitor's
             // scale and straddled the seam on a mixed-DPI setup.
-            global::Clip.Interop.MonitorPlacement.Monitor target;
             using (DiagLog.Step("toast", "move to monitor", 30))
-            {
-                target = n.MainMonitorOnly
-                    ? global::Clip.Interop.MonitorPlacement.Primary()
-                    : global::Clip.Interop.MonitorPlacement.Active();
-                global::Clip.Interop.MonitorPlacement.MoveTo(this, target);
-            }
+                MonitorPlacement.MoveTo(this, target);
             double sc = target.Scale;
             using (DiagLog.Step("toast", "measure", 30))
             {
-                double capW = Math.Min(n.Width, target.DipWidth - EdgeGap * 2);
-                double capH = Math.Min(n.Height, target.DipHeight - EdgeGap * 2);
                 // Image toasts get the 1.8x box; the window itself must use the image
                 // caps too, or the enlarged MaxWidth/MaxHeight below would be clipped
                 // back to the text size by the Height/Width math underneath.
@@ -279,7 +296,7 @@ namespace Clip.UI
             if (ToastEcho.IsStale(DiagLog.Ms(started))) { DiagLog.Write("toast", "dropped stale toast after layout"); DismissNow(); return; }
             EnsureHiddenRenderable();
             UpdateLayout();
-            WaitForRenderThenShow(generation, started);
+            WaitForRenderThenShow(generation, started, durationMs);
         }
 
         /// <summary>
@@ -303,7 +320,7 @@ namespace Clip.UI
         /// proves the render thread presented it. A freeze before then leaves the window hidden; a freeze
         /// after ShowWindow has already put real content on screen, and the staleness check hides it.
         /// </summary>
-        void WaitForRenderThenShow(int generation, long started)
+        void WaitForRenderThenShow(int generation, long started, int durationMs)
         {
             int frames = 0;
             EventHandler onRendering = null;
@@ -319,7 +336,7 @@ namespace Clip.UI
                     if (hwnd != IntPtr.Zero) NativeMethods.ShowWindow(hwnd, SwShowNoActivate);
                 if (generation != _generation) return;
                 if (ToastEcho.IsStale(DiagLog.Ms(started))) { DiagLog.Write("toast", "dropped stale toast after showing"); DismissNow(); return; }
-                _timer.Interval = TimeSpan.FromMilliseconds(_cfg.Notification.DurationMs);
+                _timer.Interval = TimeSpan.FromMilliseconds(durationMs);
                 _armedGeneration = generation;
                 _onScreen = true;
                 _timer.Start();
