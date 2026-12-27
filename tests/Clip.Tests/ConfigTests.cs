@@ -133,7 +133,7 @@ namespace Clip.Tests
         [Theory]
         [InlineData(0, 75)]
         [InlineData(500, 100)]
-        [InlineData(88, 88)]
+        [InlineData(90, 90)]
         public void UiZoom_IsClampedTo75Through100(int written, int expected)
         {
             Directory.CreateDirectory(DataDir);

@@ -9,7 +9,7 @@ Checked on the Vite page (`?mock=real`, `?mock=1000`) at a 2× device scale, 900
 | Inbox list | Fixed. Image rows were a full-width 240px band with the words hidden. Rich rows showed a sliced `ent-->` from a CF_HTML offset. |
 | Rich text editor | Discard bar sits under the title. Second Cancel closes. Image frame keeps a 240px slot so the sheet does not jump. |
 | Images tab | First tile is selected on open (`aria-selected` on tile 1) for both fixtures. Not a current defect. |
-| Settings / zoom | Zoom is WebView2 `ZoomFactor` from 75 to 100. Keyboard steps of 5 match the host clamp. Not re-measured inside the running exe. |
+| Settings / zoom | Zoom is WebView2 `ZoomFactor` from 75 to 100 in 5% steps (slider and keyboard), default 100; the slider applies on release. Not re-measured inside the running exe. |
 | Toast | WPF text mode set to Display + ClearType. |
 | Tray | Not changed. The 1px menu host stays transparent on purpose. |
 

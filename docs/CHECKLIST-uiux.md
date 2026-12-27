@@ -6,7 +6,7 @@ card groups, dirty-gated Save, error banner, 430 nav scroll-fade). The code unde
 W-04, K-09, S-06** changed, so those rows return to **NOT RUN** until re-proven. Builder evidence only:
 `dotnet build -c Release` 0/0, `tsc --noEmit` clean, Playwright **120 passed / 2 skipped** (settings specs
 included), settings revamp screenshots in `%TEMP%\opencode\settings-revamp\` and `settings-fixes\` (fresh
-sub-agent reads). Not yet re-run: live host theme/restart, invalid-input live check, zoom re-measure.
+sub-agent reads). Not yet re-run: live host theme/restart, invalid-input live check.
 
 **Status 28 Nov (buyer audit, headless):** the row verdicts below are unchanged, but the audit fixed the
 visual P1s it found and re-ran the page gate: **61/61 Playwright tests**, `tsc` clean. Fixed: dark
@@ -117,7 +117,7 @@ fresh visual pass may sign these.
 | ID | Row (failable) | M | Status | Evidence |
 |---|---|---|---|---|
 | W-01 | 900 / 720 / 600 / 480 / 430: zero horizontal overflow, both themes | `[L]` | **PASS** | Re-measured at 07:42 on the final bundle: `scrollWidth − clientWidth = 0` at all five sizes, both themes (`s17\verify-0742.log`); `s4a\EVIDENCE.md` for the original table; `s18\final-report.json` re-confirms 430 after the tab strip. Re-measured after S20's fit-content strip and footer hint: `docW == innerW` on all ten width/theme pairs (`s20\proof-report.json` K1). |
-| W-02 | Zoom 100 / 125 / 150 %: zero horizontal overflow on page, dialog and editor | `[L]` | **NOT RUN** | **28 Dec settings revamp** resized the dialog and changed its layout; zoom re-measure owed. Prior evidence (`docs\AUDIT-visual-3.md`) superseded for the dialog. |
+| W-02 | Zoom 75 / 90 / 100 % (5 % steps, apply-on-release slider): zero horizontal overflow on page, dialog and editor | `[L]` | **PASS** | Fresh independent sub-agent pass on bundle `7A47E529…FDB4` (3,319,413 B; hash unchanged through the run), CSS-viewport emulation at 900×700 / 1000×778 / 1200×933: `scrollWidth == clientWidth` on page, Settings `.dialog` / `.dialog-body` (838/838) and editor doc / overlay / scroll / page (878/878 page); past-right count 0 everywhere; Appearance at rest is 526/526 (no vertical overflow) with the helper note fully visible on one line; slider min 75 / max 100, 75/90/100 reachable, Ctrl chords clamp 75–100 and reset 100, mouse drag 100→95→90 shows the value while held and commits on release. Screenshots and `measure-final.json` in `%TEMP%\opencode\zoom-final-verify-3\`. Emulation only: live WebView2 rescale-on-release is the owner's check. |
 | W-03 | Settings fits the real 900×700 window; nothing below an invisible fold | `[L]` | **NOT RUN** | **28 Dec settings revamp** changed dialog height (668 px cap) and pane contents. Builder e2e loop checks five of six sections for zero body overflow at 900×700 (120 passed); fresh measured pass owed. Prior evidence superseded. |
 | W-04 | At 430 the settings overflow is visible (thumb, fade or "more" cue), not hidden | `[L]` | **NOT RUN** | **28 Dec settings revamp** made the 430 nav a horizontal scroller with an edge fade; pane content and scroll height changed. Fresh 430 re-measure owed. Prior evidence superseded. |
 | W-05 | Toast and export menu at 430: no clipped text, no overflow | `[U]` | **PASS** | Fresh pass `docs\AUDIT-visual-3.md` at 430x700: toast `331/331` (title/sub 245/245) at x 75.4-408, export menu `152/152` at x 255-409, items `140/140` each (`Save as… Ctrl E`, `Text (.txt)`, `Markdown (.md)`), page `430/430`, nothing past `innerWidth`, no clipped or ellipsised text (`430-toast.png`, `430-export.png`). Re-measured on the rebuilt page `87329539…` with identical numbers. |
@@ -222,7 +222,7 @@ carry a written owner-accepted deviation in the release gate below.
 Cutover requires **all 54 rows PASS**, or a written owner-accepted deviation for the named row. A
 deviation is not a PASS and is recorded in this section before the release commit.
 
-**Not PASS today - 0 FAIL + 9 NOT RUN:**
+**Not PASS today - 0 FAIL + 8 NOT RUN:**
 
 | Row | Why |
 |---|---|
@@ -230,7 +230,6 @@ deviation is not a PASS and is recorded in this section before the release commi
 | `G-02` NOT RUN | V4 (25 Nov) moved the tab strip into `card-head`; chrome re-read owed at 900 + 430. |
 | `G-04` NOT RUN | 28 Dec settings revamp: surface rebuilt (six sections, card groups); fresh visual pass owed. |
 | `C-05` NOT RUN | 28 Dec revamp changed `pickTheme`; live theme + restart re-check owed. |
-| `W-02` NOT RUN | 28 Dec revamp resized the dialog; zoom re-measure owed. |
 | `W-03` NOT RUN | 28 Dec revamp changed height/content; measured 900×700 fit owed. |
 | `W-04` NOT RUN | 28 Dec revamp changed 430 nav/scroll; 430 re-measure owed. |
 | `K-09` NOT RUN | 28 Dec revamp changed focusable controls; focus-trap re-check owed. |
@@ -278,8 +277,9 @@ verdict.
 1. **Tray item hover pill** — the pointer pill is now read (`246,246,246` on `#FFFFFF`, pass 3); what is still
    missing is a **keyboard-driven** pill: `Down` with the menu open left the pointer's row lit and never moved
    a highlight. Owner decided 25 Nov: the tray menu is **mouse-only**; no keyboard pill is intended. Keyboard users drive the app through `Alt+V` and shortcuts instead.
-2. **125 % zoom (W-02)** — the shell at 125 %, page, dialog and editor, zero overflow; only 100 and 150
-   were measured.
+2. **Live zoom drag (W-02)** — the page emulation proves the slider commits on release at 75/90/100 %
+   (fresh pass on bundle `7A47E529…FDB4`, `%TEMP%\opencode\zoom-final-verify-3\`); the owner should
+   confirm the drag at 90 % in the real exe, where WebView2 rescales the whole window on release.
 3. **430 toast and export menu (W-05)** — `release-visual\37-430-toast.png` / `38-430-export.png` exist but
    were never read or signed.
 4. **Real IME (K-07)** — a composition open while the popup is up; Esc cancels the composition, Enter

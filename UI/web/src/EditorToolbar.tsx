@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Editor } from '@tiptap/core'
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
+import { SHORTCUTS } from './shortcuts'
 import {
   IconAddRow,
   IconBold,
@@ -195,13 +196,13 @@ export function EditorToolbar({ editor, pop, setPop, size, onSize, onSingleLine,
 
   return (
     <div className="toolbar">
-      <button className="tool" data-on={editor.isActive('bold')} onClick={() => editor.chain().focus().toggleBold().run()} title="Bold (Ctrl+B)" aria-label="Bold">
+      <button className="tool" data-on={editor.isActive('bold')} onClick={() => editor.chain().focus().toggleBold().run()} title={`Bold (${SHORTCUTS.bold})`} aria-label="Bold">
         <IconBold />
       </button>
-      <button className="tool" data-on={editor.isActive('italic')} onClick={() => editor.chain().focus().toggleItalic().run()} title="Italic (Ctrl+I)" aria-label="Italic">
+      <button className="tool" data-on={editor.isActive('italic')} onClick={() => editor.chain().focus().toggleItalic().run()} title={`Italic (${SHORTCUTS.italic})`} aria-label="Italic">
         <IconItalic />
       </button>
-      <button className="tool" data-on={editor.isActive('underline')} onClick={() => editor.chain().focus().toggleUnderline().run()} title="Underline (Ctrl+U)" aria-label="Underline">
+      <button className="tool" data-on={editor.isActive('underline')} onClick={() => editor.chain().focus().toggleUnderline().run()} title={`Underline (${SHORTCUTS.underline})`} aria-label="Underline">
         <IconUnderline />
       </button>
       <button className="tool" data-on={editor.isActive('strike')} onClick={() => editor.chain().focus().toggleStrike().run()} title="Strikethrough" aria-label="Strikethrough">
@@ -379,10 +380,10 @@ export function EditorToolbar({ editor, pop, setPop, size, onSize, onSingleLine,
 
       <span className="tool-sep" />
 
-      <button className="tool" onClick={() => editor.chain().focus().undo().run()} disabled={!editor.can().undo()} title="Undo (Ctrl+Z)" aria-label="Undo">
+      <button className="tool" onClick={() => editor.chain().focus().undo().run()} disabled={!editor.can().undo()} title={`Undo (${SHORTCUTS.undo})`} aria-label="Undo">
         <IconUndo />
       </button>
-      <button className="tool" onClick={() => editor.chain().focus().redo().run()} disabled={!editor.can().redo()} title="Redo (Ctrl+Y)" aria-label="Redo">
+      <button className="tool" onClick={() => editor.chain().focus().redo().run()} disabled={!editor.can().redo()} title={`Redo (${SHORTCUTS.redo})`} aria-label="Redo">
         <IconRedo />
       </button>
       <button

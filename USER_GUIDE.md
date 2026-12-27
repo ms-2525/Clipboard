@@ -132,8 +132,8 @@ never removed automatically.
 Right-clicking a clip opens one menu:
 
 - **Edit** (F2) — open the editor (§8).
-- **Copy** — put the clip back on the clipboard without pasting. Double-clicking the row does the
-  same.
+- **Copy** (Ctrl+C copies and hides Clip) — put the clip back on the clipboard without pasting.
+  Double-clicking the row does the same without hiding Clip.
 - **Copy link address** — shown only when the clip has links in it (a copied hyperlink shows its
   words, not its address). One link copies its address straight away. Several links open a list:
   click one to copy just that address, or **Copy all links** for every one as "words – address",
@@ -145,14 +145,15 @@ Right-clicking a clip opens one menu:
 - **Open in default app** (Ctrl+O) — saves the clip to a temporary file and opens it in its usual app.
   Not shown for file lists.
 - **Clip info** (Ctrl+I) — the full detail view (§6).
-- **Move to** — the destination tabs with a tick on the one the clip is in.
+- **Move to tab** (Ctrl+M) — the destination tabs with a tick on the one the clip is in.
 
 ## 8. Editing a clip
 
 Select a clip and press **F2**, or choose **Edit**. The editor opens on the same clip — saving
 changes it in place, it does not make a second copy.
 
-- Use the toolbar for bold, italic, headings, lists, links and clearing formatting.
+- Use the toolbar for bold (**Ctrl+B**), italic (**Ctrl+I**), underline (**Ctrl+U**),
+  headings, lists, links and clearing formatting. **Ctrl+Z** undoes typing and **Ctrl+Y** redoes it.
 - Point at a link (or put the cursor in it) to see its full address with **Copy**, **Edit**,
   **Open** (in your browser or mail app) and **Remove** (keeps the words, drops the address).
   Only web (http/https) and email addresses can be opened.
@@ -236,7 +237,7 @@ not a promise. Small, blurred or stylised text is missed more often.
 
 Open Settings from the gear in the list, from the tray menu, or by pressing the gear. Settings has
 sections down the left: **General**, **Shortcuts**, **Capture**, **Appearance**, **Notifications**,
-**Storage** and **About**. **Save changes** keeps everything on the open page; zoom applies the moment you pick it.
+**Storage** and **About**. **Save changes** keeps everything on the open page; zoom applies when you let go of its slider.
 
 - **General**
   - *Start on login* — start Clip with Windows. On for fresh installs; mirrors the tray
@@ -259,8 +260,11 @@ sections down the left: **General**, **Shortcuts**, **Capture**, **Appearance**,
     when you want a plain paste).
 - **Appearance**
   - *Theme* — Light, Dark or System (follows Windows while System is chosen).
-  - *Zoom* — 80%, 100%, 125% or 150%. It changes on screen as you pick it and is saved at once;
-    **Ctrl +** and **Ctrl −** step it, **Ctrl+0** returns to 100%.
+  - *Zoom* — 75% to 100% in 5% steps, 100% by default; lower sizes fit more on screen. Drag the
+    slider and let go: Clip resizes then and saves at once, so the handle stays under your pointer
+    while you drag. **Ctrl +** and **Ctrl −** step it by 5% and **Ctrl+0** returns to 100% while
+    Settings is closed. Zoom scales Clip's window only; notifications keep their own size settings;
+    for larger text everywhere, use Windows display scaling.
 - **Notifications** — the toast that confirms each capture.
   - *Seconds to display* (1–10) — how long the toast stays on screen.
   - *Maximum width* (240–900) and *Maximum height* (60–700) — the largest the toast may
@@ -292,6 +296,7 @@ your current bindings and can be changed on the spot.
 | Alt+V (default) | show Clip |
 | Ctrl+Shift+V (default) | paste the newest clip as plain text, no window; images do nothing |
 | Enter | paste the selected clip |
+| Ctrl+C | copy the selected clip and hide Clip (paste it yourself) |
 | Ctrl+Shift+V (in the list) | paste the selected clip as plain text |
 | Ctrl+1 … Ctrl+9 | paste row 1 to 9 (a bare digit searches) |
 | ↑ / ↓ | move the selection |
@@ -300,6 +305,7 @@ your current bindings and can be changed on the spot.
 | PageUp / PageDown | move one page |
 | Ctrl+↑ / Ctrl+↓ | previous / next day |
 | ← / → / Ctrl+Tab | change tab |
+| Space, then arrows (on a custom tab) | pick up and reorder tabs; Enter drops, Esc cancels |
 | Ctrl+Shift+← / Ctrl+Shift+→ | move the clip to the next tab |
 | type | search from anywhere in the list |
 | Ctrl+K or Ctrl+F | focus the search box |
@@ -307,14 +313,16 @@ your current bindings and can be changed on the spot.
 | Esc | clear the search, then hide Clip |
 | F2 | open the editor / close the editor |
 | Ctrl+S (in the editor) | save and keep editing |
+| Ctrl+B / Ctrl+I / Ctrl+U (in the editor) | bold / italic / underline |
+| Ctrl+Y (in the editor) | redo typing |
 | Del | delete the selected clips (asks first) |
-| Ctrl+Z | undo the delete |
+| Ctrl+Z | undo the delete; in the editor, undo typing |
 | Ctrl+P | pin or unpin the selected clip |
 | Ctrl+M | move the selected clip to a tab |
 | Ctrl+O | open the selected clip in its default app |
 | Ctrl+I | show the selected clip's details |
 | Ctrl+0 | zoom to 100% |
-| Ctrl++ / Ctrl+− | step the zoom |
+| Ctrl++ / Ctrl+− | step the zoom by 5% |
 | ↑↓ Enter Esc (in dialogs) | choose, confirm, close |
 
 ## 15. Where your data lives

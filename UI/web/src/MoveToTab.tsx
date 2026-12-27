@@ -2,6 +2,7 @@ import { useEffect, useRef, type KeyboardEvent as ReactKeyboardEvent, type RefOb
 import * as Dialog from '@radix-ui/react-dialog'
 import type { ClipItem, HostTab } from './host'
 import { focusOnDialogClose, stopDialogEscape } from './useDialogBehaviour'
+import { Keycaps, SHORTCUTS } from './shortcuts'
 
 export interface MoveTarget {
   id: number | null
@@ -121,9 +122,23 @@ export function MovePicker({
             )}
           </div>
           <div className="dialog-foot">
-            <span className="t-meta grow">↑↓ choose · Enter move · Esc close</span>
+            <span className="t-meta grow dialog-hints">
+              <span className="hint-pair">
+                <Keycaps combo={SHORTCUTS.upDown} /> choose
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="hint-pair">
+                <Keycaps combo={SHORTCUTS.paste} /> move
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="hint-pair">
+                <Keycaps combo={SHORTCUTS.close} /> close
+              </span>
+            </span>
             <Dialog.Close asChild>
-              <button className="btn ghost">Cancel</button>
+              <button className="btn ghost">
+                Cancel <Keycaps combo={SHORTCUTS.close} />
+              </button>
             </Dialog.Close>
           </div>
         </Dialog.Content>

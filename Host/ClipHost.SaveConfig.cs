@@ -198,11 +198,7 @@ namespace Clip.Host
 
                 DiagLog.Write("settings", "save: changed=" + (changed.Count == 0 ? "none" : string.Join(",", changed))
                     + " autostart " + autostart + " (" + (on ? "on" : "off") + ") ui " + uiMs + " ms total " + DiagLog.Ms(started) + " ms");
-                OnUi(() =>
-                {
-                    Reply(Ok(id, new { config = ConfigDto(on), hotkeyError }));
-                    Emit("settingsSaved", ConfigDto(on));
-                });
+                OnUi(() => Reply(Ok(id, new { config = ConfigDto(on), hotkeyError })));
             });
         }
     }

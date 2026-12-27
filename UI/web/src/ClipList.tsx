@@ -1,4 +1,4 @@
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, type CSSProperties } from 'react'
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, type CSSProperties, type ReactNode } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import type { ClipBody, ClipItem, ItemPreview } from './host'
 import { dateBucket, type TimeFormat } from './format'
@@ -27,7 +27,7 @@ interface Props {
   /** Power Query head for large rows: exact totals without the full body. */
   getItemPreview?: (id: number, maxRows?: number) => Promise<ItemPreview | null>
   emptyTitle: string
-  emptySub: string
+  emptySub: ReactNode
   /** Plain query words (no `tag:` filter): what plain row text highlights. */
   highlight?: string[]
   /** Row preview lines (1..20): every non-image row clamps to this many wrapped lines. */

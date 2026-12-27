@@ -96,6 +96,14 @@ test('Ctrl+Tab cycles tabs forward and Ctrl+Shift+Tab cycles back', async ({ pag
   await expect(search(page)).toHaveValue('stripe')
 })
 
+test('New tab closes its empty field when another tab is picked, like Escape', async ({ page }) => {
+  await page.getByRole('button', { name: 'New tab' }).click()
+  await expect(page.getByLabel('New tab name')).toBeVisible()
+  await page.getByRole('tab', { name: /Images/ }).click()
+  await expect(page.getByLabel('New tab name')).toHaveCount(0)
+  await expect(activeTab(page)).toHaveText('Images')
+})
+
 test('the Images tab is a saved tag:image view and matches the tag search', async ({ page }) => {
   await page.keyboard.type('tag:image', { delay: 20 })
   await expect(search(page)).toHaveValue('tag:image')
@@ -300,15 +308,38 @@ test('arrow keys change time format, theme and zoom', async ({ page }) => {
   await page.keyboard.press('ArrowRight')
   await expect(theme.locator('[aria-checked="true"]')).not.toHaveText(before)
 
-  // 100% is the top of the slider, so Left is the key that moves it.
   // press() focuses the thumb and delivers the key to it. A page-level press
   // lands on the theme radio, which still owns focus after the arrow above.
   const zoom = page.getByRole('slider', { name: 'App size' })
   const start = Number(await zoom.getAttribute('aria-valuenow'))
   await zoom.press('ArrowLeft')
-  await expect(zoom).toHaveAttribute('aria-valuenow', String(start - 1))
+  await expect(zoom).toHaveAttribute('aria-valuenow', String(start - 5))
   await page.keyboard.press('Escape')
   await expect(page.locator('.dialog')).toHaveCount(0)
+})
+
+test('Ctrl + / − step zoom by 5% within 75–100% and Ctrl+0 resets', async ({ page }) => {
+  for (let i = 0; i < 10; i++) await page.keyboard.press('Control+-')
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  await page.getByRole('button', { name: 'Appearance', exact: true }).click()
+  const zoom = page.getByRole('slider', { name: 'App size' })
+  await expect(zoom).toHaveAttribute('aria-valuenow', '75')
+  await expect(zoom).toHaveAttribute('aria-valuemin', '75')
+  await expect(zoom).toHaveAttribute('aria-valuemax', '100')
+  await expect(zoom).toHaveAttribute('aria-valuetext', '75%')
+  await page.keyboard.press('Escape')
+
+  await page.keyboard.press('Control+=')
+  await page.keyboard.press('Control+=')
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  await page.getByRole('button', { name: 'Appearance', exact: true }).click()
+  await expect(zoom).toHaveAttribute('aria-valuenow', '85')
+  await page.keyboard.press('Escape')
+
+  await page.keyboard.press('Control+0')
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  await page.getByRole('button', { name: 'Appearance', exact: true }).click()
+  await expect(zoom).toHaveAttribute('aria-valuenow', '100')
 })
 
 test('the image editor offers Open in app and Export; the files editor offers neither', async ({ page }) => {

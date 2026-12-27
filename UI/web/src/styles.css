@@ -1254,6 +1254,18 @@ button.chip.tag:hover {
   color: var(--fg48);
   font-size: 10px;
 }
+.dialog-hints {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+}
+.hint-pair {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
 
 /* ---------- buttons ---------- */
 .btn {
@@ -1294,6 +1306,11 @@ button.chip.tag:hover {
 }
 .btn.primary:hover {
   filter: brightness(1.06);
+}
+.btn.primary:not(:disabled) .keycap {
+  background: transparent;
+  border-color: color-mix(in srgb, var(--on-accent) 65%, transparent);
+  color: var(--on-accent);
 }
 .btn.danger {
   /* Destructive is a colour cue at rest, not only on hover: danger ink + tinted edge. */
@@ -1711,7 +1728,9 @@ button.chip.tag:hover {
   *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+    /* transition-duration alone leaves transition-property: all active for 0.01ms, so layout reads
+       during a menu open see the pre-transition transform and double-apply the popper offset. */
+    transition: none !important;
     scroll-behavior: auto !important;
   }
 }
@@ -2127,7 +2146,8 @@ button.chip.tag:hover {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.ctx-item .keycap {
+.ctx-item > .keycap,
+.ctx-item > .keycaps {
   margin-left: auto;
   flex-shrink: 0;
 }
@@ -2137,6 +2157,9 @@ button.chip.tag:hover {
   display: grid;
   place-items: center;
   color: var(--fg48);
+}
+.ctx-item > .keycaps + .ctx-chevron {
+  margin-left: 0;
 }
 .ctx-item.danger {
   color: var(--danger);
@@ -2221,9 +2244,18 @@ button.chip.tag:hover {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  flex-shrink: 0;
+  vertical-align: middle;
 }
 .keycaps .keycap {
   height: 20px;
+}
+.keycap-sep {
+  color: var(--fg48);
+  font-family: var(--mono);
+  font-size: 10px;
+  line-height: 1;
+  user-select: none;
 }
 .hotkey-field {
   min-width: 128px;

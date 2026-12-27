@@ -3,6 +3,7 @@ import * as Dialog from '@radix-ui/react-dialog'
 import type { ClipItem } from './host'
 import { PickerList, type PickerItem } from './MoveToTab'
 import { focusOnDialogClose, stopDialogEscape } from './useDialogBehaviour'
+import { Keycaps, SHORTCUTS } from './shortcuts'
 
 /** The ids Core\ClipSearch.cs treats as `code:`; every other id filters as itself. */
 const LANGUAGES = ['csharp', 'typescript', 'javascript', 'python', 'rust', 'php', 'go', 'java', 'shell']
@@ -115,9 +116,23 @@ export function TagPicker({
             )}
           </div>
           <div className="dialog-foot">
-            <span className="t-meta grow">↑↓ choose · Enter filter · Esc close</span>
+            <span className="t-meta grow dialog-hints">
+              <span className="hint-pair">
+                <Keycaps combo={SHORTCUTS.upDown} /> choose
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="hint-pair">
+                <Keycaps combo={SHORTCUTS.paste} /> filter
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="hint-pair">
+                <Keycaps combo={SHORTCUTS.close} /> close
+              </span>
+            </span>
             <Dialog.Close asChild>
-              <button className="btn ghost">Cancel</button>
+              <button className="btn ghost">
+                Cancel <Keycaps combo={SHORTCUTS.close} />
+              </button>
             </Dialog.Close>
           </div>
         </Dialog.Content>

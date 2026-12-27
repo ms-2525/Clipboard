@@ -9,6 +9,7 @@ import * as Tabs from '@radix-ui/react-tabs'
 import { IconPlus, IconWarning } from './icons'
 import { messageOf } from './host'
 import { focusOnDialogClose, stopDialogEscape } from './useDialogBehaviour'
+import { Keycaps, SHORTCUTS } from './shortcuts'
 
 export interface StripTab {
   id: number | null
@@ -182,6 +183,15 @@ export function TabStrip({ tabs, activeId, onSelect, onCreate, onRename, onDelet
     setEdit(null)
     setError('')
   }
+
+  // Switching tabs leaves the new/rename field the same way Esc does.
+  const lastActive = useRef(activeId)
+  useEffect(() => {
+    if (lastActive.current === activeId) return
+    lastActive.current = activeId
+    setEdit(null)
+    setError('')
+  }, [activeId])
 
   const submit = async () => {
     if (!edit || busy) return
@@ -396,7 +406,7 @@ export function TabStrip({ tabs, activeId, onSelect, onCreate, onRename, onDelet
               <div className="dialog-foot">
                 <Dialog.Close asChild>
                   <button className="btn ghost" autoFocus disabled={deleting}>
-                    Cancel
+                    Cancel <Keycaps combo={SHORTCUTS.close} />
                   </button>
                 </Dialog.Close>
                 <button className="btn danger" disabled={deleting} onClick={() => void deleteTab()}>

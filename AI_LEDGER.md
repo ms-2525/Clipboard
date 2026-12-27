@@ -42,6 +42,7 @@
 - Diagnostics/freeze watchdog — `Core\DiagLog.cs` + `Interop\FreezeProbe.cs` — `DiagLogTests`, `FreezeSnapshotTests`.
 - Theme resolution/application — `App.xaml.cs` (`ApplyTheme`, `ResolveTheme`) + `Host\ClipHost.Settings.cs` — `ConfigTests` (resolution) + review only (dictionary swap-on-change).
 - Shared queue policy — `Host\ClipHost.ReadQueue.cs` (lane priority, key replacement) — `ReadQueueTests`.
+- Shortcut labels and keycap hints — `UI\web\src\shortcuts.tsx` (`SHORTCUTS`, `Keycaps`, `shortcutSections`) used by menus, buttons, footers, dialogs and Settings → Shortcuts — `UI\web\e2e\shortcut-hints.spec.ts` + review only.
 
 ## Look-up lists (one line per file in docs/ledger/: what it lists and when to search it)
 - `docs/ledger/shared-modules.md` — every reusable piece (name — purpose — location) — search before writing anything new.
@@ -55,6 +56,7 @@
 - Pure captured rule with unit test — `Core\LargeClipPolicy.cs` + `tests\Clip.Tests\LargeClipPolicyTests.cs`; `Core\CaptureHelpers.cs` + `CaptureHelpersTests.cs`.
 - Bridge read on its own queue/connection — `Host\ClipHost.Read.cs` + `Host\ClipHost.Rows.cs` (`ReadBodyAt`), `Host\ClipHost.Queries.cs` (`OpenRead`).
 - Page regression test — `UI\web\e2e\paste-busy.spec.ts`, `UI\web\e2e\tabcache.spec.ts`.
+- Shortcut hint beside an action — `UI\web\src\shortcuts.tsx` (`Keycaps` + `SHORTCUTS`), shown in `RowMenu.tsx`, `EditorOverlay.tsx`, `App.tsx`, dialog footers; e2e `UI\web\e2e\shortcut-hints.spec.ts`.
 
 ## Do not build on (code a planned change will replace — what replaces it — when)
 - WPF `Window.Hide()`/`Show()` for shell visibility — replaced by raw `ShowWindow` helpers + `_shown` state — do not reintroduce on the shell hot path.
@@ -84,6 +86,7 @@
 - Cursor/selection contract (page): buttons/links/clickable controls `cursor: pointer`; `button:disabled` `default`; menus, rows, chips, toolbar/header/footer chrome, dialogs' heads/feet, toasts, tooltips, popovers `cursor: default` + `user-select: none`; text inputs/editor content stay `text`/selectable; never use `cursor: context-menu`; `ShellWindow` sets `AllowExternalDrop="False"` so a read-only shell never shows a drop cursor. Enforced by `UI\web\e2e\cursor.spec.ts` + `rowmenu.spec.ts`.
 - Do not add animations/loading screens unless asked; loading cues are delayed and state-based.
 - Contrast (page tokens in `UI\web\src\styles.css` `:root` / `[data-theme='dark']`): text >= 4.5:1, control rest/focus edges >= 3:1 via `--control` / `--accent-text`; `--hairline`, `--line-soft`, `--divider` are decorative container lines only; `--accent` is button/logo fill, `--accent-text` is ink for links, counts, slider ranges, meters and state dots on light surfaces; the logo glyph uses theme-fixed `--logo-line`.
+- Every shortcut shown in the page comes from `SHORTCUTS` and renders through `<Keycaps>` in `UI\web\src\shortcuts.tsx` (no hardcoded shortcut labels or local keycap renderers); the same labels feed Settings → Shortcuts.
 
 ## Traps (what broke before — how to avoid it)
 - WPF `Window.Hide()` / animation clocks wait on the render thread and froze the UI for seconds — use raw `ShowWindow(SW_HIDE/SW_SHOW)` for shell/toast and frame-gated show for toasts.
@@ -106,6 +109,8 @@
 - UI-thread `GC.Collect(blocking: true, compacting: true)` pauses input — kick the browser memory target to Low and let the GC run naturally.
 - The V2 popup carries `WS_EX_TOPMOST` (`WindowChrome.Apply(this, topmost: true)`); dropping it regressed ACC-v2 P1 (visible shell buried by another app makes Alt+V look dead). Create `_showSignal` right after mutex ownership and keep `SignalRunningShell`'s 3 s retry, or a second launch during WebView2 warm-up exits silently.
 - A search box holding text is typing, not the list (`useClipboardKeys.ts` `typingText`): only explicitly global chords (Ctrl+1..9, Ctrl+Tab, Ctrl+F/K, Ctrl+Shift+V, native Ctrl+C/Z) may fire while it has text; `Ctrl+-`/`Ctrl+0` zoom chords follow the same `matrixEnabled` overlay guard as the rest of the key matrix. At short heights (`max-height: 500px`) lift `.empty` above `.toast-region`, and hide-image filtering applies only to unfiltered `items`, never to `found.items`.
+- Zoom is 75–100% in 5% steps (slider, arrows and Ctrl±; Ctrl+0 = 100), clamped in Config/Host/App/SettingsDialog and applied once as WebView2 `ZoomFactor`. The slider keeps a local draft and commits only on `onValueCommit`: applying zoom mid-drag rescales the dialog under the pointer and makes the handle jump away (owner report 28 Dec). Larger text belongs to Windows display scaling; owner uses 90%. The page never listens for a `settingsSaved` event: `saveConfig`'s reply already carries the config, and the duplicate event reverted an unsaved theme preview and stale-zoomed the slider.
+- Reduced motion must use `transition: none` in the `prefers-reduced-motion` block, not only `transition-duration: 0.01ms`: the default `transition-property: all` made a 0.01ms transform transition, so RowMenu's layout read saw the pre-transform wrapper rect and double-translated the menu off-screen.
 - The row hover tooltip uses `RowView.full` (untruncated, newline-normalised), while `RowView.plain` stays capped for paint; `rowViews` LRU estimates bytes from `full`.
 - Playwright cache here uses `chromium-1255`; e2e expects `chromium-1243`/`chromium_headless_shell-1243` — create temporary junctions and remove them with `cmd /c rmdir` (never delete the target).
 - Windows file locks in tests/temp DB cleanup — `SqliteConnection.ClearAllPools()` and best-effort delete.
@@ -115,6 +120,7 @@
 - Unit tests — xUnit — `dotnet test tests\Clip.Tests`.
 - Page types/build/e2e — tsc/Vite/Playwright — `cd UI\web; npm.cmd run typecheck; npm.cmd run build; npm.cmd run e2e`.
 - Cursor/selection contract — Playwright computed-style assertions — `UI\web\e2e\cursor.spec.ts`, `rowmenu.spec.ts`, `countmenu.spec.ts`.
+- Shortcut hints on every shortcutted action — Playwright e2e + review only for new actions — `UI\web\e2e\shortcut-hints.spec.ts`.
 - No whitespace/conflict markers — git — `git diff --check`.
 - No hardcoded colors outside `UI\Themes\*.xaml` — review only (AGENTS gate gap).
 - No TODO/FIXME/stubs/Console.WriteLine — review only (AGENTS gate gap).

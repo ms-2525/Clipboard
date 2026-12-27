@@ -4,6 +4,7 @@ import * as Dialog from '@radix-ui/react-dialog'
 import type { ClipItem } from './host'
 import { focusOnDialogClose, stopDialogEscape } from './useDialogBehaviour'
 import { IconWarning } from './icons'
+import { Keycaps, SHORTCUTS } from './shortcuts'
 
 interface Props {
   clips: ClipItem[] | null
@@ -57,13 +58,15 @@ export function DeleteConfirm({ clips, onCancel, onConfirm, returnFocus }: Props
                 {`Delete ${count} clips?`}
               </Dialog.Title>
               <Dialog.Description id="delete-desc" className="t-sec">
-                {`${count} clips will be deleted. Text clips can be restored with Ctrl+Z.`}
+                {count} clips will be deleted. Text clips can be restored with <Keycaps combo={SHORTCUTS.undo} />.
               </Dialog.Description>
             </div>
           </div>
           <div className="dialog-foot" ref={footRef}>
             <Dialog.Close asChild>
-              <button className="btn ghost" autoFocus>Cancel</button>
+              <button className="btn ghost" autoFocus>
+                Cancel <Keycaps combo={SHORTCUTS.close} />
+              </button>
             </Dialog.Close>
             <button className="btn danger" onClick={onConfirm}>
               Delete

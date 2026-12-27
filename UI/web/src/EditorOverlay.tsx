@@ -23,6 +23,7 @@ import type { ClipBody, ClipItem, ItemPreview } from './host'
 import { formatTime, type TimeFormat } from './format'
 import { IconCheck, IconClose, IconWarning } from './icons'
 import { stopDialogEscape } from './useDialogBehaviour'
+import { Keycaps, SHORTCUTS } from './shortcuts'
 
 interface Props {
   clip: ClipItem
@@ -570,7 +571,7 @@ export function EditorOverlay({ clip, timeFormat, getItem, getItemPreview, getIm
           }}
         >
           <div className="editor-head">
-            <button className="icon-btn ghost" onClick={requestClose} aria-label="Close editor" title="Close (Esc)">
+            <button className="icon-btn ghost" onClick={requestClose} aria-label="Close editor" title={`Close (${SHORTCUTS.close} or ${SHORTCUTS.edit})`}>
               <IconClose />
             </button>
             <div className="grow">
@@ -585,7 +586,7 @@ export function EditorOverlay({ clip, timeFormat, getItem, getItemPreview, getIm
             </div>
             <div className="editor-actions">
               <button className="btn ghost" onClick={requestClose}>
-                Cancel
+                Cancel <Keycaps combo={SHORTCUTS.close} />
               </button>
               {clip.kind !== 'files' && (
                 <>
@@ -607,8 +608,13 @@ export function EditorOverlay({ clip, timeFormat, getItem, getItemPreview, getIm
                   </button>
                 </>
               )}
-              <button className="btn primary" onClick={() => void save()} disabled={saving || loading || readOnlyPreview} title={readOnlyPreview ? 'Large clips open read-only: paste still pastes everything' : 'Save clip (Ctrl+S)'}>
-                {saving ? 'Saving…' : 'Save clip'}
+              <button
+                className="btn primary"
+                onClick={() => void save()}
+                disabled={saving || loading || readOnlyPreview}
+                title={readOnlyPreview ? 'Large clips open read-only: paste still pastes everything' : `Save clip (${SHORTCUTS.save})`}
+              >
+                {saving ? 'Saving…' : <>Save clip <Keycaps combo={SHORTCUTS.save} /></>}
               </button>
             </div>
           </div>
@@ -743,8 +749,8 @@ export function EditorOverlay({ clip, timeFormat, getItem, getItemPreview, getIm
             <span className="spacer" />
             <span className="t-meta">{dirty ? 'Unsaved changes' : 'Saved to this clip'}</span>
             <span className="hint editor-foot-hint">
-              <span className="keycap">Ctrl+S</span> Save
-              <span className="keycap" style={{ marginLeft: 8 }}>Esc</span> Close
+              <Keycaps combo={SHORTCUTS.save} /> Save
+              <Keycaps combo={`${SHORTCUTS.close} / ${SHORTCUTS.edit}`} style={{ marginLeft: 8 }} /> Close
             </span>
           </div>
 
@@ -758,7 +764,7 @@ export function EditorOverlay({ clip, timeFormat, getItem, getItemPreview, getIm
                   : 'Your edits to this clip have not been saved yet.'
               }
               onBack={keepEditing}
-              hint={<><span className="keycap">Enter</span> Save · <span className="keycap">Esc</span> Discard</>}
+              hint={<><Keycaps combo={SHORTCUTS.paste} /> Save · <Keycaps combo={SHORTCUTS.close} /> Discard</>}
             >
               <button className="btn danger" onClick={onClose}>
                 Discard and close
@@ -778,7 +784,7 @@ export function EditorOverlay({ clip, timeFormat, getItem, getItemPreview, getIm
                 setConfirmConvert(false)
                 editor.commands.focus()
               }}
-              hint={<><span className="keycap">Enter</span> Save as text · <span className="keycap">Esc</span> Close the editor</>}
+              hint={<><Keycaps combo={SHORTCUTS.paste} /> Save as text · <Keycaps combo={SHORTCUTS.close} /> Close the editor</>}
             >
               <button
                 className="btn primary"

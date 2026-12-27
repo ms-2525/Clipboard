@@ -334,7 +334,7 @@ New Playwright assertions: arrow keys change time format, theme and zoom; a shif
 
 Deliberately not done:
 - No new Playwright test for Space-to-reorder on a custom tab. The existing "Left/Right from the tab strip change one tab, not two" test still passes. Keyboard pickup is Space only.
-- Zoom is a slider (75–100), not a third radio group. Time format has two options and theme has three. The old "nine radios" count is not what the file contains.
+- Zoom is a slider (75–100 in 5% steps since 28 Dec; 1% steps in that wave), not a third radio group. Time format has two options and theme has three. The old "nine radios" count is not what the file contains.
 - `lucide-react` 1.84.0 has no `Bold`, `TriangleAlert` or `Trash2`. The adapter uses `LetterB`, `TriangleExclamationPoint` and `Trash`. `IconAddRow`, `IconTaskList` and `IconOrderedList` stay hand-drawn.
 - This Radix radio build moves focus on an arrow before it checks the item. `SettingsDialog` applies the next value on `onKeyDownCapture`.
 - Settings close-focus still focuses the Settings button only. It does not fall back to `.row[tabindex="0"]`.

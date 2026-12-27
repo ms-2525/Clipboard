@@ -7,7 +7,7 @@ import * as RadioGroup from '@radix-ui/react-radio-group'
 import * as Progress from '@radix-ui/react-progress'
 import type { HostSettings, NotificationPreviewDraft, SaveConfigResult, SettingsPatch } from './host'
 import { formatBytes } from './ClipInfo'
-import { shortcutSections, ShortcutCombo } from './ShortcutsDialog'
+import { Keycaps, SHORTCUTS, shortcutSections } from './shortcuts'
 import { stopDialogEscape } from './useDialogBehaviour'
 import { IconBell, IconChevron, IconClose, IconDatabase, IconInfo, IconKeyboard, IconMonitor, IconMoon, IconSettings, IconSun, LogoGlyph } from './icons'
 
@@ -44,6 +44,7 @@ interface Props {
 
 const ZOOM_MIN = 75
 const ZOOM_MAX = 100
+const ZOOM_STEP = 5
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 /**
@@ -81,18 +82,6 @@ function comboOf(event: KeyboardEvent): string | null {
   return [...mods, name].join('+')
 }
 
-function Keycaps({ combo }: { combo: string }) {
-  return (
-    <span className="keycaps">
-      {combo.split('+').filter(Boolean).map((part, index) => (
-        <span className="keycap" key={`${part}-${index}`}>
-          {part}
-        </span>
-      ))}
-    </span>
-  )
-}
-
 type Section = 'general' | 'appearance' | 'shortcuts' | 'notifications' | 'storage' | 'about'
 
 const SECTIONS: { id: Section; label: string; icon: React.ComponentType }[] = [
@@ -126,6 +115,7 @@ export function SettingsDialog({ open, onOpenChange, settings, appName, appVersi
   const [notifPosition, setNotifPosition] = useState(settings.notification.position)
   const [storageFailed, setStorageFailed] = useState(false)
   const [themeChoice, setThemeChoice] = useState(settings.themeChoice)
+  const [zoomDraft, setZoomDraft] = useState(settings.uiZoom)
   const [timeFormat, setTimeFormat] = useState(settings.timeFormat)
   const [hotkey, setHotkey] = useState(settings.hotkey)
   const [plainHotkey, setPlainHotkey] = useState(settings.hotkeyPlain)
@@ -278,6 +268,12 @@ export function SettingsDialog({ open, onOpenChange, settings, appName, appVersi
     }
     onOpenChange(next)
   }
+
+  // Keep the thumb still while dragging: applying zoom rescales the dialog under the pointer.
+  // The draft shows the percentage; the host zooms once, when the slider is released.
+  useEffect(() => {
+    setZoomDraft(settings.uiZoom)
+  }, [open, settings.uiZoom])
 
   const pickZoom = (zoom: number) => {
     setCapturing(null)
@@ -475,7 +471,9 @@ export function SettingsDialog({ open, onOpenChange, settings, appName, appVersi
                           <div className="grow">
                             <div className="label">Open Clip shortcut</div>
                             <div className="t-sec">
-                              {capturing === 'open' ? 'Press the new shortcut. Esc keeps the current one.' : 'Click the keys, then press the new shortcut.'}
+                              {capturing === 'open' ? (
+                                <>Press the new shortcut. <Keycaps combo={SHORTCUTS.close} /> keeps the current one.</>
+                              ) : 'Click the keys, then press the new shortcut.'}
                             </div>
                           </div>
                           <button
@@ -497,7 +495,9 @@ export function SettingsDialog({ open, onOpenChange, settings, appName, appVersi
                           <div className="grow">
                             <div className="label">Plain-text paste shortcut</div>
                             <div className="t-sec">
-                              {capturing === 'plain' ? 'Press the new shortcut. Esc keeps the current one.' : 'Pastes the newest clip as plain text, without opening the list.'}
+                              {capturing === 'plain' ? (
+                                <>Press the new shortcut. <Keycaps combo={SHORTCUTS.close} /> keeps the current one.</>
+                              ) : 'Pastes the newest clip as plain text, without opening the list.'}
                             </div>
                           </div>
                           <button
@@ -527,7 +527,7 @@ export function SettingsDialog({ open, onOpenChange, settings, appName, appVersi
                                   <div className="grow">
                                     <div className="label readonly">{entry.label}</div>
                                   </div>
-                                  <ShortcutCombo combo={entry.combo} />
+                                  <Keycaps combo={entry.combo} />
                                 </div>
                               ))}
                             </div>
@@ -540,7 +540,7 @@ export function SettingsDialog({ open, onOpenChange, settings, appName, appVersi
                     <>
                       <div className="settings-pane-head">
                         <div className="t-title">Appearance</div>
-                        <div className="t-sec">Theme previews live, App size saves at once, the rest saves with the button.</div>
+                        <div className="t-sec">Theme previews live; App size applies when you let go and saves at once; the rest saves with the button.</div>
                       </div>
                       <div className="set-group">
                         <div className="set-subtitle">Theme</div>
@@ -621,18 +621,28 @@ export function SettingsDialog({ open, onOpenChange, settings, appName, appVersi
                         <div className="set-row">
                           <div className="grow">
                             <div className="label">App size</div>
-                            <div className="t-sec">Scales text and spacing; 100% is the normal size.</div>
+                            <div className="t-sec">Scales Clip's window; lower fits more.</div>
                           </div>
-                          <Slider.Root className="slider" min={ZOOM_MIN} max={ZOOM_MAX} step={1} value={[settings.uiZoom]} onValueChange={([value]) => pickZoom(value)}>
+                          <Slider.Root
+                            className="slider"
+                            min={ZOOM_MIN}
+                            max={ZOOM_MAX}
+                            step={ZOOM_STEP}
+                            value={[zoomDraft]}
+                            onValueChange={([value]) => setZoomDraft(value)}
+                            onValueCommit={([value]) => pickZoom(value)}
+                          >
                             <Slider.Track className="slider-track">
                               <Slider.Range className="slider-range" />
                             </Slider.Track>
                             {/* The thumb is the slider. A label on the root never reaches it. */}
-                            <Slider.Thumb className="slider-thumb" aria-label="App size" />
+                            <Slider.Thumb className="slider-thumb" aria-label="App size" aria-valuetext={`${zoomDraft}%`} />
                           </Slider.Root>
-                          <span className="set-value">{settings.uiZoom}%</span>
+                          <span className="set-value">{zoomDraft}%</span>
                         </div>
-                        <div className="t-sec set-note">Saved at once; Ctrl++ and Ctrl+0 work with Settings closed.</div>
+                        <div className="t-sec set-note">
+                          Applies on release and saves. <Keycaps combo={SHORTCUTS.zoomStep} /> step 5%; <Keycaps combo={SHORTCUTS.zoomReset} /> resets.
+                        </div>
                       </div>
                     </>
                   )}
@@ -904,7 +914,9 @@ export function SettingsDialog({ open, onOpenChange, settings, appName, appVersi
           <div className="dialog-foot">
             <span className="spacer" />
             <Dialog.Close asChild>
-              <button className="btn ghost">Cancel</button>
+              <button className="btn ghost">
+                Cancel <Keycaps combo={SHORTCUTS.close} />
+              </button>
             </Dialog.Close>
             <button className="btn primary" onClick={() => void save()} disabled={saving || !dirty}>
               {saving ? 'Saving…' : 'Save changes'}

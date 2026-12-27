@@ -4,6 +4,7 @@ import type { ClipItem } from './host'
 import { formatStamp, type TimeFormat } from './format'
 import { focusOnDialogClose, stopDialogEscape } from './useDialogBehaviour'
 import { IconInfo } from './icons'
+import { Keycaps, SHORTCUTS } from './shortcuts'
 
 /** 1234 B → "1.2 KB"; the Info dialog and the storage notice share the one shape. */
 export function formatBytes(bytes: number): string {
@@ -110,9 +111,13 @@ export function ClipInfo({
             )}
           </div>
           <div className="dialog-foot clipinfo-foot">
-            <span className="t-meta">Esc close</span>
+            <span className="t-meta">
+              <Keycaps combo={SHORTCUTS.close} /> close
+            </span>
             <Dialog.Close asChild>
-              <button className="btn ghost">Close</button>
+              <button className="btn ghost">
+                Close <Keycaps combo={SHORTCUTS.close} />
+              </button>
             </Dialog.Close>
           </div>
         </Dialog.Content>
@@ -167,9 +172,13 @@ export function StorageNotice({
             </div>
           </div>
           <div className="dialog-foot">
-            <span className="t-meta grow">Esc close</span>
+            <span className="t-meta grow">
+              <Keycaps combo={SHORTCUTS.close} /> close
+            </span>
             <Dialog.Close asChild>
-              <button className="btn primary">OK</button>
+              <button className="btn primary">
+                OK <Keycaps combo={SHORTCUTS.close} />
+              </button>
             </Dialog.Close>
           </div>
         </Dialog.Content>

@@ -3,6 +3,7 @@ import * as ContextMenu from '@radix-ui/react-context-menu'
 import type { ClipItem, ClipLink } from './host'
 import type { MoveTarget } from './MoveToTab'
 import { allLinksText, MENU_LINKS, shortHref } from './RowLinks'
+import { Keycaps, SHORTCUTS } from './shortcuts'
 import {
   IconCheck,
   IconChevron,
@@ -159,7 +160,7 @@ export function RowMenu({
     >
       <span className="ctx-icon">{icon}</span>
       <span className="ctx-label">{label}</span>
-      {hint ? <span className="keycap">{hint}</span> : null}
+      {hint ? <Keycaps combo={hint} /> : null}
     </ContextMenu.Item>
   )
 
@@ -196,8 +197,8 @@ export function RowMenu({
           <div className="ctx-title" title={`${clip.app} · ${clip.title}`}>
             {clip.app} · {clip.title || 'Untitled clip'}
           </div>
-          {item('edit', 'Edit', <IconEdit />, onEdit, 'F2')}
-          {item('copy', 'Copy', <IconCopy />, onCopy)}
+          {item('edit', 'Edit', <IconEdit />, onEdit, SHORTCUTS.edit)}
+          {item('copy', 'Copy', <IconCopy />, onCopy, SHORTCUTS.copy)}
           {links.length === 1 &&
             item('link', 'Copy link address', <IconLinkSmall />, () => onCopyLink(links[0].href, shortHref(links[0].href)))}
           {links.length > 1 && (
@@ -248,10 +249,10 @@ export function RowMenu({
             </ContextMenu.Group>
           )}
           {canSave && item('save', 'Export', <IconDownload />, onSaveAs)}
-          {item('delete', 'Delete', <IconTrash />, onDelete, 'Del', true)}
+          {item('delete', 'Delete', <IconTrash />, onDelete, SHORTCUTS.delete, true)}
           {canOpen && <ContextMenu.Separator className="ctx-sep" />}
-          {canOpen && item('open', 'Open in default app', <IconOpen />, onOpenDefault, 'Ctrl O')}
-          {item('info', 'Clip info', <IconInfo />, onInfo, 'Ctrl I')}
+          {canOpen && item('open', 'Open in default app', <IconOpen />, onOpenDefault, SHORTCUTS.openDefault)}
+          {item('info', 'Clip info', <IconInfo />, onInfo, SHORTCUTS.info)}
           <ContextMenu.Separator className="ctx-sep" />
           <ContextMenu.Item
             ref={moveRef}
@@ -274,6 +275,7 @@ export function RowMenu({
               <IconFolder />
             </span>
             <span className="ctx-label">Move to tab</span>
+            <Keycaps combo={SHORTCUTS.moveTab} />
             <span className="ctx-chevron">{openDests ? <IconChevron /> : <IconChevronRight />}</span>
           </ContextMenu.Item>
           {openDests && (

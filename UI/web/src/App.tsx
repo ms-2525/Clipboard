@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import clsx from 'clsx'
 import * as Tooltip from '@radix-ui/react-tooltip'
 import { ClipList, type ClipListHandle } from './ClipList'
@@ -10,8 +10,9 @@ import { ClipInfo, StorageNotice } from './ClipInfo'
 import { SettingsDialog } from './SettingsDialog'
 import { TagPicker, canonicalTag, clearTagTokens, tagToken, TAG_ALIASES, TAG_VOCAB } from './TagPicker'
 import { TabStrip, type StripTab } from './TabStrip'
-import { createHost, messageOf, toSettings, type ClipItem, type HostConfig, type HostSettings, type HostTab, type InitResult, type SaveConfigResult, type SearchResult, type SettingsPatch } from './host'
+import { createHost, messageOf, toSettings, type ClipItem, type HostSettings, type HostTab, type InitResult, type SaveConfigResult, type SearchResult, type SettingsPatch } from './host'
 import { useClipboardKeys } from './useClipboardKeys'
+import { Keycaps, SHORTCUTS } from './shortcuts'
 import { afterPaint, diag, elapsed, setDiagEnabled } from './diag'
 import { stopDialogEscape } from './useDialogBehaviour'
 import { forgetBody, peekLinks } from './rich'
@@ -695,7 +696,7 @@ export default function App() {
               : activeTab?.kind === 'pinned'
                 ? 'Nothing pinned'
                 : `Nothing in “${tabLabel}”`
-  const emptySub =
+  const emptySub: ReactNode =
     searching && visible.length === 0
       ? 'Searching your history.'
       : loadingTab && visible.length === 0
@@ -703,12 +704,12 @@ export default function App() {
         : images
           ? 'Copy a screenshot or a picture and it will show up here.'
           : searchActive
-            ? 'Try a different search, or clear it with Esc.'
+            ? <>Try a different search, or clear it with <Keycaps combo={SHORTCUTS.close} />.</>
             : tab == null
               ? 'Copy something and it will appear here.'
               : activeTab?.kind === 'pinned'
-                ? 'Press Ctrl+P on a clip to keep it here.'
-                : 'Right-click a clip and move it here.'
+                ? <>Press <Keycaps combo={SHORTCUTS.pin} /> on a clip to keep it here.</>
+                : <>Right-click a clip and move it here, or press <Keycaps combo={SHORTCUTS.moveTab} />.</>
 
   /** The `tag:` fragment being typed, or null when no dropdown may show (Q9 one-tag lock). */
   const tagFrag = useMemo(() => {
@@ -1157,7 +1158,7 @@ export default function App() {
 
   useEffect(() => {
     if (!matrixEnabled) return
-    // Whole-percent steps across the 75–100 range: Ctrl+0 jumps to the designed size.
+    // 5% steps across the 75–100 range: Ctrl+0 jumps to the designed size.
     const onKey = (event: KeyboardEvent) => {
       if (!(event.ctrlKey || event.metaKey) || event.altKey) return
       let next: number | null = null
@@ -1528,10 +1529,6 @@ export default function App() {
           )
           return
         }
-        if (event === 'settingsSaved') {
-          applySettings(toSettings(data as HostConfig))
-          return
-        }
         if (event === 'themeChanged') {
           const next = (data as { theme?: string } | undefined)?.theme
           if (next === 'dark' || next === 'light') setTheme(next)
@@ -1688,7 +1685,7 @@ export default function App() {
                 <IconClose />
               </button>
             ) : (
-              <span className="keycap search-key">Ctrl K</span>
+              <Keycaps combo={SHORTCUTS.search} className="search-key" />
             )}
           </div>
 
@@ -1866,16 +1863,19 @@ export default function App() {
             <span className="spacer" />
             <div className="footer-right">
               <span className="hint">
-                <span className="keycap">Ctrl T</span> tags
+                <Keycaps combo={SHORTCUTS.paste} /> paste
               </span>
               <span className="hint">
-                <span className="keycap">Ctrl C</span> copy
+                <Keycaps combo={SHORTCUTS.filterTag} /> tags
               </span>
               <span className="hint">
-                <span className="keycap">Ctrl Shift V</span> plain
+                <Keycaps combo={SHORTCUTS.copy} /> copy
               </span>
               <span className="hint">
-                <span className="keycap">Esc</span> {search ? 'clear' : 'hide'}
+                <Keycaps combo={SHORTCUTS.plainPaste} /> plain
+              </span>
+              <span className="hint">
+                <Keycaps combo={SHORTCUTS.close} /> {search ? 'clear' : 'hide'}
               </span>
             </div>
           </div>

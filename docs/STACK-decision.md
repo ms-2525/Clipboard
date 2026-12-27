@@ -85,7 +85,7 @@ Queries: `getRecent`, `getTabItems`, `listTabs`, `counts`, `getText`, `getRich`,
 Commands: `paste(id, plain)`, `copy(id)`, `delete(id)`, `restore(id)`, `togglePin(id)`,
 `moveToTab(id, tabId)`, `createTab/renameTab/deleteTab`, `clear`, `saveSettings`, `saveEditor`,
 `openExternal(kind)`, `setZoom`.
-Events: `captured`, `skipped`, `settingsSaved`, `themeChanged`, `hotkeyFailed`, `corruptionRecovered`,
+Events: `captured`, `skipped`, `themeChanged`, `hotkeyFailed`, `corruptionRecovered`,
 `selectionRestore`.
 
 ## DPI and zoom (must-pass)
@@ -93,9 +93,12 @@ Events: `captured`, `skipped`, `settingsSaved`, `themeChanged`, `hotkeyFailed`, 
 - Host manifest stays **PerMonitorV2**; the WebView2 scales with the monitor. CSS px = DIP.
 - The UI uses **no fixed pixel canvas**: flex/grid, `clamp()`, min/max widths, `ResizeObserver` for the
   virtualizer, line-clamp for 3-line previews, and row-height measurement at the current zoom.
-- **User zoom**: 80 %–150 % via WebView2 `ZoomFactor`, persisted in `Config.UiZoom`; Ctrl+Plus /
-  Ctrl+Minus / Ctrl+0 in the page; layout reflows (not a bitmap scale). Settings exposes it.
-- Verification matrix: system DPI **100 / 150 / 200 %** × zoom **100 / 125 / 150 %**, plus a narrow
+- **User zoom**: 75 %–100 % in 5 % steps, default 100 %, via WebView2 `ZoomFactor`, persisted in
+  `Config.UiZoom`; Ctrl+Plus / Ctrl+Minus step 5 % and Ctrl+0 resets to 100 % in the page; layout
+  reflows (not a bitmap scale). Settings exposes it as a slider that applies on release; larger
+  text is Windows display scaling's job, because this fixed 900×700 window only shrinks its content
+  as a density control (owner usage: 90 %).
+- Verification matrix: system DPI **100 / 150 / 200 %** × zoom **75 / 90 / 100 %**, plus a narrow
   (480 DIP) and wide (900 DIP) window. This VM can only prove 150 % system DPI; the owner or a real
   desktop verifies the rest. Fresh-agent visual checks at each stop.
 - **Spike result (25 Nov, final):** the responsive rebuild passes with **zero horizontal overflow** at

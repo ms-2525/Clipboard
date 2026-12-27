@@ -56,5 +56,6 @@
 - Page bridge — typed host contract, timeout classification, mock (`UI\web\src\host.ts`, `UI\web\src\mock.ts`, `UI\web\src\settings.ts`)
 - Page keyboard matrix — one key map for list/search/dialogs; `typingText` guards destructive chords in a non-empty search box, `matrixEnabled` gates zoom chords in overlays (`UI\web\src\useClipboardKeys.ts`, `UI\web\src\useDialogBehaviour.ts`, `UI\web\src\App.tsx`)
 - Page display helpers — TSV table parity, formatting, rich body rendering (`RowView.full` for full hover tooltips), image helpers, LRU (`UI\web\src\tsvTable.ts`, `UI\web\src\format.ts`, `UI\web\src\rich.tsx`, `UI\web\src\richHtml.ts`, `UI\web\src\clipImage.ts`, `UI\web\src\lru.ts`)
+- Shortcuts — shared `SHORTCUTS` label map, Settings key matrix and the one `Keycaps` renderer for every menu/button/footer/dialog hint (`UI\web\src\shortcuts.tsx`)
 - Page surfaces — App shell, list/rows, editor, settings, dialogs, menus, tag picker, tabs, info (`UI\web\src\App.tsx`, `ClipList.tsx`, `ClipRow.tsx`, `EditorOverlay.tsx`, `SettingsDialog.tsx`, `RowMenu.tsx`, `TagPicker.tsx`, `TabStrip.tsx`, `ClipInfo.tsx`, dialog components)
 <!-- /generated:shared-modules -->

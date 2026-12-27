@@ -76,6 +76,21 @@ test('every Settings slider thumb has an accessible name', async ({ page }) => {
   expect(names.every((name) => !!name && name.trim().length > 0)).toBe(true)
 })
 
+test('zooming while a theme is only previewed keeps that preview', async ({ page }) => {
+  await page.goto(BASE + '?mock=1000')
+  await page.waitForSelector('.row')
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  await page.getByRole('button', { name: 'Appearance', exact: true }).click()
+  await page.getByRole('radio', { name: 'Dark' }).click()
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+  const zoom = page.getByRole('slider', { name: 'App size' })
+  await zoom.focus()
+  await page.keyboard.press('ArrowLeft')
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+  await expect(zoom).toHaveAttribute('aria-valuenow', '95')
+  await expect(page.getByRole('radio', { name: 'Dark' })).toBeChecked()
+})
+
 test('undo after deleting shown clips refreshes the tab counts', async ({ page }) => {
   await page.goto(BASE + '?mock=real')
   await page.waitForSelector('.row')

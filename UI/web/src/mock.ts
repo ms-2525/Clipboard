@@ -590,7 +590,6 @@ export function createMockHost(): Host {
         return wait({ config: settings, hotkeyError: `${patch.hotkeyPlain} is already used by another app, so Clip kept ${settings.hotkeyPlain}. Choose a different shortcut.` })
       }
       settings = next
-      emit({ event: 'settingsSaved', data: settings })
       return wait({ config: settings, hotkeyError: null })
     },
     // The mock has no Startup folder: it reports the value it was given, nothing live to re-read.

@@ -70,7 +70,7 @@ page, live proof pending · **AWAITING SIGN** = fixed after a failed live read, 
 | 20 | Paste a visible row by number | SHIPPED | Changed by owner to **Ctrl+1…Ctrl+9**; e2e proves it; bare digits search |
 | 21 | Tabs: create, rename, delete, move a clip | SHIPPED | Bridge 22/22; strip CRUD; Ctrl+M; Ctrl+Shift+Left/Right; delete warns + cannot be undone |
 | 22 | Editor: TipTap, full toolbar, save/discard, focus trap | SHIPPED | CF_HTML round-trip; 21/25 drawn SVGs; 40-Tab trap; live edit + save |
-| 23 | Light/dark, 430–900 px, zoom 100/125/150 | SHIPPED except two rows | Theme live + persisted; 125 % persisted and reflowed live; 430 settings sheet; 150 % live DPI |
+| 23 | Light/dark, 430–900 px, zoom 75–100 % (5 % steps) | SHIPPED except two rows | Theme live + persisted; 125 % persisted and reflowed live (historic); 430 settings sheet; 150 % live DPI; 75–100 range, 5 % slider/key steps and apply-on-release slider restored 28 Dec; fresh page measure PASS at 75/90/100 on bundle `7A47E529…FDB4` (`W-02`, `%TEMP%\opencode\zoom-final-verify-3\`); live-exe slider drag owner check pending |
 | 24 | UI/UX acceptance by fresh eyes | SHIPPED | Three fresh passes; UI/UX 50 PASS / 0 FAIL / 4 NOT RUN before the newest page |
 | 25 | No data loss (truncation, corrupt DB, cap) | SHIPPED | Emoji truncation fixed and guarded; corrupt DB set aside + notice; cap exact; tab purge counted |
 | 26 | Memory honest and acceptable | LIMIT / decision | 527.5 MB WS / 270.5 MB private, 7 processes (06:52 exe); newest exe not re-measured; owner must accept or set a ceiling |
@@ -144,8 +144,8 @@ page, live proof pending · **AWAITING SIGN** = fixed after a failed live read, 
     pasting a screenshot still pastes the picture.
 32. As the owner, I want to be told not to trust OCR for amounts, so that a rupee figure is never taken
     from a picture.
-33. As the owner, I want light and dark themes, 430–900 px widths and 100–150 % zoom, so that the app
-    fits my monitors and scaling.
+33. As the owner, I want light and dark themes, 430–900 px widths and 75–100 % zoom in 5 % steps
+    (100 % default, owner uses 90 %), so that the app fits my monitors and scaling.
 34. As the owner, I want one self-contained executable, so that nothing has to be installed or kept
     beside it.
 35. As the owner, I want the app to start at login and stay in the tray, so that it is always ready.
