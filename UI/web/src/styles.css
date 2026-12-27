@@ -2643,6 +2643,13 @@ mark.hit {
   .footer {
     height: 36px;
   }
+  /* At short heights the bottom-right toast would cover the empty-state guidance; lift it clear. */
+  .empty {
+    padding-bottom: 96px;
+  }
+  .empty-inner {
+    padding: 12px 24px;
+  }
 }
 
 @media (max-width: 560px) {

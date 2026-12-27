@@ -77,7 +77,13 @@ namespace Clip.Interop
         /// </summary>
         static uint Written(ClipboardWriteState state)
         {
-            if (!ClipboardWriteRule.Succeeded(state)) throw new InvalidOperationException(ClipboardWriteError);
+            uint failedSeq = ClipboardFormats.TakeFailedSequence();
+            if (!ClipboardWriteRule.Succeeded(state))
+            {
+                if (state == ClipboardWriteState.Failed && failedSeq != 0)
+                    throw new ClipboardWriteFailedException(ClipboardWriteError, failedSeq);
+                throw new InvalidOperationException(ClipboardWriteError);
+            }
             return ClipboardFormats.LastWriteSequence;
         }
 

@@ -24,6 +24,7 @@ namespace Clip
     {
         ShellWindow _shell;
         EventWaitHandle _showSignal;
+        bool _popupHotkeyOk;
         string _themeSetting;
 
         void StartV2Shell(string[] args)
@@ -45,6 +46,9 @@ namespace Clip
                 Shutdown();
                 return;
             }
+            // Own the named show event immediately: a second launch during the ~1 s WebView2 warm-up must not
+            // find no listener and give up. AutoReset keeps its Set() until ListenForShow starts waiting.
+            _showSignal = new EventWaitHandle(false, EventResetMode.AutoReset, $"{Product}.V2.Show");
 
             _cfg = Config.Load();
             DiagLog.Start(Config.DataDir, Dispatcher.Thread.ManagedThreadId,
@@ -191,8 +195,9 @@ namespace Clip
                 _shell?.NotifyCorruption();
             }));
 
-            // The toast pays its first-show cost off the critical path.
-            Dispatcher.BeginInvoke(new Action(() => _notif?.WarmHidden()), DispatcherPriority.ApplicationIdle);
+            // The toast pays its first-show cost off the critical path, but ahead of the first capture toast
+            // (Background); ApplicationIdle ran after it and left the first toast paying WPF Show().
+            Dispatcher.BeginInvoke(new Action(() => _notif?.WarmHidden()), DispatcherPriority.Normal);
 
             // The constructor already moved a corrupt file aside: the tray must say where the history went.
             if (_store.RecoveredFromCorruption)
@@ -201,10 +206,10 @@ namespace Clip
 
             // A launch that lands silently in the tray is a mystery: once the shell is fully
             // loaded, name the hotkey. It fires from Ready on every cold start, never during startup.
-            // A startup corruption notice already owns the toast: never let "Clip is running" replace it.
+            // Never replace a corruption notice, a hotkey-conflict warning, or a shell load-failure notice.
             _shell.Ready += () =>
             {
-                if (_store?.RecoveredFromCorruption == true) return;
+                if (_store?.RecoveredFromCorruption == true || !_popupHotkeyOk || _shell?.LoadFailed == true) return;
                 _notif?.ShowMessage($"{Product} is running. Press {_cfg.Hotkey} to open the list.");
             };
 
@@ -230,7 +235,7 @@ namespace Clip
         /// <summary>A second launch pokes the running instance's listener; the window comes forward there.</summary>
         static void SignalRunningShell()
         {
-            for (int i = 0; i < 10; i++)
+            for (int i = 0; i < 60; i++)
             {
                 if (EventWaitHandle.TryOpenExisting($"{Product}.V2.Show", out var signal))
                 {
@@ -243,7 +248,6 @@ namespace Clip
 
         void ListenForShow()
         {
-            _showSignal = new EventWaitHandle(false, EventResetMode.AutoReset, $"{Product}.V2.Show");
             var thread = new Thread(() =>
             {
                 while (_showSignal.WaitOne())
@@ -265,6 +269,7 @@ namespace Clip
 
             var popup = new HotKeyWindow(_cfg.Hotkey, () => _shell?.Toggle());
             var plain = new HotKeyWindow(_cfg.HotkeyPlain, () => _shell?.PasteLatestPlain());
+            _popupHotkeyOk = popup.Registered; // the startup hint must not promise a hotkey that failed to register
             // Each binding reports its own failure: a taken Ctrl+Shift+V must never disable Alt+V.
             if (popup.Registered) _hotkey = popup;
             else

@@ -50,6 +50,8 @@ namespace Clip
                         Product, MessageBoxButton.OK, MessageBoxImage.Error);
                 }
                 catch (Exception) { } // no message pump yet: a silent exit beats a second crash
+                // A second launch must not find the show event of a process that failed to start.
+                try { _showSignal?.Dispose(); } catch (ObjectDisposedException) { } // already released on a clean path
                 Shutdown();
             }
         }

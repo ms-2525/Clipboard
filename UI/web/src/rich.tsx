@@ -30,7 +30,10 @@ type GetPreview = (id: number, maxRows?: number) => Promise<ItemPreview | null>
 export interface RowView {
   lines: number
   html: string
+  /** Rendered plain head (capped for paint). */
   plain: string
+  /** Tooltip text (capped to keep the LRU and DOM bounded); the row itself clamps to `lines`. */
+  full: string
   cut: boolean
   /** The host's addresses behind the words (getItem); empty for plain, large and older-host rows. */
   links: ClipLink[]
@@ -62,7 +65,7 @@ export function loadPreview(id: number, getPreview: GetPreview, maxRows = 50): P
 }
 
 // ---- row view cache -------------------------------------------------------------------------
-const rowViews = new ByteLru<number, RowView>(16 << 20, (view) => strBytes(view.html, view.plain) + view.links.length * 160 + 64)
+const rowViews = new ByteLru<number, RowView>(16 << 20, (view) => strBytes(view.html, view.full) + view.links.length * 160 + 64)
 const rowInflight = new Map<string, Promise<RowView>>()
 /** Mounted rows of a clip that was just edited, so the row rebuilds instead of keeping the old view. */
 const forgotten = new Set<(id: number) => void>()
@@ -103,19 +106,23 @@ export const clampLines = (maxLines?: number): number => Math.min(20, Math.max(1
 export const rowFetches = (clip: ClipItem, hasPreview: boolean): boolean =>
   clip.kind !== 'files' && !clip.hasImage && (isRich(clip) || isLargeRow(clip, hasPreview))
 
-const tidy = (text: string) => text.slice(0, PLAIN_MAX).replace(/\r\n/g, '\n').replace(/\r/g, '\n')
+const normalizeLines = (text: string) => text.replace(/\r\n/g, '\n').replace(/\r/g, '\n')
+const tidy = (text: string) => normalizeLines(text.slice(0, PLAIN_MAX))
+// Tooltip cap: far past any 20-line row, small enough that one row never blows the 16 MB view LRU.
+const TOOLTIP_MAX = 100_000
+const fullText = (text: string) => normalizeLines(text.slice(0, TOOLTIP_MAX))
 
 /** A tab-separated grid with no HTML table beside it still renders as a real table; anything else is text. */
 function textView(text: string, lines: number): RowView {
   const grid = tsvPreviewHtml(text, previewRows(lines), PREVIEW_COLS)
-  return { lines, html: grid?.html ?? '', plain: tidy(text), cut: grid?.cut ?? false, links: [] }
+  return { lines, html: grid?.html ?? '', plain: tidy(text), full: fullText(text), cut: grid?.cut ?? false, links: [] }
 }
 
 function bodyView(body: ClipBody | null, clip: ClipItem, lines: number): RowView {
   const text = body?.text || clip.text || clip.title || ''
   const rich = body?.html ? toRichHtml(body.html, previewRows(lines)) : null
   const links = body?.links ?? []
-  return rich?.html ? { lines, html: rich.html, plain: tidy(text), cut: rich.cut, links } : { ...textView(text, lines), links }
+  return rich?.html ? { lines, html: rich.html, plain: tidy(text), full: fullText(text), cut: rich.cut, links } : { ...textView(text, lines), links }
 }
 
 /** The links of a row that has loaded its body (any line setting); empty until then. The row menu reads this. */
@@ -325,7 +332,7 @@ export function RowBody({ clip, getItem, getItemPreview, highlight, maxLines, on
   useEffect(() => {
     if (view) onSize?.()
   }, [view, onSize])
-  const title = shown?.plain ?? ''
+  const title = shown?.full ?? ''
 
   if (clip.kind === 'files') {
     const paths = pathsOf(clip.text)

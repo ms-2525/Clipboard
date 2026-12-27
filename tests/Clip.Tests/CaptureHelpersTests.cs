@@ -114,6 +114,14 @@ namespace Clip.Tests
         }
 
         [Fact]
+        public void ClipboardWriteFailedException_CarriesFailedSequence()
+        {
+            var ex = new ClipboardWriteFailedException("busy", 42u);
+            Assert.IsAssignableFrom<InvalidOperationException>(ex);
+            Assert.Equal(42u, ex.FailedSequence);
+        }
+
+        [Fact]
         public void CaptureSequence_IgnoresRepeatedNotificationsForTheSameCopy()
         {
             uint last = 0;

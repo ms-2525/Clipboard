@@ -12,7 +12,7 @@
 - `ExcelGuardRules` — cooldown before re-asking Excel after a stuck guard thread (`Core\CaptureHelpers.cs`)
 - `DibFile` / `ImageChoice` / `FormatSize` / `FormatSizes` — DIB header/BMP conversion, image-source choice, format logging (`Core\CaptureHelpers.cs`)
 - `CaptureService` — capture STA thread: debounce, dedupe, clipboard snapshot/formats, image build, store write, OCR hand-off, toast preview, corruption notice after capture events (`Core\CaptureService.cs`, `Core\CaptureService.Image.cs`)
-- `ClipboardStore` — SQLite store for items/bodies/formats/tabs, dedupe, cap eviction, corruption recovery (`RecoveryCount`, pending retry), FTS rebuild for legacy bodies, read-only query helpers (`Core\ClipboardStore*.cs`)
+- `ClipboardStore` — SQLite store for items/bodies/formats/tabs, dedupe, cap eviction, corruption recovery (`RecoveryCount`, pending retry, WAL-first `MoveAside` + rollback), FTS rebuild for legacy bodies, exact full-body `ReadFtsMatches`/`ReadTailMatches`, shared `ItemListColumns`/`ReadListItem` projection, read-only query helpers (`Core\ClipboardStore*.cs`)
 - `ClipboardItem` — stored clip model and timestamp format (`Core\ClipboardItem.cs`)
 - `Config` / `ConfigWriter` — camelCase config load/save, newest-snapshot-wins background writer (`Core\Config.cs`, `Core\ConfigWriter.cs`)
 - `Autostart` / `AutostartLane` — Startup-folder shortcut, serialized shell-COM lane, `Known` cache, write-only-when-different (`Core\Autostart.cs`, `Core\AutostartLane.cs`)
@@ -41,7 +41,7 @@
 - `MonitorPlacement` — active-monitor DPI placement for shell and toast (`Interop\MonitorPlacement.cs`)
 - `ProcessNameCache` — cached pid → process name (`Interop\ProcessNameCache.cs`)
 - `ShortcutLink` — Startup-folder .lnk create/delete/target read (`Interop\ShortcutLink.cs`)
-- `TrayIcon` / `TrayMenu` / `WindowChrome` — tray and borderless window chrome (`Interop\TrayIcon.cs`, `Interop\TrayMenu.cs`, `Interop\WindowChrome.cs`)
+- `TrayIcon` / `TrayMenu` / `WindowChrome` — tray and borderless window chrome; `WindowChrome.Apply(window, topmost: true)` restores the popup's `WS_EX_TOPMOST` (`Interop\TrayIcon.cs`, `Interop\TrayMenu.cs`, `Interop\WindowChrome.cs`)
 - `FreezeProbe` — UI dispatcher/process/memory/dump readings for DiagLog (`Interop\FreezeProbe.cs`)
 
 ### Host — WebView2 bridge
@@ -54,7 +54,7 @@
 - `NotificationWindow` — reused non-activating toast, raw hide/show, frame-gated present, text/grid fill (`UI\NotificationWindow*.cs`)
 - Theme dictionaries — the only color homes (`UI\Themes\Dark.xaml`, `UI\Themes\Light.xaml`)
 - Page bridge — typed host contract, timeout classification, mock (`UI\web\src\host.ts`, `UI\web\src\mock.ts`, `UI\web\src\settings.ts`)
-- Page keyboard matrix — one key map for list/search/dialogs (`UI\web\src\useClipboardKeys.ts`, `UI\web\src\useDialogBehaviour.ts`)
-- Page display helpers — TSV table parity, formatting, rich body rendering, image helpers, LRU (`UI\web\src\tsvTable.ts`, `UI\web\src\format.ts`, `UI\web\src\rich.tsx`, `UI\web\src\richHtml.ts`, `UI\web\src\clipImage.ts`, `UI\web\src\lru.ts`)
+- Page keyboard matrix — one key map for list/search/dialogs; `typingText` guards destructive chords in a non-empty search box, `matrixEnabled` gates zoom chords in overlays (`UI\web\src\useClipboardKeys.ts`, `UI\web\src\useDialogBehaviour.ts`, `UI\web\src\App.tsx`)
+- Page display helpers — TSV table parity, formatting, rich body rendering (`RowView.full` for full hover tooltips), image helpers, LRU (`UI\web\src\tsvTable.ts`, `UI\web\src\format.ts`, `UI\web\src\rich.tsx`, `UI\web\src\richHtml.ts`, `UI\web\src\clipImage.ts`, `UI\web\src\lru.ts`)
 - Page surfaces — App shell, list/rows, editor, settings, dialogs, menus, tag picker, tabs, info (`UI\web\src\App.tsx`, `ClipList.tsx`, `ClipRow.tsx`, `EditorOverlay.tsx`, `SettingsDialog.tsx`, `RowMenu.tsx`, `TagPicker.tsx`, `TabStrip.tsx`, `ClipInfo.tsx`, dialog components)
 <!-- /generated:shared-modules -->

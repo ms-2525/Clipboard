@@ -187,7 +187,7 @@ namespace Clip.Core
                 if (!string.IsNullOrEmpty(text) && LargeClipPolicy.IsTooLarge(text, _cfg.MaxTextBytes)) { Skipped?.Invoke(TooLarge()); return; }
                 // Whitespace-only (e.g. a blank Excel cell, which also carries a cell picture) is not a text row,
                 // but its image/files payload must still be captured instead of dropping the whole copy.
-                bool blankText = !string.IsNullOrEmpty(text) && text.Length < 1000 && text.Trim().Length == 0;
+                bool blankText = !string.IsNullOrEmpty(text) && string.IsNullOrWhiteSpace(text);
                 // Text below MinTextLength counts as no text, so a file list or image copied with it is still captured.
                 bool hasText = !string.IsNullOrEmpty(text) && !blankText && !(text.Length < 1000 && text.Trim().Length < _cfg.MinTextLength);
 

@@ -40,6 +40,17 @@ namespace Clip.Tests
         }
 
         [Fact]
+        public void FailedWalMove_DoesNotLeaveMainDbRenamedAside()
+        {
+            File.WriteAllBytes(_dbPath, Enumerable.Repeat((byte)0xAB, 4096).ToArray());
+            File.WriteAllBytes(_dbPath + "-wal", Enumerable.Repeat((byte)0xCD, 4096).ToArray());
+            using var blocker = new FileStream(_dbPath + "-wal", FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+
+            Assert.Throws<IOException>(() => new ClipboardStore(_dbPath));
+            Assert.True(File.Exists(_dbPath)); // a locked WAL must never strand a fresh db beside the old WAL
+        }
+
+        [Fact]
         public async Task Recovery_waits_out_an_inflight_reader_before_moving_aside()
         {
             // Windows blocks File.Move while a read-only bridge connection holds the file, even when the

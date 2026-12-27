@@ -197,6 +197,12 @@ namespace Clip.Host
                 DiagLog.Write("paste", $"start id {item.Id} {item.Kind}{(plain ? " (plain)" : "")}, {item.SizeBytes:N0} bytes, " +
                     $"{item.Formats?.Count ?? 0} formats -> target {Describe(target)}; read {DiagLog.Ms(begun)} ms");
 
+                // Refuse BEFORE touching the clipboard: overwriting the user's current copy to then say there is
+                // nowhere to paste destroys it for nothing. Post-write checks below still catch target death or
+                // elevation changes during a slow clipboard write.
+                if (target == IntPtr.Zero || !IsWindow(target)) { Fail("There is no app to paste into."); return; }
+                if (BlockedByElevation(target)) { Fail("That app is running as administrator, so Windows blocks pasting into it."); return; }
+
                 uint seq = await WriteClipboardAsync(item, plain, dib, "paste", CaptureRetry.WriteBackoffMs);
                 onClipboard = true;
                 SuppressCapture?.Invoke(seq);
@@ -275,6 +281,13 @@ namespace Clip.Host
                     string why;
                     // A ClipboardChangedException is not caught here: retrying would only fight the newer copy.
                     try { return await ClipboardFormats.OnWriterAsync(() => PasteInjector.WriteClipboard(item, plain, dib, captureBack, expectedSeq), timeout); }
+                    catch (ClipboardWriteFailedException ex)
+                    {
+                        // Clip emptied the clipboard itself before failing: accept its own new version on retry,
+                        // while still rejecting any copy that landed after that cleanup.
+                        if (expectedSeq != 0 && ex.FailedSequence != 0) expectedSeq = ex.FailedSequence;
+                        why = "write did not land";
+                    }
                     catch (InvalidOperationException ex) when (ex.Message == PasteInjector.ClipboardWriteError) { why = "write did not land"; }
                     catch (TimeoutException) { why = "clipboard writer did not answer"; }
                     int wait = ClipboardWritePlan.RetryWaitMs(DiagLog.Ms(started), ClipboardWritePlan.BudgetMs, attempt, delays);
@@ -827,27 +840,10 @@ FROM items i LEFT JOIN item_bodies b ON b.item_id = i.id WHERE i.id = $id";
             ClipboardItem row = null;
             using (var cmd = conn.CreateCommand())
             {
-                cmd.CommandText = @"
-SELECT id, kind, preview, text_len, uris, app_name, window_title, captured_at, tab_id, size_bytes
-FROM items WHERE id = $id";
+                cmd.CommandText = "SELECT " + ClipboardStore.ItemListColumns + " FROM items WHERE id = $id";
                 cmd.Parameters.AddWithValue("$id", id);
                 using var r = cmd.ExecuteReader();
-                if (r.Read())
-                {
-                    row = new ClipboardItem
-                    {
-                        Id = r.GetInt64(0),
-                        Kind = r.IsDBNull(1) ? null : r.GetString(1),
-                        Text = r.IsDBNull(2) ? null : r.GetString(2),
-                        TextLength = r.IsDBNull(3) ? 0 : r.GetInt64(3),
-                        Uris = r.IsDBNull(4) ? null : r.GetString(4),
-                        AppName = r.IsDBNull(5) ? null : r.GetString(5),
-                        WindowTitle = r.IsDBNull(6) ? null : r.GetString(6),
-                        CapturedAt = r.IsDBNull(7) ? null : r.GetString(7),
-                        TabId = r.IsDBNull(8) ? (long?)null : r.GetInt64(8),
-                        SizeBytes = r.IsDBNull(9) ? 0 : r.GetInt64(9)
-                    };
-                }
+                if (r.Read()) row = ClipboardStore.ReadListItem(r);
             }
             if (row == null) return null;
 

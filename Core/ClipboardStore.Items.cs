@@ -277,12 +277,30 @@ DELETE FROM item_formats WHERE item_id = $id";
         internal static List<ClipboardItem> ReadTabItems(SqliteConnection conn, int max, long tabId) =>
             Query(conn, max, null, tabId);
 
+        /// <summary>The one list projection and its ordinal mapping; both the store and the bridge read it here.</summary>
+        internal const string ItemListColumns =
+            "id, kind, preview, text_len, uris, app_name, window_title, captured_at, tab_id, size_bytes";
+
+        internal static ClipboardItem ReadListItem(SqliteDataReader r) => new ClipboardItem
+        {
+            Id = r.GetInt64(0),
+            Kind = r.IsDBNull(1) ? null : r.GetString(1),
+            Text = r.IsDBNull(2) ? null : r.GetString(2),
+            TextLength = r.IsDBNull(3) ? 0 : r.GetInt64(3),
+            Uris = r.IsDBNull(4) ? null : r.GetString(4),
+            AppName = r.IsDBNull(5) ? null : r.GetString(5),
+            WindowTitle = r.IsDBNull(6) ? null : r.GetString(6),
+            CapturedAt = r.IsDBNull(7) ? null : r.GetString(7),
+            TabId = r.IsDBNull(8) ? (long?)null : r.GetInt64(8),
+            SizeBytes = r.IsDBNull(9) ? 0 : r.GetInt64(9)
+        };
+
         static List<ClipboardItem> Query(SqliteConnection conn, int max, string kind, long? tabId)
         {
             var list = new List<ClipboardItem>();
             using var cmd = conn.CreateCommand();
             cmd.CommandText = @"
-SELECT id, kind, preview, text_len, uris, app_name, window_title, captured_at, tab_id, size_bytes
+SELECT " + ItemListColumns + @"
 FROM items WHERE " + (tabId.HasValue ? "tab_id = $tab" : "tab_id IS NULL")
                 + (kind == null ? "" : " AND kind = $kind") + @"
 ORDER BY sort_seq DESC, id DESC LIMIT $m";
@@ -290,22 +308,7 @@ ORDER BY sort_seq DESC, id DESC LIMIT $m";
             if (kind != null) cmd.Parameters.AddWithValue("$kind", kind);
             cmd.Parameters.AddWithValue("$m", max);
             using var r = cmd.ExecuteReader();
-            while (r.Read())
-            {
-                list.Add(new ClipboardItem
-                {
-                    Id = r.GetInt64(0),
-                    Kind = r.IsDBNull(1) ? null : r.GetString(1),
-                    Text = r.IsDBNull(2) ? null : r.GetString(2),
-                    TextLength = r.IsDBNull(3) ? 0 : r.GetInt64(3),
-                    Uris = r.IsDBNull(4) ? null : r.GetString(4),
-                    AppName = r.IsDBNull(5) ? null : r.GetString(5),
-                    WindowTitle = r.IsDBNull(6) ? null : r.GetString(6),
-                    CapturedAt = r.IsDBNull(7) ? null : r.GetString(7),
-                    TabId = r.IsDBNull(8) ? (long?)null : r.GetInt64(8),
-                    SizeBytes = r.IsDBNull(9) ? 0 : r.GetInt64(9)
-                });
-            }
+            while (r.Read()) list.Add(ReadListItem(r));
             return list;
         }
 
@@ -388,40 +391,56 @@ ORDER BY sort_seq DESC, id DESC LIMIT $m";
         }
 
         /// <summary>
-        /// Per term, the ids of rows whose FULL body carries it: the half a list row's
-        /// <see cref="PreviewChars"/> preview cannot answer (a word at character 3,000 is invisible in the
-        /// preview). Only a truncated body is scanned, with the same C# comparison as
-        /// <see cref="SearchService.Filter"/> (registered below as the <c>clip_search_match</c> SQL function),
-        /// so the caller adds these ids to its own in-memory match without reading long bodies into memory.
+        /// Per term, the ids of rows whose FULL body (or OCR text) carries it: a list row carries only
+        /// <see cref="PreviewChars"/> preview characters, so anything past it — and all OCR text — needs the
+        /// stored body. Exact comparison uses <see cref="SearchService.Matches"/> (registered below as
+        /// <c>clip_search_match</c>), so the caller never has to read long bodies into memory.
         /// </summary>
         internal static List<HashSet<long>> ReadTailMatches(SqliteConnection conn, List<string> terms,
-            int max, long? tabId, bool prefilter = true)
+            int max, long? tabId)
         {
             var sets = new List<HashSet<long>>(terms.Count);
             EnsureExactMatch(conn);
+            bool hasFts;
+            using (var probe = conn.CreateCommand())
+            {
+                probe.CommandText = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'items_fts'";
+                hasFts = probe.ExecuteScalar() != null;
+            }
             foreach (string term in terms)
             {
-                var ids = new HashSet<long>();
                 // Symbol terms (emails, paths, URLs) scan only bodies the word index says can hold them:
                 // a full scan pushes every long body (hundreds of MB at stress scale) through the callback.
-                // A word term the index returned empty for cannot be prefiltered: its own letters may sit mid-token.
-                string pre = prefilter ? ClipSearch.ToFtsPrefilter(term) : null;
-                using var cmd = conn.CreateCommand();
-                cmd.CommandText = @"
-SELECT b.item_id FROM item_bodies b JOIN items i ON i.id = b.item_id WHERE " + (tabId.HasValue ? "i.tab_id = $tab" : "i.tab_id IS NULL") + @"
-  AND length(b.text) > $preview" + (pre != null ? " AND b.item_id IN (SELECT rowid FROM items_fts WHERE items_fts MATCH $pre)" : "") + @"
-  AND clip_search_match(b.text, $q) = 1
-ORDER BY i.sort_seq DESC, i.id DESC LIMIT $m";
-                if (pre != null) cmd.Parameters.AddWithValue("$pre", pre);
-                if (tabId.HasValue) cmd.Parameters.AddWithValue("$tab", tabId.Value);
-                cmd.Parameters.AddWithValue("$preview", PreviewChars);
-                cmd.Parameters.AddWithValue("$q", term);
-                cmd.Parameters.AddWithValue("$m", max);
-                using var r = cmd.ExecuteReader();
-                while (r.Read()) ids.Add(r.GetInt64(0));
+                // A word term cannot be prefiltered by tokens: its letters may sit mid-token ("udget" in "budget").
+                string pre = hasFts && ClipSearch.ToFtsTerm(term) == null ? ClipSearch.ToFtsPrefilter(term) : null;
+                HashSet<long> ids;
+                try { ids = ScanTerm(conn, term, pre, max, tabId); }
+                catch (SqliteException) when (pre != null)
+                {
+                    // A damaged FTS index must not turn a symbol search into a bridge error.
+                    ids = ScanTerm(conn, term, null, max, tabId);
+                }
                 sets.Add(ids);
             }
             return sets;
+        }
+
+        static HashSet<long> ScanTerm(SqliteConnection conn, string term, string pre, int max, long? tabId)
+        {
+            var ids = new HashSet<long>();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = @"
+SELECT b.item_id FROM item_bodies b JOIN items i ON i.id = b.item_id WHERE " + (tabId.HasValue ? "i.tab_id = $tab" : "i.tab_id IS NULL") +
+                (pre != null ? " AND b.item_id IN (SELECT rowid FROM items_fts WHERE items_fts MATCH $pre)" : "") + @"
+  AND clip_search_match(b.text, $q) = 1
+ORDER BY i.sort_seq DESC, i.id DESC LIMIT $m";
+            if (pre != null) cmd.Parameters.AddWithValue("$pre", pre);
+            if (tabId.HasValue) cmd.Parameters.AddWithValue("$tab", tabId.Value);
+            cmd.Parameters.AddWithValue("$q", term);
+            cmd.Parameters.AddWithValue("$m", max);
+            using var r = cmd.ExecuteReader();
+            while (r.Read()) ids.Add(r.GetInt64(0));
+            return ids;
         }
 
         /// <summary>Registers SearchService's exact predicate once per connection; CreateFunction rejects duplicates.</summary>
@@ -439,80 +458,12 @@ ORDER BY i.sort_seq DESC, i.id DESC LIMIT $m";
         static object NullIfEmpty(string s) => string.IsNullOrEmpty(s) ? DBNull.Value : (object)s;
 
         /// <summary>
-        /// FTS fast path for <see cref="ReadTailMatches"/> (pending item #3 in the perf handoff): one index
-        /// lookup per term instead of a full-body scan per term (~0.5 s at stress scale). Each set holds the
-        /// ids whose FULL body carries the term; the caller reuses the same preview/tag/order logic, so
-        /// answers are unchanged. Terms the index cannot express (symbols, e.g. "C:") and databases without
-        /// the table fall back to the exact scan for those terms only. Tab scope is enforced in SQL via the
-        /// join, so a bounded LIMIT can never cut an in-tab hit.
-        /// A multi-word FTS phrase can match across punctuation ("foo-bar" for "foo bar"), so phrase hits
-        /// are verified against SearchService's exact rule. A term with no index hit may still be a mid-word
-        /// substring ("udget" in "budget"), so it gets one unfiltered exact scan of the long bodies.
-        /// shortcut: mid-word matching runs only when the index returned zero hits, so a whole-word hit on
-        /// another row still misses rows containing that term only mid-token; add trigram for full infix search.
+        /// Full-body term ids for <see cref="ReadTailMatches"/>. FTS5's word/prefix index cannot answer infix
+        /// substrings ("udget" in "budget") or exact punctuation phrases, so word terms use the exact
+        /// <c>clip_search_match</c> predicate; the index remains a safe prefilter for symbol terms only.
         /// </summary>
         internal static List<HashSet<long>> ReadFtsMatches(SqliteConnection conn, List<string> terms,
-            int max, long? tabId)
-        {
-            var sets = new List<HashSet<long>>(terms.Count);
-            for (int i = 0; i < terms.Count; i++) sets.Add(null);
-            var missing = new List<int>();
-            var midWord = new List<int>();
-            bool ftsUnavailable;
-            using (var probe = conn.CreateCommand())
-            {
-                probe.CommandText = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'items_fts'";
-                ftsUnavailable = probe.ExecuteScalar() == null;
-            }
-            string scope = tabId.HasValue ? "items.tab_id = $tab" : "items.tab_id IS NULL";
-            for (int i = 0; i < terms.Count; i++)
-            {
-                if (ftsUnavailable) { missing.Add(i); continue; } // old database: exact scan, no MATCH
-                string match = ClipSearch.ToFtsTerm(terms[i]);
-                if (match == null) { missing.Add(i); continue; } // symbols: the exact scan below
-                bool phrase = match.Contains(' ');
-                try
-                {
-                    var ids = new HashSet<long>();
-                    using var cmd = conn.CreateCommand();
-                    cmd.CommandText = @"
-SELECT fts.rowid FROM items_fts AS fts JOIN items ON items.id = fts.rowid" +
-                        (phrase ? " JOIN item_bodies b ON b.item_id = fts.rowid" : "") + @"
-WHERE items_fts MATCH $q AND " + scope +
-                        (phrase ? " AND clip_search_match(b.text, $t) = 1" : "") + @"
-ORDER BY items.sort_seq DESC, items.id DESC LIMIT $m";
-                    cmd.Parameters.AddWithValue("$q", match);
-                    if (phrase) { EnsureExactMatch(conn); cmd.Parameters.AddWithValue("$t", terms[i]); }
-                    if (tabId.HasValue) cmd.Parameters.AddWithValue("$tab", tabId.Value);
-                    cmd.Parameters.AddWithValue("$m", max);
-                    using var r = cmd.ExecuteReader();
-                    while (r.Read()) ids.Add(r.GetInt64(0));
-                    sets[i] = ids;
-                    if (ids.Count == 0) midWord.Add(i);
-                }
-                catch (SqliteException)
-                {
-                    ftsUnavailable = true;
-                    missing.Add(i); // no FTS table on an old database, or a term the index rejects
-                }
-            }
-            if (missing.Count > 0)
-            {
-                var words = new List<string>(missing.Count);
-                foreach (int i in missing) words.Add(terms[i]);
-                // A missing FTS table also breaks the prefilter's MATCH: scan the bodies directly instead.
-                var scanned = ReadTailMatches(conn, words, max, tabId, prefilter: !ftsUnavailable);
-                for (int k = 0; k < missing.Count; k++) sets[missing[k]] = scanned[k];
-            }
-            if (midWord.Count > 0)
-            {
-                var words = new List<string>(midWord.Count);
-                foreach (int i in midWord) words.Add(terms[i]);
-                var scanned = ReadTailMatches(conn, words, max, tabId, prefilter: false);
-                for (int k = 0; k < midWord.Count; k++) sets[midWord[k]] = scanned[k];
-            }
-            return sets;
-        }
+            int max, long? tabId) => ReadTailMatches(conn, terms, max, tabId);
 
         /// <summary>Rich bodies for one row, loaded when the card or the paste path actually needs them.</summary>
         public ClipboardItem GetRich(long id)

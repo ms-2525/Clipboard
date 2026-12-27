@@ -82,6 +82,16 @@ namespace Clip.Core
         internal ClipboardChangedException() : base("The clipboard changed while Clip was getting ready.") { }
     }
 
+    /// <summary>
+    /// A write failed after Clip had already emptied the clipboard, so the version changed to Clip's own failed
+    /// attempt. The guarded retry must accept that version (but still reject any newer foreign copy).
+    /// </summary>
+    internal sealed class ClipboardWriteFailedException : InvalidOperationException
+    {
+        internal uint FailedSequence { get; }
+        internal ClipboardWriteFailedException(string message, uint failedSequence) : base(message) => FailedSequence = failedSequence;
+    }
+
     /// <summary>Bounds one clipboard-write campaign: one retry loop, with every STA call capped by the time left.</summary>
     internal static class ClipboardWritePlan
     {

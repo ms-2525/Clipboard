@@ -14,6 +14,9 @@ namespace Clip.Core
         // the clipboard code that reads and writes it (ClipboardFormats.PngFormat).
         const long MaxPixels = 50_000_000;
         const int MaxDimension = 16384;
+        // Raw CF_DIB is uncompressed pixel data, not the stored-PNG limit: a 4K screenshot is ~25 MB raw but
+        // a few MB as PNG. Bound it by the largest allowed pixel grid (32 bpp) plus header slack instead.
+        const long MaxRawDibBytes = 50_000_000L * 4 + 1_048_576;
         const int ThumbMaxPx = 96;
         // Toast preview size, larger side in pixels: the image toast box is ~756 DIP (1.8x), so 1600 stays sharp to 200 % DPI.
         const int ToastMaxPx = 1600;
@@ -48,9 +51,9 @@ namespace Clip.Core
             var choice = ImageChoice.Choose(0, dib, v5);
             if (choice == ChosenImage.None) return null; // intentional: the clipboard holds no image
             long declared = choice == ChosenImage.Dib ? dib : v5;
-            if (declared > _cfg.MaxImageBytes)
+            if (declared > MaxRawDibBytes)
             {
-                Skipped?.Invoke($"This image was not saved: it is {MegabytesUp(declared)} MB, over the {Megabytes(_cfg.MaxImageBytes)} MB limit.");
+                Skipped?.Invoke("This image was not saved: it is too large to decode.");
                 return null;
             }
             var raw = ClipboardFormats.ReadOpen(choice == ChosenImage.Dib ? ClipboardFormats.DibId : ClipboardFormats.DibV5Id);

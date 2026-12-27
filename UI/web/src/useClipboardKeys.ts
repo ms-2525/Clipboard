@@ -65,6 +65,9 @@ export function useClipboardKeys(actions: KeyActions) {
       // A field owns its caret: the event target or whatever currently holds focus.
       const focused = document.activeElement instanceof HTMLElement ? document.activeElement : null
       const typing = isTextField(target) || isTextField(focused)
+      // A search box holding text is typing, not the list: text-editing chords (Ctrl+Shift+Arrow,
+      // Ctrl+P/M/O/I/T) must never move, pin, open or launch a clip mid-typing.
+      const typingText = typing && search.trim() !== ''
       const onControl = !!target.closest('button, a, [role="tab"]')
       const mod = event.ctrlKey || event.metaKey
       const key = event.key
@@ -86,12 +89,12 @@ export function useClipboardKeys(actions: KeyActions) {
           }
           return
         }
-        if (!event.shiftKey && (key === 'ArrowUp' || key === 'ArrowDown')) {
+        if (!typingText && !event.shiftKey && (key === 'ArrowUp' || key === 'ArrowDown')) {
           take()
           current.onSection(key === 'ArrowDown' ? 1 : -1)
           return
         }
-        if (event.shiftKey && (key === 'ArrowLeft' || key === 'ArrowRight')) {
+        if (!typingText && event.shiftKey && (key === 'ArrowLeft' || key === 'ArrowRight')) {
           take()
           current.onMoveTab(key === 'ArrowRight' ? 1 : -1)
           return
@@ -116,14 +119,14 @@ export function useClipboardKeys(actions: KeyActions) {
           }
           return
         }
-        if (lower === 'p') {
+        if (!typingText && lower === 'p') {
           if (selected) {
             take()
             current.onPin()
           }
           return
         }
-        if (lower === 'm') {
+        if (!typingText && lower === 'm') {
           if (selected) {
             take()
             current.onMove()
@@ -132,7 +135,7 @@ export function useClipboardKeys(actions: KeyActions) {
         }
         // Ctrl+T must not fire while text is being typed: T is a letter first. An empty search
         // box is still the list, and the footer advertises the chord there.
-        if (lower === 't' && (!typing || search.trim() === '')) {
+        if (!typingText && lower === 't') {
           if (selected) {
             take()
             current.onTagPicker()
@@ -155,14 +158,14 @@ export function useClipboardKeys(actions: KeyActions) {
           current.onRestore()
           return
         }
-        if (lower === 'o') {
+        if (!typingText && lower === 'o') {
           if (selected) {
             take()
             current.onOpenDefault()
           }
           return
         }
-        if (lower === 'i') {
+        if (!typingText && lower === 'i') {
           if (selected) {
             take()
             current.onInfo()

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 using Microsoft.Data.Sqlite;
@@ -129,8 +130,9 @@ namespace Clip.Core
                 CreateSchema(conn);
                 // A database from before the FTS table has bodies but an empty index: build it once on open
                 // so later searches (especially symbol terms that use the index as a prefilter) see old rows.
-                using (var fts = conn.CreateCommand())
+                try
                 {
+                    using var fts = conn.CreateCommand();
                     // The FTS5 docsize shadow table (not the external-content view) is empty until a row is indexed.
                     fts.CommandText = "SELECT EXISTS(SELECT 1 FROM item_bodies WHERE text IS NOT NULL AND text <> '' LIMIT 1) " +
                                       "AND NOT EXISTS(SELECT 1 FROM items_fts_docsize LIMIT 1)";
@@ -139,6 +141,19 @@ namespace Clip.Core
                         fts.CommandText = "INSERT INTO items_fts(items_fts) VALUES('rebuild')";
                         fts.ExecuteNonQuery();
                     }
+                }
+                catch (SqliteException ex)
+                {
+                    // A failed rebuild must not abort startup: drop the triggers/table so search uses the exact scan.
+                    DiagLog.Write("store", "legacy FTS rebuild FAILED: " + ex.Message);
+                    try
+                    {
+                        using var drop = conn.CreateCommand();
+                        drop.CommandText = "DROP TRIGGER IF EXISTS items_fts_ai; DROP TRIGGER IF EXISTS items_fts_ad; " +
+                                           "DROP TRIGGER IF EXISTS items_fts_au; DROP TABLE IF EXISTS items_fts;";
+                        drop.ExecuteNonQuery();
+                    }
+                    catch (SqliteException dropEx) { DiagLog.Write("store", "FTS fallback drop FAILED: " + dropEx.Message); }
                 }
                 return conn;
             }
@@ -234,16 +249,31 @@ END;";
         void MoveAside(string dbPath)
         {
             var stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
-            foreach (var suffix in new[] { "", "-wal", "-shm" })
+            var moved = new List<(string from, string to)>();
+            try
             {
-                var from = dbPath + suffix;
-                if (File.Exists(from)) MoveFileWithRetry(from, $"{dbPath}.corrupt-{stamp}{suffix}");
+                // WAL/SHM first: renaming clip.db before a held -wal fails leaves a fresh db beside the old WAL.
+                foreach (var suffix in new[] { "-wal", "-shm", "" })
+                {
+                    var from = dbPath + suffix;
+                    if (!File.Exists(from)) continue;
+                    var to = $"{dbPath}.corrupt-{stamp}{suffix}";
+                    MoveFileWithRetry(from, to);
+                    moved.Add((from, to));
+                }
+            }
+            catch
+            {
+                foreach (var (from, to) in moved)
+                    try { File.Move(to, from, overwrite: true); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { } // best-effort rollback of a partial recovery
+                throw;
             }
         }
 
         /// <summary>
         /// A bridge read connection stays open while its query runs, and Windows lets that handle block the rename
-        /// even though the data is unreadable. Three seconds of retries cover a slow full-body read; after that the
+        /// even though the data is unreadable. 1.5 s of retries cover a slow full-body read; after that the
         /// failure is real (a foreign process holding the file) and must surface.
         /// </summary>
         static void MoveFileWithRetry(string from, string to)
@@ -255,7 +285,7 @@ END;";
                     File.Move(from, to, overwrite: true);
                     return;
                 }
-                catch (IOException) when (attempt < 31)
+                catch (IOException) when (attempt < 16)
                 {
                     Thread.Sleep(100);
                 }

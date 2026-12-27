@@ -1,0 +1,115 @@
+import { test, expect, type Page } from '@playwright/test'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+
+/** Regressions found in the independent end-to-end audit (keyboard, search, zoom, a11y, undo, short-height layout). */
+const BASE = pathToFileURL(fileURLToPath(new URL('../dist/index.html', import.meta.url))).href
+const searchBox = (page: Page) => page.locator('.search input')
+
+test('typing in search never fires destructive clip chords', async ({ page }) => {
+  await page.goto(BASE + '?mock=1000')
+  await page.waitForSelector('.row')
+  const search = searchBox(page)
+  await search.click()
+  await search.fill('release')
+  await expect(page.locator('.shown-count')).toHaveText(/^\d+\/\d+$/)
+  const before = await page.locator('.shown-count').textContent()
+
+  for (const chord of ['Control+Shift+ArrowRight', 'Control+p', 'Control+o', 'Control+i', 'Control+m', 'Control+t']) {
+    await page.keyboard.press(chord)
+  }
+  expect(await page.locator('.shown-count').textContent()).toBe(before)
+  expect(await search.inputValue()).toBe('release')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(page.locator('.toast')).toHaveCount(0)
+  expect(await page.evaluate(() => (window as unknown as { __mockOpenedLinks?: string[] }).__mockOpenedLinks?.length ?? 0)).toBe(0)
+})
+
+test('tag:image search still shows results when Show images in Inbox is off', async ({ page }) => {
+  await page.goto(BASE + '?mock=1000')
+  await page.waitForSelector('.row')
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  await page.getByRole('button', { name: 'Capture', exact: true }).click()
+  await page.getByRole('switch', { name: 'Show images in Inbox' }).click()
+  await page.getByRole('button', { name: 'Save changes' }).click()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+
+  await searchBox(page).fill('tag:image')
+  await expect(page.locator('.row').first()).toBeVisible()
+  const shown = (await page.locator('.shown-count').textContent()) ?? ''
+  expect(shown).toMatch(/^[1-9]\d*/)
+  expect(await page.locator('.row').count()).toBeGreaterThan(0)
+})
+
+test('zoom chords stay inert while Settings or the editor owns the keyboard', async ({ page }) => {
+  await page.goto(BASE + '?mock=1000')
+  await page.waitForSelector('.row')
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  await page.getByRole('button', { name: 'Appearance', exact: true }).click()
+  await expect(page.getByText('100%', { exact: true })).toBeVisible()
+  await page.keyboard.press('Control+-')
+  await expect(page.getByText('100%', { exact: true })).toBeVisible()
+  await page.keyboard.press('Escape')
+
+  await page.keyboard.press('F2')
+  await expect(page.locator('.editor-overlay')).toBeVisible()
+  // No Ctrl+0 here: any zoom change from the editor would still show as 95% at the final check.
+  await page.keyboard.press('Control+-')
+  await page.keyboard.press('Escape')
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  await page.getByRole('button', { name: 'Appearance', exact: true }).click()
+  await expect(page.getByText('100%', { exact: true })).toBeVisible()
+})
+
+test('every Settings slider thumb has an accessible name', async ({ page }) => {
+  await page.goto(BASE + '?mock=1000')
+  await page.waitForSelector('.row')
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  const names: (string | null)[] = []
+  for (const section of ['Capture', 'Appearance', 'Notifications']) {
+    await page.getByRole('button', { name: section, exact: true }).click()
+    const thumbs = page.locator('[role="slider"]')
+    for (let i = 0; i < await thumbs.count(); i++) {
+      names.push(await thumbs.nth(i).getAttribute('aria-label'))
+    }
+  }
+  expect(names.length).toBe(6)
+  expect(names.every((name) => !!name && name.trim().length > 0)).toBe(true)
+})
+
+test('undo after deleting shown clips refreshes the tab counts', async ({ page }) => {
+  await page.goto(BASE + '?mock=real')
+  await page.waitForSelector('.row')
+  await page.locator('.shown-count').click({ button: 'right' })
+  await page.getByRole('menuitem', { name: /Delete .* shown/ }).click()
+  await expect(page.getByRole('dialog')).toContainText(/Delete \d+ clips\?/)
+  await page.getByRole('button', { name: 'Delete', exact: true }).click()
+  await expect(page.locator('.row')).toHaveCount(0)
+  // Blur the search field: Ctrl+Z belongs to its text caret while it owns focus.
+  await page.locator('.empty-inner').click()
+  await page.keyboard.press('Control+z')
+  await expect(page.locator('.row').first()).toBeVisible()
+  await expect(page.locator('.shown-count')).toHaveText(/^[1-9]\d*$/)
+  const shown = await page.locator('.shown-count').textContent()
+  await expect(page.getByRole('tab', { name: `Inbox ${shown}` })).toBeVisible()
+})
+
+test('at 430x400 the in-page toast does not cover the empty-state guidance', async ({ page }) => {
+  await page.setViewportSize({ width: 430, height: 400 })
+  await page.goto(BASE + '?mock=50')
+  await page.waitForSelector('.row')
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  await page.getByRole('button', { name: 'Storage', exact: true }).click()
+  await page.getByRole('button', { name: 'Clear…' }).click()
+  await page.getByRole('button', { name: 'Delete clips' }).click()
+  await expect(page.locator('.empty-sub')).toBeVisible()
+
+  const toast = await page.locator('.toast').boundingBox()
+  const sub = await page.locator('.empty-sub').boundingBox()
+  expect(toast).not.toBeNull()
+  expect(sub).not.toBeNull()
+  expect(sub!.y + sub!.height).toBeLessThanOrEqual(toast!.y)
+  if (await page.locator('.empty-hint').count() > 0) {
+    const hint = await page.locator('.empty-hint').boundingBox()
+    if (hint) expect(hint.y + hint.height).toBeLessThanOrEqual(toast!.y)
+  }
+})

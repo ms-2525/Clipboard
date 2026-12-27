@@ -36,6 +36,8 @@ namespace Clip.UI
         readonly ForegroundWatch _foreground = new ForegroundWatch();
         /// <summary>True while the shell HWND is on screen. WPF IsVisible stays true: Window.Hide waits on the render thread.</summary>
         bool _shown;
+        /// <summary>Set when the WebView2 surface cannot load; suppresses the startup "Clip is running" hint.</summary>
+        internal bool LoadFailed { get; private set; }
         ClipHost _host;
         /// <summary>Set from CLIP_WEB_URL in a DEBUG build; the vite dev server origin the guard lets through.</summary>
         string _devUrl = null;
@@ -163,6 +165,7 @@ namespace Clip.UI
                 // A runtime-less machine has no browser at all; anything else (a locked profile, a broken
                 // bundle host) used to wear the same message. Log the real one and say where it is.
                 global::Clip.App.LogCrash("shell", ex);
+                LoadFailed = true;
                 Notice.Text = ex is WebView2RuntimeNotFoundException
                     ? "Clip needs Microsoft Edge WebView2 to show its window, and it is not installed. Install it from Microsoft, then start Clip again."
                     : "Clip could not start its window. Details are saved in crash.log in the Clip data folder (tray menu > Open data folder).";
@@ -173,7 +176,9 @@ namespace Clip.UI
 
         void OnSourceInitialized(object sender, EventArgs e)
         {
-            WindowChrome.Apply(this);
+            // The popup needs WS_EX_TOPMOST (ACC-v2 P1): without it a visible shell buried by another app
+            // makes Alt+V look dead because Toggle() hides instead of raising it.
+            WindowChrome.Apply(this, topmost: true);
             _shellHwnd = new WindowInteropHelper(this).Handle;
             _foreground.Start(_shellHwnd);
             HwndSource.FromHwnd(_shellHwnd)?.AddHook(OnWindowMessage);

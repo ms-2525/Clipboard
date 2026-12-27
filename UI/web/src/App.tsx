@@ -605,15 +605,16 @@ export default function App() {
 
   // The Inbox list hides image clips when the setting is off (the Images tab keeps them);
   // shortcut: hidden images still occupy the loaded page, so a full page can show fewer rows.
-  const searched = found?.items ?? items
-  // Memoised: a fresh array every render re-ran the list's effects and bucketing on every arrow press.
-  const visible = useMemo(
+  // Filter only unfiltered items: tag:text search results already answered the user's query.
+  const shownItems = useMemo(
     () =>
       !showImagesInAll && tab === null && !images
-        ? searched.filter((clip) => clip.kind !== 'image' && !clip.hasImage)
-        : searched,
-    [searched, showImagesInAll, tab, images],
+        ? items.filter((clip) => clip.kind !== 'image' && !clip.hasImage)
+        : items,
+    [items, showImagesInAll, tab, images],
   )
+  // Memoised base: a fresh array every render re-ran the list's effects and bucketing on every arrow press.
+  const visible = found?.items ?? shownItems
   const visibleRef = useRef(visible)
   visibleRef.current = visible
   const itemsRef = useRef(items)
@@ -670,7 +671,7 @@ export default function App() {
   useEffect(() => {
     setEditorPin((pinned) => (editorOpen ? pinned ?? selected ?? null : null))
   }, [editorOpen, selected]) // `pinned ??` keeps the first clip: later selection changes never retarget it
-  const editorClip = editorPin && (searched.find((clip) => clip.id === editorPin.id) ?? items.find((clip) => clip.id === editorPin.id) ?? editorPin)
+  const editorClip = editorPin && ((found?.items ?? items).find((clip) => clip.id === editorPin.id) ?? items.find((clip) => clip.id === editorPin.id) ?? editorPin)
   const activeTab = tabs.find((entry) => entry.id === tab)
   const tabLabel = images ? 'Images' : (activeTab?.label ?? 'Inbox')
   const tabCount = images ? (found?.query === 'tag:image' ? found.total : imageCount) : (activeTab?.count ?? visible.length)
@@ -1044,6 +1045,8 @@ export default function App() {
         await host.restore({ id: entry.clip.id })
       }
       lastDeleted.current = null
+      // restore changes Inbox/tab counts; refresh them before the rows paint so the counts are never stale.
+      await refreshTabs()
       await reload()
       setAnchorId(null)
       setSelectedIds([])
@@ -1052,7 +1055,7 @@ export default function App() {
     } catch (error) {
       showToast('Could not restore the clip', messageOf(error), true)
     }
-  }, [host, reload, showToast])
+  }, [host, reload, refreshTabs, showToast])
 
   const pinItem = useCallback(async () => {
     if (!selected) return
@@ -1148,7 +1151,12 @@ export default function App() {
     [host, showToast],
   )
 
+  const matrixEnabled = !editorOpen && !settingsOpen && confirm == null && !tabOverlay &&
+    rowMenu == null && countMenu == null && moveClip == null && tagClip == null &&
+    infoClip == null && storageNotice == null
+
   useEffect(() => {
+    if (!matrixEnabled) return
     // Whole-percent steps across the 75–100 range: Ctrl+0 jumps to the designed size.
     const onKey = (event: KeyboardEvent) => {
       if (!(event.ctrlKey || event.metaKey) || event.altKey) return
@@ -1162,7 +1170,7 @@ export default function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [applyZoom])
+  }, [applyZoom, matrixEnabled])
 
   const saveSettings = useCallback(
     async (patch: SettingsPatch): Promise<SaveConfigResult> => {
@@ -1399,7 +1407,7 @@ export default function App() {
   }, [searchPending, selected, visible, pasteItem])
 
   useClipboardKeys({
-    enabled: !editorOpen && !settingsOpen && confirm == null && !tabOverlay && rowMenu == null && countMenu == null && moveClip == null && tagClip == null && infoClip == null && storageNotice == null,
+    enabled: matrixEnabled,
     rows: visible,
     selectedId,
     search,

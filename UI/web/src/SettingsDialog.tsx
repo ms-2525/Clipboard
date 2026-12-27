@@ -515,11 +515,11 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
                             <div className="label">History limit</div>
                             <div className="t-sec">Oldest unpinned clips are removed first.</div>
                           </div>
-                          <Slider.Root className="slider" min={100} max={1000} step={100} value={[cap]} onValueChange={([value]) => setCap(value)} aria-label="History limit">
+                          <Slider.Root className="slider" min={100} max={1000} step={100} value={[cap]} onValueChange={([value]) => setCap(value)}>
                             <Slider.Track className="slider-track">
                               <Slider.Range className="slider-range" />
                             </Slider.Track>
-                            <Slider.Thumb className="slider-thumb" />
+                            <Slider.Thumb className="slider-thumb" aria-label="History limit" />
                           </Slider.Root>
                           <span className="set-value">{cap.toLocaleString()}</span>
                         </div>
@@ -575,11 +575,11 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
                             <div className="label">Row preview lines</div>
                             <div className="t-sec">How many wrapped lines each clip shows; images stay fixed.</div>
                           </div>
-                          <Slider.Root className="slider" min={1} max={20} step={1} value={[rowLines]} onValueChange={([value]) => setRowLines(value)} aria-label="Row preview lines">
+                          <Slider.Root className="slider" min={1} max={20} step={1} value={[rowLines]} onValueChange={([value]) => setRowLines(value)}>
                             <Slider.Track className="slider-track">
                               <Slider.Range className="slider-range" />
                             </Slider.Track>
-                            <Slider.Thumb className="slider-thumb" />
+                            <Slider.Thumb className="slider-thumb" aria-label="Row preview lines" />
                           </Slider.Root>
                           <span className="set-value">{rowLines}</span>
                         </div>
@@ -617,11 +617,11 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
                             <div className="label">Seconds to display</div>
                             <div className="t-sec">How long the toast stays on screen.</div>
                           </div>
-                          <Slider.Root className="slider" min={1} max={10} step={1} value={[seconds]} onValueChange={([value]) => setSeconds(value)} aria-label="Seconds to display">
+                          <Slider.Root className="slider" min={1} max={10} step={1} value={[seconds]} onValueChange={([value]) => setSeconds(value)}>
                             <Slider.Track className="slider-track">
                               <Slider.Range className="slider-range" />
                             </Slider.Track>
-                            <Slider.Thumb className="slider-thumb" />
+                            <Slider.Thumb className="slider-thumb" aria-label="Seconds to display" />
                           </Slider.Root>
                           <span className="set-value">{seconds}s</span>
                         </div>
@@ -630,11 +630,11 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
                             <div className="label">Maximum width</div>
                             <div className="t-sec">How wide the notification can get.</div>
                           </div>
-                          <Slider.Root className="slider" min={240} max={900} step={10} value={[notifWidth]} onValueChange={([value]) => setNotifWidth(value)} aria-label="Maximum width">
+                          <Slider.Root className="slider" min={240} max={900} step={10} value={[notifWidth]} onValueChange={([value]) => setNotifWidth(value)}>
                             <Slider.Track className="slider-track">
                               <Slider.Range className="slider-range" />
                             </Slider.Track>
-                            <Slider.Thumb className="slider-thumb" />
+                            <Slider.Thumb className="slider-thumb" aria-label="Maximum width" />
                           </Slider.Root>
                           <span className="set-value">{notifWidth} px</span>
                         </div>
@@ -643,11 +643,11 @@ export function SettingsDialog({ open, onOpenChange, settings, onPreviewTheme, o
                             <div className="label">Maximum height</div>
                             <div className="t-sec">Text shows as many whole lines as fit, and short text stays short. Images can be 1.8 times this tall.</div>
                           </div>
-                          <Slider.Root className="slider" min={60} max={700} step={10} value={[notifHeight]} onValueChange={([value]) => setNotifHeight(value)} aria-label="Maximum height">
+                          <Slider.Root className="slider" min={60} max={700} step={10} value={[notifHeight]} onValueChange={([value]) => setNotifHeight(value)}>
                             <Slider.Track className="slider-track">
                               <Slider.Range className="slider-range" />
                             </Slider.Track>
-                            <Slider.Thumb className="slider-thumb" />
+                            <Slider.Thumb className="slider-thumb" aria-label="Maximum height" />
                           </Slider.Root>
                           <span className="set-value">{notifHeight} px</span>
                         </div>

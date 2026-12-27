@@ -14,8 +14,19 @@ namespace Clip.Interop
         /// <summary>Sequence number read while still holding the clipboard after the last format was set.</summary>
         [ThreadStatic] static uint _lastWriteSequence;
 
+        /// <summary>After a failed write emptied the clipboard, the version Clip's own cleanup left behind.</summary>
+        [ThreadStatic] static uint _failedWriteSequence;
+
         /// <summary>Sequence number of the last successful write on this writer STA (0 when unknown).</summary>
         internal static uint LastWriteSequence => _lastWriteSequence;
+
+        /// <summary>Reads and clears the own-failure sequence so a stale value can never poison a later write.</summary>
+        internal static uint TakeFailedSequence()
+        {
+            uint seq = _failedWriteSequence;
+            _failedWriteSequence = 0;
+            return seq;
+        }
 
         /// <summary>
         /// Puts the stored format set back on the clipboard as raw HGLOBALs. False when nothing was written
@@ -62,6 +73,7 @@ namespace Clip.Interop
         static ClipboardWriteState RestoreRaw(List<(string fmt, byte[] bytes)> formats, string expected, bool markPrivate = true, string alsoExpected = null, uint expectedSeq = 0)
         {
             _lastWriteSequence = 0;
+            _failedWriteSequence = 0;
             if (Cancelled()) return ClipboardWriteState.Failed; // an abandoned writer must not land a stale clip later
             long begun = Stopwatch.GetTimestamp();
             // Prepare every HGLOBAL before opening the clipboard (ShareX/PowerToys pattern): the clipboard stays
@@ -132,7 +144,11 @@ namespace Clip.Interop
                         landedSeq = SequenceNumber();
                         partial = Cancelled(); // a timeout that raced the last check must clear, not land a stale clip
                     }
-                    if (partial) EmptyClipboard(); // still open here, so no other app can have written meanwhile
+                    if (partial)
+                    {
+                        EmptyClipboard(); // still open here, so no other app can have written meanwhile
+                        if (expectedSeq != 0) _failedWriteSequence = SequenceNumber();
+                    }
                     else written = true;
                 }
                 catch (COMException)
@@ -140,6 +156,7 @@ namespace Clip.Interop
                     written = false;
                     // Still open here: clear formats set before a mid-loop failure instead of leaving a partial clip.
                     EmptyClipboard();
+                    if (expectedSeq != 0) _failedWriteSequence = SequenceNumber();
                 }
                 finally
                 {
@@ -155,7 +172,11 @@ namespace Clip.Interop
             if (!written) return state;
 
             // Prove the write landed where the caller expects it. No clipboard open and no OLE call: neither can sleep or fail.
-            if (!(IsPresent(expected) && (alsoExpected == null || IsPresent(alsoExpected)))) return ClipboardWriteState.Failed;
+            if (!(IsPresent(expected) && (alsoExpected == null || IsPresent(alsoExpected))))
+            {
+                if (expectedSeq != 0) _failedWriteSequence = landedSeq;
+                return ClipboardWriteState.Failed;
+            }
             _lastWriteSequence = landedSeq;
             return ClipboardWriteState.Written;
         }

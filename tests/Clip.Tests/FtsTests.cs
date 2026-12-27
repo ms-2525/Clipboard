@@ -138,21 +138,26 @@ namespace Clip.Tests
             _store.Insert(other);
 
             using var conn = OpenRead();
-            // The symbol term registers clip_search_match in the first exact scan; the zero-hit mid-word term
-            // scans right after on the same connection (CreateFunction would throw if registered twice).
+            // A symbol term and a mid-word fragment on the same connection must register clip_search_match once
+            // (CreateFunction would throw if registered twice).
             var sets = ClipboardStore.ReadFtsMatches(conn, new List<string> { "anna@gmail.com", "udget" }, -1, null);
             Assert.Equal(new HashSet<long> { mail.Id }, sets[0]);
             Assert.Equal(new HashSet<long> { mail.Id, other.Id }, sets[1]);
         }
 
         [Fact]
-        public void MidWordFragment_MatchesLongBody()
+        public void MidWordFragment_MatchesLongBody_EvenWithAWholeTokenHitElsewhere()
         {
-            var row = Text(new string('z', 2000) + " budget ledger");
-            _store.Insert(row);
+            var midToken = Text(new string('z', 2000) + " budget ledger");
+            var wholeToken = Text(new string('z', 2000) + " udgeted notes");
+            _store.Insert(midToken);
+            _store.Insert(wholeToken);
 
             using var conn = OpenRead();
-            Assert.Equal(new HashSet<long> { row.Id }, Fts(conn, "udget"));
+            // A whole-token FTS hit on "udgeted" must not hide "udget" inside "budget":
+            // the bridge uses this same id set to apply -udget and exclude both rows.
+            Assert.Equal(new HashSet<long> { midToken.Id, wholeToken.Id }, Fts(conn, "udget"));
+            Assert.Equal(new[] { "-udget" }, ClipSearch.Parse("-udget").Terms);
             Assert.Empty(Fts(conn, "zzznotpresent"));
         }
 
@@ -284,6 +289,23 @@ namespace Clip.Tests
                     try { File.Delete(path + suffix); } catch (IOException) { } // best-effort temp cleanup
                 }
             }
+        }
+
+        [Fact]
+        public void DamagedFtsIndex_SymbolTermFallsBackToExactScan()
+        {
+            var row = Text(new string('z', 2000) + " write to anna@gmail.com today");
+            _store.Insert(row);
+            using (var conn = OpenRead())
+            using (var cmd = conn.CreateCommand())
+            {
+                // The table still exists, so a sqlite_master probe passes, but MATCH now throws.
+                cmd.CommandText = "DROP TABLE items_fts_data;";
+                cmd.ExecuteNonQuery();
+            }
+
+            using var read = OpenRead();
+            Assert.Equal(new HashSet<long> { row.Id }, Fts(read, "anna@gmail.com"));
         }
 
         [Fact]

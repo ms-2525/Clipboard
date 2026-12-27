@@ -33,6 +33,38 @@ namespace Clip.Tests
         };
 
         [Fact]
+        public void ReadListItem_MapsOneProjectionWithNullsAndTabId()
+        {
+            using var store = new ClipboardStore(_dbPath);
+            var row = Text(1);
+            row.Uris = null;
+            store.Insert(row);
+            long tab = store.CreateTab("Work");
+            store.MoveItemToTab(row.Id, tab);
+
+            using var conn = new SqliteConnection(new SqliteConnectionStringBuilder
+            {
+                DataSource = _dbPath, Mode = SqliteOpenMode.ReadOnly, Pooling = false
+            }.ToString());
+            conn.Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT " + ClipboardStore.ItemListColumns + " FROM items WHERE id = $id";
+            cmd.Parameters.AddWithValue("$id", row.Id);
+            using var r = cmd.ExecuteReader();
+            Assert.True(r.Read());
+            var mapped = ClipboardStore.ReadListItem(r);
+            Assert.Equal(row.Id, mapped.Id);
+            Assert.Equal("text", mapped.Kind);
+            Assert.Equal("clip 1", mapped.Text);
+            Assert.Equal(6, mapped.TextLength);
+            Assert.Null(mapped.Uris);
+            Assert.Null(mapped.AppName);
+            Assert.Equal(row.CapturedAt, mapped.CapturedAt);
+            Assert.Equal(tab, mapped.TabId);
+            Assert.Equal(8, mapped.SizeBytes);
+        }
+
+        [Fact]
         public void ReadOnly_conn_counts_and_tabs_match_the_writer_store()
         {
             using var store = new ClipboardStore(_dbPath);
