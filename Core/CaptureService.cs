@@ -25,12 +25,16 @@ namespace Clip.Core
         readonly Thread _thread;
         Dispatcher _cap;
         DispatcherTimer _debounce;
-        uint _suppressed;
+        volatile uint _suppressed;
         /// <summary>When the latest clipboard change arrived; the stored line reports copy-to-saved time from it.</summary>
         long _changedAt;
         /// <summary>Bumped by every real clipboard change: a capture that sees it move has been superseded.</summary>
         int _generation;
+        /// <summary>Last clipboard sequence number handled; repeated listener notifications for it are one copy.</summary>
+        uint _lastSeq;
         volatile bool _stopping;
+        /// <summary>One capture deferred for a clipboard writer is re-checked every debounce tick until the write window ends.</summary>
+        bool _deferredForWrite;
 
         /// <summary>A copy was stored. The bitmap (image copies only) is the toast preview, frozen and already at toast size.</summary>
         public event Action<ClipboardItem, BitmapSource> Captured;
@@ -70,10 +74,14 @@ namespace Clip.Core
         /// <summary>Clipboard change: count it and (re)start the debounce on the capture thread, so a burst collapses into one read.</summary>
         internal void OnChanged()
         {
-            if (_suppressed != 0 && NativeMethods.GetClipboardSequenceNumber() == _suppressed) return;
+            uint seq = NativeMethods.GetClipboardSequenceNumber();
+            if (_suppressed != 0 && seq == _suppressed) return;
+            // The listener can fire several times for one clipboard update (log: 16 lines for seq 4862 after a
+            // freeze). Only a new sequence number is a new copy; repeats must not restart the debounce or supersede it.
+            if (!CaptureSequence.IsNew(ref _lastSeq, seq)) return;
             _changedAt = Stopwatch.GetTimestamp();
             Interlocked.Increment(ref _generation);
-            DiagLog.Write("capture", $"clipboard changed (seq {NativeMethods.GetClipboardSequenceNumber()})");
+            DiagLog.Write("capture", $"clipboard changed (seq {seq})");
             try { _cap.BeginInvoke(new Action(() => { _debounce.Stop(); _debounce.Start(); })); }
             catch (InvalidOperationException) { } // shutting down: nothing left to capture
         }
@@ -81,10 +89,28 @@ namespace Clip.Core
         bool Superseded(int generation) => _stopping || generation != Volatile.Read(ref _generation);
 
         /// <summary>Opens the clipboard, waiting out another app's hold with the bounded backoff; false when superseded or refused.</summary>
+        /// <summary>
+        /// A paste/copy is writing the clipboard: yield now and re-check after the next debounce tick instead of
+        /// dropping the copy, so a write that never lands still leaves the owner's copy captured.
+        /// </summary>
+        bool DeferForWrite()
+        {
+            if (!ClipboardPriority.WriteWaiting) { _deferredForWrite = false; return false; }
+            if (!_deferredForWrite)
+            {
+                _deferredForWrite = true;
+                DiagLog.Write("capture", "deferred: a paste needs the clipboard");
+            }
+            _debounce.Start();
+            return true;
+        }
+
         bool OpenWithBackoff(int generation)
         {
             for (int attempt = 0; ; attempt++)
             {
+                // A paste/copy is waiting to write the clipboard: let it go first instead of holding the clipboard open.
+                if (DeferForWrite()) return false;
                 if (ClipboardFormats.TryOpen()) return true;
                 int delay = CaptureRetry.DelayMs(attempt);
                 if (delay < 0)
@@ -119,6 +145,7 @@ namespace Clip.Core
             using var step = DiagLog.Step("capture", "read clipboard on capture thread");
             // Re-checked at fire time: a change the debounce already queued may have been our own paste.
             if (_suppressed != 0 && NativeMethods.GetClipboardSequenceNumber() == _suppressed) return; // intentional: own paste never toasts
+            if (DeferForWrite()) return;
             // Excel empties the clipboard when its copy is cancelled (Esc, typing): nothing to read, and asking busy Excel
             // about it below blocked this thread for up to 24 min on the owner's laptop, losing every copy meanwhile.
             if (CountClipboardFormats() == 0) { DiagLog.Write("capture", "nothing stored: the clipboard is empty"); return; }
@@ -128,7 +155,12 @@ namespace Clip.Core
 
             // Excel fast-path first: even asking for the byte size forces Excel to render the delayed formats
             // (10-15 s freeze on a 3M+ cell range), so an over-budget selection skips before the clipboard is touched.
-            if (ExcelGuard.ShouldSkip(_cfg.MaxTextBytes)) { Skipped?.Invoke(TooLarge()); return; }
+            if (ExcelGuard.ShouldSkip(_cfg.MaxTextBytes, () => Superseded(generation)))
+            {
+                if (Superseded(generation)) return; // a newer copy arrived while Excel was asked: it owns the clipboard now
+                Skipped?.Invoke(TooLarge());
+                return;
+            }
             if (Superseded(generation)) return;
 
             if (!OpenWithBackoff(generation)) return;
@@ -142,6 +174,7 @@ namespace Clip.Core
             long opened = Stopwatch.GetTimestamp();
             try
             {
+                if (DeferForWrite()) return;
                 if (OptedOutOpen()) return; // intentional: the copying app said 0 = keep out of clipboard history
                 if (LargeClipPolicy.IsTooLargePeek(ClipboardFormats.SizeOpen(13), _cfg.MaxTextBytes)) { Skipped?.Invoke(TooLarge()); return; }
                 string text = ClipboardFormats.ReadTextOpen();
@@ -166,7 +199,15 @@ namespace Clip.Core
                     {
                         dropped = new List<string>();
                         // One pass: HTML and RTF come out of the same snapshot instead of a second render.
-                        item.Formats = ClipboardFormats.SnapshotOpen(_cfg.MaxItemBytes, dropped, _cfg.IgnoreFormats, seen);
+                        // Null means a paste started waiting: yield the clipboard now rather than finish for seconds.
+                        item.Formats = ClipboardFormats.SnapshotOpen(_cfg.MaxItemBytes, dropped, _cfg.IgnoreFormats, seen,
+                            () => ClipboardPriority.WriteWaiting || Superseded(generation));
+                        if (item.Formats == null)
+                        {
+                            if (DeferForWrite()) return;
+                            DiagLog.Write("capture", "dropped: a newer copy arrived during the read");
+                            return;
+                        }
                         item.Rtf = ClipboardFormats.BlobText(item.Formats, "Rich Text Format", Encoding.ASCII);
                         item.Html = HtmlInlineImages.Inline(ClipboardFormats.BlobText(item.Formats, "HTML Format", Encoding.UTF8));
                     }

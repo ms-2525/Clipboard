@@ -48,7 +48,11 @@ namespace Clip.Core
         public static bool IsTabular(string text)
         {
             if (string.IsNullOrEmpty(text) || text.IndexOf('\t') < 0) return false;
-            var rows = ParseRows(text);
+            return IsTabularRows(ParseRows(text));
+        }
+
+        static bool IsTabularRows(List<List<string>> rows)
+        {
             if (rows.Count < 2) return false;
             foreach (var row in rows)
             {
@@ -69,8 +73,9 @@ namespace Clip.Core
         public static string Format(string text, int maxLines, out int rowsShown, out int rowsTotal)
         {
             rowsShown = rowsTotal = 0;
-            if (!IsTabular(text)) return null;
+            if (string.IsNullOrEmpty(text) || text.IndexOf('\t') < 0) return null;
             var rows = ParseRows(text);
+            if (!IsTabularRows(rows)) return null;
             rowsTotal = rows.Count;
             return FormatRows(rows, maxLines, out rowsShown);
         }

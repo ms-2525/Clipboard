@@ -307,6 +307,8 @@ function useRowView(clip: ClipItem, lines: number, getItem: GetItem, getItemPrev
 }
 
 /** The row body: rich HTML when the clip has a safe body, plain preview until it arrives. */
+const SKELETON_WIDTHS = ['92%', '78%', '54%']
+
 export function RowBody({ clip, getItem, getItemPreview, highlight, maxLines, onSize }: { clip: ClipItem; getItem: GetItem; getItemPreview?: GetPreview; highlight?: string[]; maxLines?: number; onSize?: () => void }) {
   // 10 lines = 10 wrapped visual lines of this clip's body in its row (not 10 rows in the window).
   const lines = clampLines(maxLines)
@@ -359,7 +361,14 @@ export function RowBody({ clip, getItem, getItemPreview, highlight, maxLines, on
   }
 
   if (!shown) {
-    return <div className="row-text" style={{ minHeight: lines * 20 }} aria-hidden="true" />
+    // Static placeholder lines inside the already-reserved height: no shimmer or loop, reduced motion safe.
+    return (
+      <div className="row-text row-skeleton" style={{ minHeight: lines * 20 }} aria-hidden="true">
+        {SKELETON_WIDTHS.slice(0, Math.min(3, lines)).map((width, index) => (
+          <span key={index} className="sk-line" style={{ width }} />
+        ))}
+      </div>
+    )
   }
   if (shown.html) {
     return (

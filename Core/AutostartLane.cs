@@ -75,6 +75,8 @@ namespace Clip.Core
         /// </summary>
         public Task<(bool OnDisk, bool On, bool Attempted)> SyncAsync(bool? requested) => Run(() =>
         {
+            // A patch that does not touch the switch needs no shell COM read: the lane's own Known answers it.
+            if (!requested.HasValue && Known is bool known) return (known, known, false);
             bool onDisk = Read();
             if (!Autostart.NeedsWrite(requested, onDisk)) return (onDisk, onDisk, false);
             return (onDisk, Write(requested.Value) ? requested.Value : onDisk, true);

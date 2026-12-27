@@ -24,6 +24,32 @@ test('revisiting Images never flashes the empty state', async ({ page }) => {
   await expect(page.locator('.list .empty')).toHaveCount(0)
 })
 
+test('a cold tab shows its loading state instead of a false empty state', async ({ page }) => {
+  await page.goto(dist + '?mock=1')
+  await page.waitForSelector('.row')
+  await page.evaluate(() => {
+    ;(window as unknown as { __mockItemsDelayMs?: number }).__mockItemsDelayMs = 600
+  })
+  await page.getByRole('tab', { name: /^Work/ }).click()
+  await expect(page.locator('.empty-title')).toHaveText('Loading clips…')
+  await expect(page.locator('.empty-sub')).toHaveText('Reading this tab’s clips.')
+  await page.waitForSelector('.row')
+  await expect(page.locator('.list .empty')).toHaveCount(0)
+})
+
+test('a slow search keeps stale rows and shows a delayed Searching cue', async ({ page }) => {
+  await page.goto(dist + '?mock=1000')
+  await page.waitForSelector('.row')
+  await page.evaluate(() => {
+    ;(window as unknown as { __mockSearchDelayMs?: number }).__mockSearchDelayMs = 600
+  })
+  await page.keyboard.type('stripe', { delay: 10 })
+  await expect(page.locator('.search-busy')).toHaveText('Searching…')
+  await expect(page.locator('.row').first()).toBeVisible()
+  await expect(page.locator('.search-busy')).toHaveCount(0)
+  await expect(page.locator('.chip.accent')).toHaveText('Filtered')
+})
+
 test('revisiting a custom tab never flashes the empty state', async ({ page }) => {
   await page.goto(dist + '?mock=1')
   await page.waitForSelector('.row')

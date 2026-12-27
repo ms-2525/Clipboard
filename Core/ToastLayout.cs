@@ -43,6 +43,7 @@ namespace Clip.Core
     internal static class ToastEcho
     {
         internal const int WindowSecs = 3;
+        internal const int StaleMs = 3000;
 
         /// <summary>A dismiss tick from the previous toast must not hide the one now showing.</summary>
         internal static bool StaleDismiss(int armedGeneration, int generation) => armedGeneration != generation;
@@ -50,5 +51,8 @@ namespace Clip.Core
         /// <summary>Identical text while the card is actually up, inside the echo window. A hidden card always shows again.</summary>
         internal static bool Swallow(bool onScreen, string signature, string lastSignature, double elapsedSeconds) =>
             onScreen && signature == lastSignature && elapsedSeconds < WindowSecs;
+
+        /// <summary>A toast queued behind a frozen UI thread arrives late and startling; after this age it is dropped.</summary>
+        internal static bool IsStale(double waitedMs) => waitedMs >= StaleMs;
     }
 }

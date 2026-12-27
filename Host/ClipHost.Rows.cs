@@ -83,6 +83,40 @@ namespace Clip.Host
             return r.Read() && !r.IsDBNull(0) ? (byte[])r.GetValue(0) : null;
         }
 
+        /// <summary>One getItem row: existence, body text/rich and format metadata on ONE read connection.</summary>
+        internal sealed class BodyAt
+        {
+            public string Text;
+            public string Html;
+            public string Rtf;
+            public Dictionary<long, ItemMeta> Meta;
+        }
+
+        /// <summary>Null when the row does not exist. Image bytes are not read: only existence of the row is needed here.</summary>
+        internal static BodyAt ReadBodyAt(string dbPath, long id)
+        {
+            using var conn = OpenRead(dbPath);
+            BodyAt body = null;
+            using (var cmd = conn.CreateCommand())
+            {
+                cmd.CommandText = "SELECT b.text, b.html, b.rtf FROM items i LEFT JOIN item_bodies b ON b.item_id = i.id WHERE i.id = $id";
+                cmd.Parameters.AddWithValue("$id", id);
+                using var r = cmd.ExecuteReader();
+                if (r.Read())
+                {
+                    body = new BodyAt
+                    {
+                        Text = r.IsDBNull(0) ? null : r.GetString(0),
+                        Html = r.IsDBNull(1) ? null : r.GetString(1),
+                        Rtf = r.IsDBNull(2) ? null : r.GetString(2)
+                    };
+                }
+            }
+            if (body == null) return null;
+            body.Meta = ReadMeta(conn, new List<long> { id });
+            return body;
+        }
+
         internal static (string kind, byte[] image) ReadImageAt(string dbPath, long id)
         {
             using var conn = OpenRead(dbPath);

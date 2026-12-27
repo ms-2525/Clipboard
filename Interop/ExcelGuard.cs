@@ -19,22 +19,43 @@ namespace Clip.Interop
     {
         // A healthy Excel answers in tens of ms; a busy one can hold a COM call for minutes.
         const int AnswerWithinMs = 500;
+        const int JoinSliceMs = 25;
         static Thread s_unanswered;
+        static long s_unansweredAt;
 
         /// <summary>
         /// Asks on a throwaway STA thread and waits at most <see cref="AnswerWithinMs"/>: the guard is only an
-        /// optimisation, so a busy Excel must never stall capture (it held the capture thread 24 min once). While an
-        /// earlier ask is still unanswered Excel is not asked again, so stuck threads never pile up.
+        /// optimisation, so a busy Excel must never stall capture (it held the capture thread 24 min once). The wait
+        /// is sliced so a newer clipboard change cancels it instead of holding capture; while an earlier ask is
+        /// still unanswered Excel is not asked again for a cooldown, so stuck threads never pile up forever.
         /// </summary>
-        internal static bool ShouldSkip(long maxTextBytes)
+        internal static bool ShouldSkip(long maxTextBytes, Func<bool> cancelled = null)
         {
-            if (s_unanswered?.IsAlive == true) return false;
+            var prior = s_unanswered;
+            if (prior != null && prior.IsAlive)
+            {
+                long age = (long)Stopwatch.GetElapsedTime(Volatile.Read(ref s_unansweredAt)).TotalMilliseconds;
+                if (!ExcelGuardRules.ShouldAsk(true, age)) return false;
+            }
             bool skip = false;
             var ask = new Thread(() => skip = Ask(maxTextBytes)) { IsBackground = true, Name = "Clip Excel guard" };
             ask.SetApartmentState(ApartmentState.STA);
-            ask.Start();
-            if (ask.Join(AnswerWithinMs)) return skip;
             s_unanswered = ask;
+            Volatile.Write(ref s_unansweredAt, Stopwatch.GetTimestamp());
+            ask.Start();
+            for (int waited = 0; waited < AnswerWithinMs; waited += JoinSliceMs)
+            {
+                if (ask.Join(JoinSliceMs))
+                {
+                    if (ReferenceEquals(s_unanswered, ask)) s_unanswered = null;
+                    return skip;
+                }
+                if (cancelled?.Invoke() == true)
+                {
+                    Volatile.Write(ref s_unansweredAt, Stopwatch.GetTimestamp()); // cool down before asking Excel again
+                    return false;
+                }
+            }
             DiagLog.Write("capture", $"Excel did not answer the size check within {AnswerWithinMs} ms: reading the clipboard normally");
             return false;
         }

@@ -15,14 +15,19 @@ namespace Clip.Host
     internal sealed partial class ClipHost
     {
         /// <summary>Bridge method "listTabs" (queued on the reader thread): the strip init ships, plus the built-in Pinned id.
-        /// Order is the store's <c>sort_order, id</c>: Pinned first, then custom tabs by creation.</summary>
-        internal static object ListTabs(ClipboardStore store, long pinnedTabId) => new
+        /// Order is the store's <c>sort_order, id</c>: Pinned first, then custom tabs by creation. Reads through its
+        /// own read-only connection so a capture holding the store lock cannot stall the strip.</summary>
+        internal static object ListTabs(string dbPath, long pinnedTabId)
         {
-            tabs = store.ListTabs()
-                .Select(t => new { id = t.id, name = t.name, kind = t.kind, count = t.count })
-                .ToList(),
-            pinnedTabId
-        };
+            using var conn = OpenRead(dbPath);
+            return new
+            {
+                tabs = ClipboardStore.ReadTabs(conn)
+                    .Select(t => new { id = t.id, name = t.name, kind = t.kind, count = t.count })
+                    .ToList(),
+                pinnedTabId
+            };
+        }
 
         /// <summary>Bridge method "createTab". Blank, too long, control chars and duplicates throw the old messages.</summary>
         object CreateTab(JsonElement p) => CreateTab(_store, String(p, "name"));

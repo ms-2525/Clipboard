@@ -26,5 +26,15 @@ namespace Clip.Tests
         {
             Assert.Equal(stale, ToastEcho.StaleDismiss(armed, generation));
         }
+
+        [Theory]
+        [InlineData(0, false)]
+        [InlineData(2999, false)]
+        [InlineData(3000, true)]
+        [InlineData(51374, true)]
+        public void IsStale_DropsAToastThatWaitedBehindAFrozenUiThread(double waitedMs, bool stale)
+        {
+            Assert.Equal(stale, ToastEcho.IsStale(waitedMs));
+        }
     }
 }

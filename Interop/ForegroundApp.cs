@@ -1,7 +1,8 @@
-using System;
+﻿using System;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 
 namespace Clip.Interop
 {
@@ -21,8 +22,8 @@ namespace Clip.Interop
         }
 
         /// <summary>
-        /// Pid → (app, title). Clip's own windows are never attributed as the source: a copy made from the popup or
-        /// the hotkey host would otherwise be recorded as "Clip · ClipHotkey". Product name only, no internal names.
+        /// Pid -> (app, title). Clip's own windows are never attributed as the source: a copy made from the popup or
+        /// the hotkey host would otherwise be recorded as "Clip A ClipHotkey". Product name only, no internal names.
         /// </summary>
         internal static (string app, string title) Attribute(string windowTitle, uint pid, int selfPid)
         {
@@ -94,33 +95,65 @@ namespace Clip.Interop
         }
 
         /// <summary>
+        /// Normal activation only: allowed while Clip owns the foreground or just got the hotkey. No input-queue
+        /// attach, so a hung target cannot block the caller. Only a minimized window is restored: SW_RESTORE
+        /// would also un-maximize Excel/Tally.
+        /// </summary>
+        internal static bool TryActivate(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return false;
+            if (NativeMethods.GetForegroundWindow() == hwnd) return true;
+            if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
+            BringWindowToTop(hwnd);
+            SetForegroundWindow(hwnd);
+            return NativeMethods.GetForegroundWindow() == hwnd;
+        }
+
+        static int _attaching;
+        const int AttachTimeoutMs = 300;
+
+        /// <summary>
         /// Forces <paramref name="hwnd"/> to the foreground. The attach is to the thread that owns the
         /// foreground, not to the target: that is what makes SetForegroundWindow succeed while another app
         /// is active. Without it a hotkey that arrives on a hidden message window shows the popup behind the
         /// current app, every keystroke keeps going to that app, and the popup looks dead.
+        /// The attach shares input state with the foreground app and can hang on a stuck one, so it runs on a
+        /// throwaway background thread with a bounded wait: the UI thread never freezes on another app.
         /// </summary>
         internal static bool Force(IntPtr hwnd)
         {
+            if (TryActivate(hwnd)) return true;
             if (hwnd == IntPtr.Zero) return false;
-            if (NativeMethods.GetForegroundWindow() == hwnd) return true;
-
-            IntPtr foreground = NativeMethods.GetForegroundWindow();
-            uint foregroundThread = foreground == IntPtr.Zero ? 0 : NativeMethods.GetWindowThreadProcessId(foreground, out _);
-            uint self = GetCurrentThreadId();
-            bool attached = foregroundThread != 0 && foregroundThread != self
-                && AttachThreadInput(self, foregroundThread, true);
-            try
+            // shortcut: a hung attach thread is abandoned and at most one runs at a time; a later show uses normal activation.
+            if (Interlocked.CompareExchange(ref _attaching, 1, 0) != 0)
+                return NativeMethods.GetForegroundWindow() == hwnd;
+            bool activated = false;
+            var attach = new Thread(() =>
             {
-                // Only a minimized window: SW_RESTORE would also un-maximize Excel/Tally.
-                if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
-                BringWindowToTop(hwnd);
-                SetForegroundWindow(hwnd);
-            }
-            finally
-            {
-                if (attached) AttachThreadInput(self, foregroundThread, false);
-            }
-            return NativeMethods.GetForegroundWindow() == hwnd;
+                try
+                {
+                    IntPtr foreground = NativeMethods.GetForegroundWindow();
+                    uint foregroundThread = foreground == IntPtr.Zero ? 0 : NativeMethods.GetWindowThreadProcessId(foreground, out _);
+                    uint self = GetCurrentThreadId();
+                    bool attached = foregroundThread != 0 && foregroundThread != self
+                        && AttachThreadInput(self, foregroundThread, true);
+                    try
+                    {
+                        BringWindowToTop(hwnd);
+                        SetForegroundWindow(hwnd);
+                    }
+                    finally
+                    {
+                        if (attached) AttachThreadInput(self, foregroundThread, false);
+                    }
+                    activated = NativeMethods.GetForegroundWindow() == hwnd;
+                }
+                finally { Volatile.Write(ref _attaching, 0); }
+            })
+            { IsBackground = true, Name = "Clip foreground attach" };
+            attach.Start();
+            attach.Join(AttachTimeoutMs);
+            return activated || NativeMethods.GetForegroundWindow() == hwnd;
         }
     }
 }

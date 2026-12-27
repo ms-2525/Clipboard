@@ -162,6 +162,10 @@ export default function App() {
   const [items, setItems] = useState<ClipItem[]>([])
   const [found, setFound] = useState<SearchView | null>(null)
   const [searching, setSearching] = useState(false)
+  /** Delayed "Searching…" cue so a fast search never flashes a label (stale rows stay visible meanwhile). */
+  const [searchBusyVisible, setSearchBusyVisible] = useState(false)
+  /** A cold tab with nothing cached yet: show Loading instead of a false "Nothing here" empty state. */
+  const [loadingTab, setLoadingTab] = useState(false)
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
   const [loadError, setLoadError] = useState('')
   /** `tag:` dropdown: highlighted row plus whole-library counts, snapshotted when it opens. */
@@ -194,6 +198,9 @@ export default function App() {
   const imagesPending = useRef<number | null | undefined>(undefined)
   /** A tab switch/reset already fetched this tab: the query effect must not fetch it twice. */
   const servedTab = useRef<{ tab: number | null; seq: number } | null>(null)
+  /** Whole-library tag totals are re-read at most this often; opening the tag menu must not scan 22 times. */
+  const TAG_COUNTS_TTL_MS = 30_000
+  const tagCountsCache = useRef<{ counts: Record<string, number>; at: number } | null>(null)
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme
@@ -272,6 +279,8 @@ export default function App() {
     // A cleared history wipes every row: cached pages from before it are lies.
     itemsCache.current.clear()
     imagesFound.current = null
+    tagCountsCache.current = null
+    setLoadingTab(false)
     setStatus('loading')
     setLoadError('')
     const t0 = performance.now()
@@ -428,6 +437,16 @@ export default function App() {
       })
   }, [query, tab, host, showToast])
 
+  useEffect(() => {
+    if (!searching) {
+      setSearchBusyVisible(false)
+      return
+    }
+    // Only reveal the cue after 150 ms, so ordinary local searches stay silent.
+    const timer = window.setTimeout(() => setSearchBusyVisible(true), 150)
+    return () => window.clearTimeout(timer)
+  }, [searching, query])
+
   const selectTab = useCallback(
     (next: number | null) => {
       const previous = tab
@@ -453,6 +472,7 @@ export default function App() {
       // so an unfiltered fetch here would flash the wrong rows first.
       if (keepQuery) {
         // No cache for an arbitrary query+tab: clear so the old tab never shows as the new one.
+        setLoadingTab(false)
         setItems([])
         setSearching(true)
         void refreshTabs()
@@ -465,6 +485,7 @@ export default function App() {
       diag('tab', `${images ? 'images' : cacheKeyOf(previous)} -> ${cacheKeyOf(next)} cached=${cached?.length ?? 0}`)
       if (cached) afterPaint((p) => diag('tab', `${cacheKeyOf(next)} cached rows painted ${p}`))
       if (cached) {
+        setLoadingTab(false)
         const pick = remembered != null && cached.some((row) => row.id === remembered) ? remembered : (cached[0]?.id ?? null)
         setItems(cached)
         setSelectedId(pick)
@@ -472,6 +493,7 @@ export default function App() {
         // First visit: nothing to show yet, so the old tab's rows must go now rather
         // than flash inside the new one. Clear the cursor too so the old tab's id
         // (which may also exist here, e.g. an image in Inbox) cannot survive.
+        setLoadingTab(true)
         setItems([])
         setSelectedId(null)
       }
@@ -482,6 +504,7 @@ export default function App() {
         .then((rows) => {
           if (servedTab.current?.seq === seq) servedTab.current = null
           if (seq !== tabSeq.current) return
+          setLoadingTab(false)
           const fetched = elapsed(t0)
           afterPaint((p) => diag('tab', `${cacheKeyOf(next)} fetch ${fetched}ms rows=${rows.length} painted ${p}`))
           setItems(rows)
@@ -492,6 +515,7 @@ export default function App() {
           if (servedTab.current?.seq === seq) servedTab.current = null
           diag('tab', `${cacheKeyOf(next)} fetch failed ${elapsed(t0)}ms`)
           if (seq !== tabSeq.current) return
+          setLoadingTab(false)
           setTab(previous)
           showToast('Could not switch tab', messageOf(error), true)
         })
@@ -530,6 +554,7 @@ export default function App() {
     // Same instant switch as a tab: the last answer shows at once, then the search refreshes it.
     // First visit picks the 1st row; later visits restore the remembered cursor.
     const cached = imagesFound.current
+    setLoadingTab(false)
     if (!cached) {
       // Same stale-row flash as a tab switch: the Inbox rows (with their images) must go
       // now, not when the `tag:image` search answers. Clear the cursor too so an Inbox
@@ -654,27 +679,31 @@ export default function App() {
   const emptyTitle =
     searching && visible.length === 0
       ? 'Searching…'
-      : images
-        ? 'No images yet'
-        : searchActive
-          ? `Nothing matches “${query}”`
-          : tab == null
-            ? 'No clips yet'
-            : activeTab?.kind === 'pinned'
-              ? 'Nothing pinned'
-              : `Nothing in “${tabLabel}”`
+      : loadingTab && visible.length === 0
+        ? 'Loading clips…'
+        : images
+          ? 'No images yet'
+          : searchActive
+            ? `Nothing matches “${query}”`
+            : tab == null
+              ? 'No clips yet'
+              : activeTab?.kind === 'pinned'
+                ? 'Nothing pinned'
+                : `Nothing in “${tabLabel}”`
   const emptySub =
     searching && visible.length === 0
-      ? 'The new tab is loading.'
-      : images
-        ? 'Copy a screenshot or a picture and it will show up here.'
-        : searchActive
-          ? 'Try a different search, or clear it with Esc.'
-          : tab == null
-        ? 'Copy something and it will appear here.'
-        : activeTab?.kind === 'pinned'
-          ? 'Press Ctrl+P on a clip to keep it here.'
-          : 'Right-click a clip and move it here.'
+      ? 'Searching your history.'
+      : loadingTab && visible.length === 0
+        ? 'Reading this tab’s clips.'
+        : images
+          ? 'Copy a screenshot or a picture and it will show up here.'
+          : searchActive
+            ? 'Try a different search, or clear it with Esc.'
+            : tab == null
+              ? 'Copy something and it will appear here.'
+              : activeTab?.kind === 'pinned'
+                ? 'Press Ctrl+P on a clip to keep it here.'
+                : 'Right-click a clip and move it here.'
 
   /** The `tag:` fragment being typed, or null when no dropdown may show (Q9 one-tag lock). */
   const tagFrag = useMemo(() => {
@@ -694,13 +723,15 @@ export default function App() {
   /** Snapshot whole-library counts once per open; names filter live as the fragment grows. */
   useEffect(() => {
     if (!suggestOpen) {
-      setTagCounts(null)
       setSuggestIndex(0)
       return
     }
     let alive = true
-    setTagCounts(null)
     setSuggestIndex(0)
+    const cached = tagCountsCache.current
+    if (cached) setTagCounts(cached.counts) // instant reopen: no menu shift while totals refresh
+    if (cached && Date.now() - cached.at < TAG_COUNTS_TTL_MS) return
+    if (!cached) setTagCounts(null)
     void Promise.all(
       TAG_VOCAB.map((name) =>
         host
@@ -709,10 +740,10 @@ export default function App() {
           .catch(() => ({ name, total: 0 })),
       ),
     ).then((rows) => {
-      if (!alive) return
       const counts: Record<string, number> = {}
       for (const row of rows) counts[row.name] = row.total
-      setTagCounts(counts)
+      tagCountsCache.current = { counts, at: Date.now() }
+      if (alive) setTagCounts(counts)
     })
     return () => {
       alive = false
@@ -800,6 +831,16 @@ export default function App() {
           showToast('Paste in progress…', 'The previous paste is still finishing.')
           return
         }
+        if (result && result.pasted === false && result.code === 'timeout') {
+          // The host may still be pasting after the page stopped waiting; never overwrite the clipboard here.
+          showToast('Paste timed out', result.error || 'Clip did not respond in time. The clip may still be on the clipboard.', true)
+          return
+        }
+        if (result && result.pasted === false && result.onClipboard) {
+          // The clip is already on the clipboard; copying it again could only overwrite a newer copy.
+          showToast('Clip is on the clipboard: press Ctrl+V', result.error || 'The app could not be pasted into automatically.', true)
+          return
+        }
         if (result && result.pasted === false) throw new Error(result.error || 'Nothing was pasted. Try again.')
         showToast(plain ? 'Pasted as plain text' : 'Pasted', `${clip.app} · ${clip.title}`)
       } catch (error) {
@@ -829,6 +870,7 @@ export default function App() {
   const viewRef = useRef({ tab, query })
   viewRef.current = { tab, query }
   const reload = useCallback(async (): Promise<ClipItem[]> => {
+    tagCountsCache.current = null
     const { tab, query } = viewRef.current
     // A tab switch or new search while this is in flight owns the view: a late reply must not paint
     // (or cache) this tab's rows under the next one. No sequence bump: that would cancel the switch's own load.
@@ -864,6 +906,7 @@ export default function App() {
     async (entry: StripTab) => {
       if (entry.id == null) return 0
       const result = await host.deleteTab({ id: entry.id })
+      tagCountsCache.current = null
       await refreshTabs()
       if (tab === entry.id) selectTab(null)
       showToast(
@@ -1122,9 +1165,10 @@ export default function App() {
       const result = await host.saveConfig(patch)
       applySettings(result.config)
       if (!result.hotkeyError) {
-        // The cap, the theme and the time format can all change what the list shows.
-        await reload()
+        // The settings are already saved and applied: close the dialog now and refresh the list behind it
+        // (a slow 1,000-row reload must not keep Settings stuck on "Saving…").
         showToast('Settings saved', 'Clip uses them right away.')
+        void reload().catch((error) => showToast('Could not refresh the list', messageOf(error), true))
       }
       return result
     },
@@ -1189,6 +1233,7 @@ export default function App() {
       lastDeleted.current = deleted.filter((clip) => clip.kind !== 'image').map(undoEntry)
       if (lastDeleted.current.length === 0) lastDeleted.current = null
       drop(deleted)
+      if (deleted.length > 0) tagCountsCache.current = null
       showToast(deleted.length === 1 ? 'Deleted' : `Deleted ${deleted.length} clips`, lastDeleted.current ? 'Press Ctrl+Z to restore it' : 'Deleted images cannot be restored')
     } catch (error) {
       diag('delete', `id=${clips[0].id} n=${clips.length} failed ${elapsed(t0)}ms`)
@@ -1255,6 +1300,7 @@ export default function App() {
     setInfoClip(null)
     setStorageNotice(null)
     setImages(false)
+    setLoadingTab(false)
     setTab(null)
     selByTab.current.clear()
     imagesPending.current = undefined
@@ -1424,6 +1470,7 @@ export default function App() {
           const item = data as ClipItem | undefined
           if (!item || typeof item.id !== 'number') return
           diag('event', `captured id=${item.id} kind=${item.kind}`)
+          tagCountsCache.current = null
           // Counts move for every capture, even one that belongs to another tab.
           void refreshTabs()
           const known = itemsRef.current.some((row) => row.id === item.id)
@@ -1495,6 +1542,7 @@ export default function App() {
         if (event === 'deleted') {
           const id = (data as { id?: number } | undefined)?.id
           if (typeof id !== 'number') return
+          tagCountsCache.current = null
           const at = visibleRef.current.findIndex((row) => row.id === id)
           if (at >= 0) {
             const rows = visibleRef.current.filter((row) => row.id !== id)
@@ -1699,7 +1747,7 @@ export default function App() {
           </Tooltip.Root>
         </header>
 
-        <main className="card">
+        <main className="card" aria-busy={searching || loadingTab || status === 'loading' || undefined}>
           <div className="card-head">
             <TabStrip
               tabs={tabs}
@@ -1713,6 +1761,9 @@ export default function App() {
             />
             <span className="spacer" />
             {searchActive && <span className="chip accent">Filtered</span>}
+            {searching && searchBusyVisible && visible.length > 0 && (
+              <span className="search-busy" role="status" aria-live="polite">Searching…</span>
+            )}
             <span
               className="t-meta shown-count"
               style={{ cursor: 'context-menu' }}

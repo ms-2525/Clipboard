@@ -366,21 +366,24 @@ ORDER BY sort_seq DESC, id DESC LIMIT $m";
         /// <summary>Tab-strip counts without loading a single row (ix_kind is index-only).</summary>
         public (int clips, int images) Counts()
         {
-            lock (_gate)
+            lock (_gate) return ReadCounts(_conn);
+        }
+
+        /// <summary>Counts on a caller-owned connection (the bridge reader), never waiting on the writer lock.</summary>
+        internal static (int clips, int images) ReadCounts(SqliteConnection conn)
+        {
+            int clips = 0, images = 0;
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT kind, COUNT(*) FROM items WHERE tab_id IS NULL GROUP BY kind";
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
             {
-                int clips = 0, images = 0;
-                using var cmd = _conn.CreateCommand();
-                cmd.CommandText = "SELECT kind, COUNT(*) FROM items WHERE tab_id IS NULL GROUP BY kind";
-                using var r = cmd.ExecuteReader();
-                while (r.Read())
-                {
-                    string kind = r.IsDBNull(0) ? null : r.GetString(0);
-                    int n = r.GetInt32(1);
-                    if (kind == "image") images += n;
-                    else clips += n;
-                }
-                return (clips, images);
+                string kind = r.IsDBNull(0) ? null : r.GetString(0);
+                int n = r.GetInt32(1);
+                if (kind == "image") images += n;
+                else clips += n;
             }
+            return (clips, images);
         }
 
         /// <summary>

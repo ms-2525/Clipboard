@@ -127,9 +127,9 @@ namespace Clip
                         WindowTitle = "Notification preview (image)",
                         CapturedAt = ClipboardItem.Stamp(),
                         SizeBytes = png.Length
-                    });
+                    }, CaptureService.ToastPreview(png));
                 }
-            });
+            }, message => _notif?.ShowMessage(message));
             _shell.ExitRequested += ExitV2;
             _shell.Closed += (s, e) =>
             {
@@ -158,6 +158,7 @@ namespace Clip
                     using (DiagLog.Step("capture", "notify page", 20))
                         _shell?.NotifyCaptured(item);
                     if (!_cfg.Notification.Enabled) return;
+                    if (ToastEcho.IsStale(waited)) { DiagLog.Write("toast", $"skipped stale toast for id {item.Id} ({item.Kind}): queued {waited} ms behind the UI thread"); return; }
                     using (DiagLog.Step("toast", "show " + item.Kind, long.MaxValue))
                         _notif?.ShowFor(item, toastImage);
                     DiagLog.Write("toast", $"shown for id {item.Id} ({item.Kind}): waited {waited} ms for the UI thread, built in {DiagLog.Ms(start)} ms");
@@ -167,10 +168,13 @@ namespace Clip
             {
                 DiagLog.Write("capture", "skipped: " + reason);
                 string text = reason ?? "";
+                long queued = Stopwatch.GetTimestamp();
                 Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
                 {
                     _shell?.NotifySkipped(reason);
                     if (!_cfg.Notification.Enabled) return;
+                    long waited = DiagLog.Ms(queued);
+                    if (ToastEcho.IsStale(waited)) { DiagLog.Write("toast", $"skipped stale message: queued {waited} ms behind the UI thread"); return; }
                     using (DiagLog.Step("toast", "show message", 0))
                         _notif?.ShowMessage(text);
                 }));

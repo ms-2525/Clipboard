@@ -26,6 +26,10 @@ namespace Clip.Interop
         internal static extern bool IsWindow(IntPtr hwnd);
 
         [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static extern bool IsWindowVisible(IntPtr hwnd);
+
+        [DllImport("user32.dll")]
         internal static extern bool ShowWindow(IntPtr hwnd, int command);
 
         [DllImport("user32.dll")]

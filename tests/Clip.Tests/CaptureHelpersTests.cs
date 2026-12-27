@@ -16,6 +16,69 @@ namespace Clip.Tests
             Assert.Equal(-1, CaptureRetry.DelayMs(-1));
         }
 
+        [Fact]
+        public void ClipboardWritePlan_CapsEachCallAndRetryByTheRemainingBudget()
+        {
+            Assert.Equal(8000, ClipboardWritePlan.BudgetMs);
+            Assert.Equal(8000, ClipboardWritePlan.CallTimeoutMs(0, ClipboardWritePlan.BudgetMs, 8000));
+            Assert.Equal(3000, ClipboardWritePlan.CallTimeoutMs(5000, ClipboardWritePlan.BudgetMs, 8000));
+            Assert.Equal(500, ClipboardWritePlan.CallTimeoutMs(7500, ClipboardWritePlan.BudgetMs, 8000));
+            Assert.Equal(0, ClipboardWritePlan.CallTimeoutMs(8000, ClipboardWritePlan.BudgetMs, 8000));
+            Assert.Equal(0, ClipboardWritePlan.CallTimeoutMs(9000, ClipboardWritePlan.BudgetMs, 8000));
+            var delays = CaptureRetry.LockBackoffMs;
+            Assert.Equal(10, ClipboardWritePlan.RetryWaitMs(0, ClipboardWritePlan.BudgetMs, 0, delays));
+            Assert.Equal(5, ClipboardWritePlan.RetryWaitMs(7995, ClipboardWritePlan.BudgetMs, 7, delays));
+            Assert.Equal(-1, ClipboardWritePlan.RetryWaitMs(8000, ClipboardWritePlan.BudgetMs, 0, delays));
+            Assert.Equal(-1, ClipboardWritePlan.RetryWaitMs(0, ClipboardWritePlan.BudgetMs, delays.Length, delays));
+            Assert.Equal(-1, ClipboardWritePlan.RetryWaitMs(0, ClipboardWritePlan.BudgetMs, -1, delays));
+        }
+
+        [Fact]
+        public void ClipboardWriteRule_OnlyAFormatFailureMayDowngradeToPlainText()
+        {
+            Assert.True(ClipboardWriteRule.Succeeded(ClipboardWriteState.Written));
+            Assert.False(ClipboardWriteRule.Succeeded(ClipboardWriteState.Busy));
+            Assert.False(ClipboardWriteRule.Succeeded(ClipboardWriteState.Failed));
+            Assert.False(ClipboardWriteRule.FallBackToText(ClipboardWriteState.Written));
+            Assert.False(ClipboardWriteRule.FallBackToText(ClipboardWriteState.Busy));
+            Assert.True(ClipboardWriteRule.FallBackToText(ClipboardWriteState.Failed));
+        }
+
+        [Fact]
+        public void CaptureSequence_IgnoresRepeatedNotificationsForTheSameCopy()
+        {
+            uint last = 0;
+            Assert.True(CaptureSequence.IsNew(ref last, 42));
+            Assert.False(CaptureSequence.IsNew(ref last, 42));
+            Assert.False(CaptureSequence.IsNew(ref last, 42));
+            Assert.True(CaptureSequence.IsNew(ref last, 43));
+            Assert.Equal(43u, last);
+            Assert.True(CaptureSequence.IsNew(ref last, 0)); // no counter: never swallow
+        }
+
+        [Theory]
+        [InlineData(false, 0L, true)]
+        [InlineData(true, 1000L, false)]
+        [InlineData(true, 29_999L, false)]
+        [InlineData(true, 30_000L, true)]
+        public void ExcelGuard_RetriesAStuckAskOnlyAfterTheCooldown(bool priorAlive, long ageMs, bool ask)
+        {
+            Assert.Equal(ask, ExcelGuardRules.ShouldAsk(priorAlive, ageMs));
+        }
+
+        [Fact]
+        public void ClipboardPriority_IsRaisedWhileNestedWritersRunAndClearedAfter()
+        {
+            Assert.False(ClipboardPriority.WriteWaiting);
+            ClipboardPriority.BeginWrite();
+            ClipboardPriority.BeginWrite();
+            Assert.True(ClipboardPriority.WriteWaiting);
+            ClipboardPriority.EndWrite();
+            Assert.True(ClipboardPriority.WriteWaiting);
+            ClipboardPriority.EndWrite();
+            Assert.False(ClipboardPriority.WriteWaiting);
+        }
+
         static byte[] Dib24(int w, int h)
         {
             int stride = (w * 3 + 3) / 4 * 4;

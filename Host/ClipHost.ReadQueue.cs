@@ -23,7 +23,7 @@ namespace Clip.Host
     }
 
     /// <summary>
-    /// One thread for list reads, so at most one bridge read connection exists at a time and a burst of
+    /// One thread per queue, so a queue holds at most one bridge read connection at a time and a burst of
     /// searches cannot pile connections up. Jobs wait in <see cref="ReadLane"/> order. A job must never touch
     /// ClipboardStore, the UI-thread <see cref="MetaReader"/> or any WPF object.
     /// </summary>
@@ -46,9 +46,9 @@ namespace Clip.Host
         readonly Thread _thread;
         bool _closed;
 
-        public ReadQueue()
+        public ReadQueue(string threadName = "Clip bridge reads")
         {
-            _thread = new Thread(Run) { IsBackground = true, Name = "Clip bridge reads" };
+            _thread = new Thread(Run) { IsBackground = true, Name = threadName };
             _thread.Start();
         }
 

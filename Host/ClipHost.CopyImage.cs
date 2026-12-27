@@ -37,9 +37,11 @@ namespace Clip.Host
             var item = new ClipboardItem { Kind = "image", Image = png };
             _ = Task.Run(async () =>
             {
+                ClipboardPriority.BeginWrite();
                 try
                 {
-                    await WriteClipboardAsync(item, false, null, "copyImage", CaptureRetry.LockBackoffMs, true);
+                    byte[] dib = PasteInjector.BuildDib(png); // decode off the writer STA, as paste does
+                    await WriteClipboardAsync(item, false, dib, "copyImage", CaptureRetry.LockBackoffMs, true);
                     OnUi(() => Reply(Ok(id, new { copied = true })));
                 }
                 catch (Exception ex)
@@ -47,6 +49,7 @@ namespace Clip.Host
                     DiagLog.Write("copyImage", "FAILED: " + ex.Message);
                     OnUi(() => Reply(Ok(id, new { copied = false, error = PasteInjector.ClipboardWriteError })));
                 }
+                finally { ClipboardPriority.EndWrite(); }
             });
         }
     }

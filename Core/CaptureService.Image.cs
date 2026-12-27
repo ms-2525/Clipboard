@@ -100,6 +100,9 @@ namespace Clip.Core
             return cached;
         }
 
+        /// <summary>Frozen toast-size preview for an image not built by capture (Settings preview).</summary>
+        internal static BitmapSource ToastPreview(byte[] bytes) => ToastBitmap(DecodePng(bytes));
+
         internal static bool WithinLimit(byte[] png, long maxBytes) => png != null && png.Length <= maxBytes;
 
         /// <summary>Header check only: BitmapDecoder with no caching reads the frame size without decoding pixels.</summary>

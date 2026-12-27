@@ -1,6 +1,6 @@
 using System;
+using System.Diagnostics;
 using System.Globalization;
-using System.IO;
 using System.Reflection;
 using System.Windows;
 using System.Windows.Interop;
@@ -25,10 +25,7 @@ namespace Clip.UI
         const double EdgeGap = 12;
         // The narrowest a short toast can get; content decides between this and the configured cap.
         const double ToastMinWidth = 240;
-        // Image-toast decode cap, in pixels: the 1.8x box is ~756 DIP wide, so 1600 stays sharp to
-        // 200 % DPI while a 4K screenshot decodes ~6x fewer pixels. Full-res decode + GPU upload on
-        // the UI thread froze the toast (black flash, late dismiss) on every screenshot copy.
-        const int ToastImageDecodePx = 1600;
+
 
         readonly Config _cfg;
         readonly DispatcherTimer _timer;
@@ -96,6 +93,7 @@ namespace Clip.UI
         public void ShowFor(ClipboardItem item, BitmapSource preview = null)
         {
             if (SwallowBurstEcho(SignatureOf(item))) return;
+            long started = Stopwatch.GetTimestamp();
             var n = _cfg.Notification;
             _timer?.Stop();
 
@@ -119,45 +117,17 @@ namespace Clip.UI
             Foot.Visibility = Visibility.Collapsed;
 
             bool image = item.Kind == "image";
-            // The toast shows the full image, not the 96px list thumbnail, so a screenshot
-            // renders sharp at the toast's ~230 DIP height instead of a tiny 96px stamp.
-            byte[] bytes = item.Image ?? item.Thumb;
-            bool hasThumb = image && ((preview != null) || (bytes != null && bytes.Length > 0));
-
-            if (hasThumb)
+            // The preview is decoded and frozen off the UI thread at toast size; never decode a stored
+            // multi-MB PNG here (full-res decode + GPU upload on the UI thread froze the old toast).
+            if (image && preview != null)
             {
-                try
-                {
-                    if (preview != null)
-                    {
-                        ThumbImg.Source = preview;
-                        ThumbImg.Visibility = Visibility.Visible;
-                        Body.Visibility = Visibility.Collapsed;
-                        Present();
-                        return;
-                    }
-                    var thumb = new BitmapImage();
-                    using (var ms = new MemoryStream(bytes))
-                    {
-                        thumb.BeginInit();
-                        thumb.CacheOption = BitmapCacheOption.OnLoad;
-                        thumb.DecodePixelWidth = ToastImageDecodePx;
-                        thumb.StreamSource = ms;
-                        thumb.EndInit();
-                    }
-                    thumb.Freeze();
-                    ThumbImg.Source = thumb;
-                    ThumbImg.Visibility = Visibility.Visible;
-                    Body.Visibility = Visibility.Collapsed;
-                }
-                catch
-                {
-                    // A thumb we cannot decode still has a truthful fallback: say an image was copied.
-                    Body.Text = "Image copied";
-                    Body.Foreground = (Brush)FindResource("Muted");
-                }
+                ThumbImg.Source = preview;
+                ThumbImg.Visibility = Visibility.Visible;
+                Body.Visibility = Visibility.Collapsed;
+                PresentIfFresh(started);
+                return;
             }
-            else if (image)
+            if (image)
             {
                 Body.Text = "Image copied";
                 Body.Foreground = (Brush)FindResource("Muted");
@@ -168,7 +138,14 @@ namespace Clip.UI
                 FillText(item);
             }
 
-            Present();
+            PresentIfFresh(started);
+        }
+
+        /// <summary>Present only if ShowFor's formatting stayed inside the stale window; drop a frozen half-built toast.</summary>
+        void PresentIfFresh(long started)
+        {
+            if (ToastEcho.IsStale(DiagLog.Ms(started))) { DiagLog.Write("toast", "dropped stale toast mid-build"); DismissNow(); return; }
+            Present(started);
         }
 
         /// <summary>Toast identity for burst-echo suppression: text by body, an image by payload size.</summary>
@@ -198,6 +175,7 @@ namespace Clip.UI
         public void ShowMessage(string message)
         {
             if (SwallowBurstEcho("m:" + (message ?? ""))) return;
+            long started = Stopwatch.GetTimestamp();
             var n = _cfg.Notification;
             _timer?.Stop();
             AppName.Text = Assembly.GetEntryAssembly().GetName().Name;
@@ -210,16 +188,18 @@ namespace Clip.UI
             Body.TextWrapping = TextWrapping.Wrap; // the toast is reused: never inherit a grid's no-wrap
             Body.Visibility = Visibility.Visible;
             SetBody(message ?? "", LinesThatFit());
-            Present();
+            if (ToastEcho.IsStale(DiagLog.Ms(started))) { DiagLog.Write("toast", "dropped stale message toast mid-build"); DismissNow(); return; }
+            Present(started);
         }
 
         /// <summary>
         /// Shared placement + auto-dismiss. The window instance lives for the session (S0 leak fix).
         /// No WPF fade: an animation clock makes the UI thread wait on every presented frame, and on the
         /// owner's laptop that wait stalled 3-7 s (once 16 min) at the fade-out, leaving a blank overlay
-        /// up and the whole app frozen.
+        /// up and the whole app frozen. The window is shown only after WPF has rendered a frame with this
+        /// toast's own content, so a frozen render thread can never leave an empty rectangle on screen.
         /// </summary>
-        void Present()
+        void Present(long started)
         {
             var n = _cfg.Notification;
             // Â§3.2: content decides both dimensions, the configured values cap them. A one-word copy
@@ -296,28 +276,55 @@ namespace Clip.UI
 
             int generation = ++_generation;
             _timer.Stop();
-            using (DiagLog.Step("toast", "show window", 30))
-                ShowWithoutRenderWait();
-
-            _timer.Interval = TimeSpan.FromMilliseconds(n.DurationMs);
-            _armedGeneration = generation;
-            _onScreen = true;
-            _timer.Start();
+            if (ToastEcho.IsStale(DiagLog.Ms(started))) { DiagLog.Write("toast", "dropped stale toast after layout"); DismissNow(); return; }
+            EnsureHiddenRenderable();
+            UpdateLayout();
+            WaitForRenderThenShow(generation, started);
         }
 
         /// <summary>
-        /// First show goes through WPF so the window exists. Every later show is ShowWindow(SW_SHOWNOACTIVATE):
-        /// Window.Show is a no-op while IsVisible stays true, and Window.Hide is what blocked the UI thread.
+        /// WPF only renders a window it considers visible. Keep the HWND raw-hidden while WPF's own
+        /// IsVisible stays true so the next toast's frame is composed before any pixel is put on screen.
         /// </summary>
-        void ShowWithoutRenderWait()
+        void EnsureHiddenRenderable()
         {
             var hwnd = new WindowInteropHelper(this).Handle;
-            if (!IsVisible || hwnd == IntPtr.Zero)
+            if (IsVisible && hwnd != IntPtr.Zero) return;
+            double opacity = Opacity;
+            Opacity = 0.004;
+            Show();
+            hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd != IntPtr.Zero) NativeMethods.ShowWindow(hwnd, SwHide);
+            Opacity = opacity;
+        }
+
+        /// <summary>
+        /// Shows the HWND only after two composition frames: the first commits the new layout, the second
+        /// proves the render thread presented it. A freeze before then leaves the window hidden; a freeze
+        /// after ShowWindow has already put real content on screen, and the staleness check hides it.
+        /// </summary>
+        void WaitForRenderThenShow(int generation, long started)
+        {
+            int frames = 0;
+            EventHandler onRendering = null;
+            onRendering = (s, e) =>
             {
-                Show();
-                return;
-            }
-            NativeMethods.ShowWindow(hwnd, SwShowNoActivate);
+                // A newer toast (or a dismiss) owns the window now.
+                if (generation != _generation) { CompositionTarget.Rendering -= onRendering; return; }
+                if (++frames < 2) return;
+                CompositionTarget.Rendering -= onRendering;
+                if (ToastEcho.IsStale(DiagLog.Ms(started))) { DiagLog.Write("toast", "dropped stale toast before showing"); DismissNow(); return; }
+                var hwnd = new WindowInteropHelper(this).Handle;
+                using (DiagLog.Step("toast", "show window", 30))
+                    if (hwnd != IntPtr.Zero) NativeMethods.ShowWindow(hwnd, SwShowNoActivate);
+                if (generation != _generation) return;
+                if (ToastEcho.IsStale(DiagLog.Ms(started))) { DiagLog.Write("toast", "dropped stale toast after showing"); DismissNow(); return; }
+                _timer.Interval = TimeSpan.FromMilliseconds(_cfg.Notification.DurationMs);
+                _armedGeneration = generation;
+                _onScreen = true;
+                _timer.Start();
+            };
+            CompositionTarget.Rendering += onRendering;
         }
 
         void OnDismissTick(object sender, EventArgs e)
@@ -327,18 +334,20 @@ namespace Clip.UI
         }
 
         const int SwShowNoActivate = 4;
+        const int SwHide = 0;
 
         void HideAndReset()
         {
             _onScreen = false;
             var hwnd = new WindowInteropHelper(this).Handle;
             if (hwnd != IntPtr.Zero)
-                NativeMethods.ShowWindow(hwnd, 0); // SW_HIDE: the pixels go away without waiting on the render thread
+                NativeMethods.ShowWindow(hwnd, SwHide); // raw SW_HIDE: pixels go away without waiting on the render thread
         }
 
         public void DismissNow()
         {
             _timer.Stop();
+            _generation++; // a pending frame-gated show or queued tick must not resurrect the window
             HideAndReset();
         }
 
@@ -364,7 +373,9 @@ namespace Clip.UI
             }
             finally
             {
-                Hide();
+                // Raw-hide, not WPF Hide: the window stays WPF-visible so its frames keep composing while
+                // hidden, which is what lets Present put a rendered toast on screen in one step.
+                HideAndReset();
                 Opacity = opacity;
             }
         }

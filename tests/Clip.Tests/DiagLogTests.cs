@@ -28,6 +28,16 @@ namespace Clip.Tests
         }
 
         [Fact]
+        public void BlockedMs_IsNeverNegativeAndMeasuresFromThePostedPing()
+        {
+            long t = System.Diagnostics.Stopwatch.GetTimestamp();
+            Assert.Equal(0, DiagLog.BlockedMs(t, t));
+            Assert.Equal(0, DiagLog.BlockedMs(t, t - 1));
+            long tenth = System.Diagnostics.Stopwatch.Frequency / 10;
+            Assert.InRange(DiagLog.BlockedMs(t, t + tenth), 99L, 101L);
+        }
+
+        [Fact]
         public void DeleteOldDumps_RemovesOnlyDumpsOlderThanTwoDays()
         {
             string dir = Path.Combine(Path.GetTempPath(), "clip-diag-" + Path.GetRandomFileName());

@@ -14,6 +14,11 @@ namespace Clip.Interop
     /// <summary>The write side: putting a clip back on the clipboard, the writer STA, and the slow-write diagnostics.</summary>
     internal static partial class ClipboardFormats
     {
+        /// <summary>Set on the writer STA while a call runs: true once the caller abandoned that STA.</summary>
+        [ThreadStatic] static Func<bool> _writeCancelled;
+
+        static bool Cancelled() => _writeCancelled?.Invoke() == true;
+
         /// <summary>
         /// Puts the stored format set back on the clipboard as raw HGLOBALs. False when nothing was written
         /// or the write did not land, so a caller can refuse an action instead of using whatever the
@@ -28,9 +33,9 @@ namespace Clip.Interop
         /// server expects a real compound-file object, and offering one that cannot be parsed is worse than
         /// not offering it at all.
         /// </summary>
-        public static bool Restore(List<(string fmt, byte[] bytes)> formats)
+        public static ClipboardWriteState Restore(List<(string fmt, byte[] bytes)> formats)
         {
-            if (formats == null || formats.Count == 0) return false;
+            if (formats == null || formats.Count == 0) return ClipboardWriteState.Failed;
 
             string primary = null;
             foreach (var (fmt, bytes) in formats)
@@ -39,7 +44,7 @@ namespace Clip.Interop
                 if (OlePlumbing.Contains(fmt)) continue;
                 primary ??= fmt; // the first storable format is the one a reader asks for first
             }
-            if (primary == null) return false;
+            if (primary == null) return ClipboardWriteState.Failed;
             return RestoreRaw(formats, primary);
         }
 
@@ -52,61 +57,136 @@ namespace Clip.Interop
         /// prefers an offered embedded object over Biff12, could not parse ours, and pasted only the text
         /// plane — one cell instead of the copied range (reproduced on the raw clipboard).
         ///
-        /// Returns false when the clipboard could not be taken or nothing was written, so a caller can
-        /// refuse the action instead of pasting whatever was there before.
+        /// Busy means another app held the clipboard (OpenClipboard failed): the caller retries the same
+        /// formats instead of downgrading them. Failed means the clipboard was taken but the write did not
+        /// land, so a caller may try a simpler format before refusing the action.
         /// </summary>
-        static bool RestoreRaw(List<(string fmt, byte[] bytes)> formats, string expected)
+        static ClipboardWriteState RestoreRaw(List<(string fmt, byte[] bytes)> formats, string expected, bool markPrivate = true, string alsoExpected = null)
         {
+            if (Cancelled()) return ClipboardWriteState.Failed; // an abandoned writer must not land a stale clip later
             long begun = Stopwatch.GetTimestamp();
+            // Prepare every HGLOBAL before opening the clipboard (ShareX/PowerToys pattern): the clipboard stays
+            // open only for EmptyClipboard + SetClipboardData, so copying a 15 MB blob never lengthens its lock.
+            var entries = new List<(uint id, string name, byte[] bytes)>();
+            if (markPrivate)
+            {
+                // Marker first, as Ditto does, plus Windows 11's documented history/cloud/monitor opt-outs.
+                AddRaw(entries, "Clipboard Viewer Ignore", Encoding.ASCII.GetBytes("Ignore"));
+                AddRaw(entries, "CanIncludeInClipboardHistory", new byte[4]);
+                AddRaw(entries, "CanUploadToCloudClipboard", new byte[4]);
+                AddRaw(entries, "ExcludeClipboardContentFromMonitorProcessing", new byte[4]);
+            }
+            foreach (var (fmt, bytes) in formats) AddRaw(entries, fmt, bytes);
+            var prepared = new List<(uint id, IntPtr handle, string name)>();
+            foreach (var (id, name, bytes) in entries)
+            {
+                IntPtr handle = AllocGlobal(id, bytes);
+                if (handle == IntPtr.Zero) { FreeAll(prepared); return ClipboardWriteState.Failed; }
+                prepared.Add((id, handle, name));
+            }
             uint owner = DiagLog.Enabled ? ClipboardOwnerPid() : 0; // before EmptyClipboard hands ownership to us
             long openMs = 0, emptyMs = 0, setMs = 0;
-            int attempts = 0;
             uint blocker = 0;
-            bool written = WithClipboardRetry(() =>
+            bool written = false;
+            var state = ClipboardWriteState.Failed;
+            long t = Stopwatch.GetTimestamp();
+            bool opened = OpenClipboard(ThreadOwner());
+            openMs = DiagLog.Ms(t);
+            if (!opened)
+            {
+                blocker = WindowPid(GetOpenClipboardWindow());
+                state = ClipboardWriteState.Busy;
+                FreeAll(prepared);
+            }
+            else
+            {
+                try
                 {
-                    attempts++;
-                    long t = Stopwatch.GetTimestamp();
-                    bool opened = OpenClipboard(ThreadOwner());
-                    openMs += DiagLog.Ms(t);
-                    if (!opened)
+                    // Timed-out writer: if OpenClipboard unblocked after the caller gave up, close without emptying.
+                    if (Cancelled()) return ClipboardWriteState.Failed;
+                    // A fresh clipboard: no leftovers from whatever the previous owner wrote. Windows sends the
+                    // previous owner WM_DESTROYCLIPBOARD and waits for it here, so a busy owner shows up as "empty".
+                    t = Stopwatch.GetTimestamp();
+                    bool emptied = EmptyClipboard();
+                    emptyMs = DiagLog.Ms(t);
+                    if (!emptied) throw new COMException("EmptyClipboard failed");
+                    t = Stopwatch.GetTimestamp();
+                    for (int i = 0; i < prepared.Count; i++)
                     {
-                        blocker = WindowPid(GetOpenClipboardWindow());
-                        throw new COMException("clipboard busy");
+                        var (id, handle, name) = prepared[i];
+                        if (SetClipboardData(id, handle) == IntPtr.Zero) throw new COMException("SetClipboardData failed for " + name);
+                        prepared[i] = (id, IntPtr.Zero, name); // the clipboard owns the handle now
                     }
-                    try
-                    {
-                        // A fresh clipboard: no leftovers from whatever the previous owner wrote. Windows sends the
-                        // previous owner WM_DESTROYCLIPBOARD and waits for it here, so a busy owner shows up as "empty".
-                        t = Stopwatch.GetTimestamp();
-                        bool emptied = EmptyClipboard();
-                        emptyMs = DiagLog.Ms(t);
-                        if (!emptied) throw new COMException("EmptyClipboard failed");
-                        t = Stopwatch.GetTimestamp();
-                        // Marker first, as Ditto does: lets Clip recognise (and ignore) its own write.
-                        uint marker = NativeMethods.RegisterClipboardFormat("Clipboard Viewer Ignore");
-                        if (marker != 0) WriteGlobal(marker, Encoding.ASCII.GetBytes("Ignore"));
-                        MarkPrivateOnRawClipboard();
-                        foreach (var (fmt, bytes) in formats)
-                        {
-                            if (string.IsNullOrEmpty(fmt) || bytes == null || bytes.Length == 0) continue;
-                            if (OlePlumbing.Contains(fmt)) continue;
-                            uint id = FormatId(fmt);
-                            if (id == 0) continue;
-                            if (!WriteGlobal(id, bytes)) throw new COMException("SetClipboardData failed for " + fmt);
-                        }
-                        setMs = DiagLog.Ms(t);
-                    }
-                    finally { CloseClipboard(); }
-                });
+                    setMs = DiagLog.Ms(t);
+                    written = true;
+                }
+                catch (COMException)
+                {
+                    written = false;
+                }
+                finally
+                {
+                    CloseClipboard();
+                    FreeAll(prepared);
+                }
+            }
             long total = DiagLog.Ms(begun);
             if (total > SlowWriteMs && DiagLog.Enabled)
-                DiagLog.Write("clipboard", $"write slow {total} ms: open {openMs} ms ({attempts - 1} retries"
-                    + (blocker != 0 ? $", held by {ProcessName(blocker)}" : "")
-                    + $"), empty {emptyMs} ms (previous owner {ProcessName(owner)}), set {setMs} ms{(written ? "" : ", NOT written")}");
-            if (!written) return false;
+                DiagLog.Write("clipboard", $"write slow {total} ms: open {openMs} ms"
+                    + (blocker != 0 ? $" (held by {ProcessName(blocker)})" : "")
+                    + $", empty {emptyMs} ms (previous owner {ProcessName(owner)}), set {setMs} ms{(written ? "" : ", NOT written")}");
+            if (!written) return state;
 
             // Prove the write landed where the caller expects it. No clipboard open and no OLE call: neither can sleep or fail.
-            return IsPresent(expected);
+            return IsPresent(expected) && (alsoExpected == null || IsPresent(alsoExpected))
+                ? ClipboardWriteState.Written : ClipboardWriteState.Failed;
+        }
+
+        static void AddRaw(List<(uint id, string name, byte[] bytes)> entries, string fmt, byte[] bytes)
+        {
+            if (string.IsNullOrEmpty(fmt) || bytes == null || bytes.Length == 0) return;
+            if (OlePlumbing.Contains(fmt)) return;
+            uint id = FormatId(fmt);
+            if (id == 0 || entries.Exists(e => e.id == id)) return;
+            entries.Add((id, fmt, bytes));
+        }
+
+        /// <summary>An HGLOBAL filled before the clipboard opens; ownership passes on a successful SetClipboardData.</summary>
+        static IntPtr AllocGlobal(uint id, byte[] bytes)
+        {
+            // CF_UNICODETEXT / CF_TEXT are NUL-terminated by contract. A capture normally already carries
+            // the terminator (a 187-character clip measures 376 bytes), but a blob that does not would have
+            // its last character overwritten by the NUL the clipboard adds — observed as a final "\n"
+            // arriving as "\0". Guarantee the terminator here instead of relying on the producer.
+            if (id == 13 && (bytes.Length < 2 || bytes[bytes.Length - 1] != 0 || bytes[bytes.Length - 2] != 0))
+                bytes = Append(bytes, 0, 0);
+            else if (id == 1 && bytes[bytes.Length - 1] != 0)
+                bytes = Append(bytes, 0);
+
+            IntPtr handle = GlobalAlloc(GMEM_MOVEABLE, (UIntPtr)(uint)Math.Max(1, bytes.Length));
+            if (handle == IntPtr.Zero) return IntPtr.Zero;
+            try
+            {
+                IntPtr target = GlobalLock(handle);
+                if (target == IntPtr.Zero) { GlobalFree(handle); return IntPtr.Zero; }
+                try { Marshal.Copy(bytes, 0, target, bytes.Length); }
+                finally { GlobalUnlock(handle); }
+                return handle;
+            }
+            catch
+            {
+                GlobalFree(handle);
+                return IntPtr.Zero;
+            }
+        }
+
+        static void FreeAll(List<(uint id, IntPtr handle, string name)> prepared)
+        {
+            for (int i = 0; i < prepared.Count; i++)
+            {
+                if (prepared[i].handle != IntPtr.Zero) GlobalFree(prepared[i].handle);
+                prepared[i] = (prepared[i].id, IntPtr.Zero, prepared[i].name);
+            }
         }
 
         /// <summary>Is the named format on the clipboard right now? A pure availability query: no open, no wait.</summary>
@@ -114,49 +194,6 @@ namespace Clip.Interop
         {
             uint id = FormatId(fmt);
             return id != 0 && IsClipboardFormatAvailable(id);
-        }
-
-        /// <summary>One open/close probe, no waiting: false while another process owns the clipboard.</summary>
-        internal static bool IsFree()
-        {
-            if (!OpenClipboard(ThreadOwner())) return false;
-            CloseClipboard();
-            return true;
-        }
-
-        /// <summary>
-        /// One format onto the open clipboard as an HGLOBAL. Ownership of the handle passes to the clipboard
-        /// on success, so it must not be freed here (only on failure).
-        /// </summary>
-        static bool WriteGlobal(uint id, byte[] bytes)
-        {
-            if (id == 0 || bytes == null) return false;
-            // CF_UNICODETEXT / CF_TEXT are NUL-terminated by contract. A capture normally already carries
-            // the terminator (a 187-character clip measures 376 bytes), but a blob that does not would have
-            // its last character overwritten by the NUL the clipboard adds — observed as a final "\n"
-            // arriving as "\0". Guarantee the terminator here instead of relying on the producer.
-            if (id == 13 && (bytes.Length < 2 || bytes[bytes.Length - 1] != 0 || bytes[bytes.Length - 2] != 0))
-                bytes = Append(bytes, 0, 0);
-            else if (id == 1 && (bytes.Length == 0 || bytes[bytes.Length - 1] != 0))
-                bytes = Append(bytes, 0);
-
-            IntPtr handle = GlobalAlloc(GMEM_MOVEABLE, (UIntPtr)(uint)Math.Max(1, bytes.Length));
-            if (handle == IntPtr.Zero) return false;
-            try
-            {
-                IntPtr target = GlobalLock(handle);
-                if (target == IntPtr.Zero) { GlobalFree(handle); return false; }
-                try { Marshal.Copy(bytes, 0, target, bytes.Length); }
-                finally { GlobalUnlock(handle); }
-
-                if (SetClipboardData(id, handle) == IntPtr.Zero) { GlobalFree(handle); return false; }
-                return true; // the clipboard owns the handle now
-            }
-            catch
-            {
-                GlobalFree(handle);
-                return false;
-            }
         }
 
         static byte[] Append(byte[] bytes, params byte[] extra)
@@ -181,50 +218,6 @@ namespace Clip.Interop
             foreach (var pair in StandardNames)
                 if (pair.Value == name) return pair.Key;
             return NativeMethods.RegisterClipboardFormat(name);
-        }
-
-        /// <summary>
-        /// The one home for the clipboard-busy policy: another process owning the clipboard rejects a write for a few
-        /// ms. Waits <see cref="RetryDelaysMs"/> between attempts (500 ms in all) and logs each retry; false after the
-        /// window, leaving the previous clipboard content in place. Async callers probe with <see cref="IsFree"/> first.
-        /// </summary>
-        internal static bool WithClipboardRetry(Action set)
-        {
-            for (int attempt = 0; ; attempt++)
-            {
-                try
-                {
-                    set();
-                    return true;
-                }
-                catch (COMException ex)
-                {
-                    if (attempt >= RetryDelaysMs.Length) return false;
-                    DiagLog.Write("clipboard", $"write retry {attempt + 1}/{RetryDelaysMs.Length} in {RetryDelaysMs[attempt]} ms: {ex.Message}");
-                    System.Threading.Thread.Sleep(RetryDelaysMs[attempt]);
-                }
-            }
-        }
-
-        /// <summary>
-        /// Writes, then reads the expected format back: a returned write can still have dropped the data, and
-        /// a paste must never inject a chord over the previous clipboard content.
-        /// </summary>
-        internal static bool Write(Action set, string expectedFormat)
-        {
-            // One attempt: every caller passes WPF's SetDataObject, which already retries for ~2 s; wrapping it
-            // in our own 5x loop could freeze the UI thread for ~10 s while another app holds the clipboard.
-            long begun = Stopwatch.GetTimestamp();
-            uint owner = DiagLog.Enabled ? ClipboardOwnerPid() : 0; // before the write takes ownership
-            bool thrown = false;
-            try { set(); }
-            catch (COMException) { thrown = true; } // still owned by another process after WPF's own retries
-            long total = DiagLog.Ms(begun);
-            // OleSetClipboard opens, empties (waiting on the previous owner) and sets in one call: only the total is visible.
-            if (total > SlowWriteMs && DiagLog.Enabled)
-                DiagLog.Write("clipboard", $"write slow {total} ms: SetDataObject (open + empty + set) {total} ms "
-                    + $"(previous owner {ProcessName(owner)}){(thrown ? ", NOT written" : "")}");
-            return !thrown && IsPresent(expectedFormat);
         }
 
         /// <summary>A write slower than this is logged with its open / empty / set split and the previous owner.</summary>
@@ -262,16 +255,24 @@ namespace Clip.Interop
         // ---- background clipboard writes --------------------------------------------
 
         /// <summary>
-        /// Dedicated STA thread with its own message loop for clipboard WRITES. WPF's SetDataObject requires STA,
-        /// and both it and the raw Win32 session can block for ~2 s while another app holds the clipboard, so no
-        /// write may run on the UI thread (Ctrl+C froze the popup for up to 500 ms). Callers read the DB on a worker,
-        /// await <see cref="OnWriterAsync{T}"/> for the write, and marshal the reply back with OnUi.
+        /// Dedicated STA thread with its own message loop for clipboard WRITES. Raw Win32 clipboard calls and the
+        /// old WPF SetDataObject path can block while another app holds the clipboard, so no write may run on the UI
+        /// thread (Ctrl+C froze the popup for up to 500 ms). Callers read the DB on a worker, await
+        /// <see cref="OnWriterAsync{T}"/> for the write, and marshal the reply back with OnUi.
         /// </summary>
-        static Dispatcher _writer;
+        sealed class WriterHost
+        {
+            internal readonly Dispatcher Dispatcher;
+            internal int Abandoned;
+
+            internal WriterHost(Dispatcher dispatcher) { Dispatcher = dispatcher; }
+        }
+
+        static WriterHost _writer;
 
         static readonly object WriterGate = new object();
 
-        static Dispatcher Writer
+        static WriterHost Writer
         {
             get
             {
@@ -292,62 +293,100 @@ namespace Clip.Interop
                     thread.SetApartmentState(ApartmentState.STA);
                     thread.Start();
                     started.Wait(); // the worker never takes WriterGate, so this cannot deadlock
-                    return _writer = disp;
+                    return _writer = new WriterHost(disp);
                 }
             }
         }
 
-        /// <summary>Runs a clipboard write on the writer STA and returns its result; never touches the UI thread.</summary>
-        internal static Task<T> OnWriterAsync<T>(Func<T> work)
+        /// <summary>Cap for one call on the writer STA: a hostile clipboard owner must not wedge the app forever.</summary>
+        internal const int WriterCallTimeoutMs = 8000;
+
+        /// <summary>
+        /// Runs a clipboard write on the writer STA and returns its result; never touches the UI thread. A call
+        /// that exceeds <paramref name="timeoutMs"/> is reported as a timeout and its STA is abandoned so later
+        /// writes start on a fresh thread instead of queueing behind a hung Win32 clipboard call forever. Any call
+        /// still queued on that abandoned STA is failed without running its work, so it cannot land a stale write.
+        /// </summary>
+        internal static async Task<T> OnWriterAsync<T>(Func<T> work, int timeoutMs = WriterCallTimeoutMs)
         {
+            var host = Writer;
+            var disp = host.Dispatcher;
             var done = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var gate = new object();
+            bool finished = false, abandoned = false;
             try
             {
-                Writer.BeginInvoke(new Action(() =>
+                _ = disp.BeginInvoke(new Action(() =>
                 {
-                    try { done.SetResult(work()); }
-                    catch (Exception ex) { done.SetException(ex); }
+                    if (Volatile.Read(ref host.Abandoned) != 0)
+                    {
+                        lock (gate) { finished = true; }
+                        done.TrySetException(new TimeoutException("The clipboard writer was abandoned."));
+                        return;
+                    }
+                    T result = default;
+                    Exception error = null;
+                    var previousCancel = _writeCancelled;
+                    _writeCancelled = () => Volatile.Read(ref host.Abandoned) != 0;
+                    try { result = work(); }
+                    catch (Exception ex) { error = ex; }
+                    finally { _writeCancelled = previousCancel; }
+                    bool shutDown;
+                    lock (gate)
+                    {
+                        finished = true;
+                        shutDown = abandoned;
+                    }
+                    if (error != null) done.TrySetException(error);
+                    else done.TrySetResult(result);
+                    if (shutDown)
+                    {
+                        DiagLog.Write("clipboard", "abandoned clipboard writer returned; its STA is shutting down");
+                        disp.BeginInvokeShutdown(DispatcherPriority.Background);
+                    }
                 }));
             }
-            catch (Exception ex) { done.SetException(ex); } // shutting down: the caller reports the failure
-            return done.Task;
+            catch (Exception ex) { done.TrySetException(ex); return await done.Task.ConfigureAwait(false); } // shutting down: the caller reports the failure
+            var first = await Task.WhenAny(done.Task, Task.Delay(timeoutMs)).ConfigureAwait(false);
+            if (first == done.Task) return await done.Task.ConfigureAwait(false);
+            bool takeOver;
+            lock (gate)
+            {
+                takeOver = !finished;
+                if (takeOver) abandoned = true;
+            }
+            if (!takeOver) return await done.Task.ConfigureAwait(false); // work finished just as the timeout fired
+            // shortcut: a stuck Win32 call cannot be cancelled; only this STA is abandoned (rare hung clipboard owner).
+            Volatile.Write(ref host.Abandoned, 1);
+            lock (WriterGate) { if (ReferenceEquals(_writer, host)) _writer = null; }
+            DiagLog.Write("clipboard", $"writer call timed out after {timeoutMs} ms: starting a fresh clipboard writer");
+            throw new TimeoutException("The clipboard did not answer in time.");
         }
 
         /// <summary>The clipboard's change counter: lets the capture hook prove a write was Clip's own.</summary>
         internal static uint SequenceNumber() => NativeMethods.GetClipboardSequenceNumber();
 
         /// <summary>
-        /// Keeps Clip's own write out of Win+V and the cloud clipboard. Windows reads these two custom
-        /// formats as a DWORD; zero opts out. Best-effort: a format the OS ignores costs nothing.
+        /// Plain text as a committed CF_UNICODETEXT HGLOBAL (Windows synthesizes CF_TEXT/CF_OEMTEXT), with the
+        /// privacy/replay markers. Raw Win32 avoids WPF/OLE's DataObject marker and its built-in sleeping retry.
         /// </summary>
-        static void MarkPrivateOnRawClipboard()
+        internal static ClipboardWriteState WriteText(string text)
         {
-            WritePrivacyDword("CanIncludeInClipboardHistory");
-            WritePrivacyDword("CanUploadToCloudClipboard");
+            byte[] bytes = Encoding.Unicode.GetBytes(text ?? "");
+            if (bytes.Length == 0) bytes = new byte[2]; // NUL-only UTF-16 terminator for an empty string
+            return RestoreRaw(new List<(string fmt, byte[] bytes)> { ("UnicodeText", bytes) }, "UnicodeText");
         }
 
-        static void WritePrivacyDword(string name)
+        /// <summary>
+        /// Image as committed "PNG" then CF_DIB HGLOBALs (PNG first as Chromium does; Windows synthesizes the
+        /// alpha/DDB variants). Both formats are verified present before reporting success.
+        /// </summary>
+        internal static ClipboardWriteState WriteImage(byte[] png, byte[] dib, bool markPrivate = true)
         {
-            uint id = NativeMethods.RegisterClipboardFormat(name);
-            if (id != 0) WriteGlobal(id, new byte[4]);
-        }
-
-        /// <summary>Same opt-out markers for a WPF DataObject write (text, rich text, images).</summary>
-        internal static void MarkPrivate(System.Windows.DataObject data)
-        {
-            if (data == null) return;
-            data.SetData("Clipboard Viewer Ignore", new MemoryStream(Encoding.ASCII.GetBytes("Ignore")));
-            data.SetData("CanIncludeInClipboardHistory", new MemoryStream(new byte[4]));
-            data.SetData("CanUploadToCloudClipboard", new MemoryStream(new byte[4]));
-        }
-
-        /// <summary>Plain text with the privacy markers; the copy/plain-paste path uses this instead of SetText.</summary>
-        internal static bool WriteText(string text)
-        {
-            var data = new System.Windows.DataObject();
-            data.SetData(System.Windows.DataFormats.UnicodeText, text ?? "");
-            MarkPrivate(data);
-            return Write(() => System.Windows.Clipboard.SetDataObject(data, true), System.Windows.DataFormats.UnicodeText);
+            var formats = new List<(string fmt, byte[] bytes)> { (PngFormat, png) };
+            bool withDib = dib != null && dib.Length > 0;
+            if (withDib) formats.Add(("DeviceIndependentBitmap", dib));
+            return RestoreRaw(formats, PngFormat, markPrivate, withDib ? "DeviceIndependentBitmap" : null);
         }
     }
 }

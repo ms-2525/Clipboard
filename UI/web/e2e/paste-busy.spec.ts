@@ -13,7 +13,7 @@ type Mock = {
   __mockCopyIds: number[]
   __mockListTabsCalls: number
   __mockPasteDelayMs?: number
-  __mockPasteReply?: { pasted: boolean; code?: string; error?: string }
+  __mockPasteReply?: { pasted: boolean; code?: string; onClipboard?: boolean; error?: string }
   __clipDiag: string[]
 }
 const read = <K extends keyof Mock>(page: Page, key: K) => page.evaluate((k) => (window as unknown as Mock)[k], key) as Promise<Mock[K]>
@@ -63,6 +63,34 @@ test('a host "previous paste is still running" refusal is not copied', async ({ 
   })
   await page.keyboard.press('Enter')
   await expect(page.getByText('Paste in progress…')).toBeVisible()
+  await expect.poll(() => read(page, '__mockPasteIds').then((ids) => ids.length)).toBe(1)
+  expect(await read(page, '__mockCopyIds')).toEqual([])
+})
+
+test('a failure after the clip reached the clipboard does not copy it again', async ({ page }) => {
+  await page.evaluate(() => {
+    ;(window as unknown as Mock).__mockPasteReply = {
+      pasted: false,
+      onClipboard: true,
+      error: 'That app did not come back to the front. The clip is on the clipboard: press Ctrl+V in that app.',
+    }
+  })
+  await page.keyboard.press('Enter')
+  await expect(page.getByText('Clip is on the clipboard: press Ctrl+V', { exact: true })).toBeVisible()
+  await expect.poll(() => read(page, '__mockPasteIds').then((ids) => ids.length)).toBe(1)
+  expect(await read(page, '__mockCopyIds')).toEqual([])
+})
+
+test('a paste timeout never copies the clip over the clipboard', async ({ page }) => {
+  await page.evaluate(() => {
+    ;(window as unknown as Mock).__mockPasteReply = {
+      pasted: false,
+      code: 'timeout',
+      error: 'Clip did not respond in time. The clip may still be on the clipboard.',
+    }
+  })
+  await page.keyboard.press('Enter')
+  await expect(page.getByText('Paste timed out', { exact: true })).toBeVisible()
   await expect.poll(() => read(page, '__mockPasteIds').then((ids) => ids.length)).toBe(1)
   expect(await read(page, '__mockCopyIds')).toEqual([])
 })

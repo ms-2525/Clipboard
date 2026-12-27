@@ -30,14 +30,17 @@ namespace Clip.UI
         /// <summary>Held by a host dialog (export now, confirmations later); see <see cref="ModalGate"/>.</summary>
         readonly ModalGate _modals = new ModalGate();
         readonly Action _previewToast;
-        /// <summary>Settings' "Exit Clip" — the app wires the same exit the tray menu uses.</summary>
+        readonly Action<string> _notify;
+        /// <summary>Settings' "Exit Clip" - the app wires the same exit the tray menu uses.</summary>
         internal event Action ExitRequested;
         readonly ForegroundWatch _foreground = new ForegroundWatch();
+        /// <summary>True while the shell HWND is on screen. WPF IsVisible stays true: Window.Hide waits on the render thread.</summary>
+        bool _shown;
         ClipHost _host;
         /// <summary>Set from CLIP_WEB_URL in a DEBUG build; the vite dev server origin the guard lets through.</summary>
         string _devUrl = null;
 
-        public ShellWindow(ClipboardStore store, Config cfg, string dbPath, Action previewToast = null)
+        public ShellWindow(ClipboardStore store, Config cfg, string dbPath, Action previewToast = null, Action<string> notify = null)
         {
             InitializeComponent();
             // Size and placement are resolved per monitor at show time (MonitorPlacement), against the work
@@ -47,6 +50,7 @@ namespace Clip.UI
             _cfg = cfg;
             _dbPath = dbPath;
             _previewToast = previewToast;
+            _notify = notify;
 
             var app = TryFindResource("App") as SolidColorBrush;
             if (app != null)
@@ -60,15 +64,11 @@ namespace Clip.UI
             // host dialog took the activation, which is not the user clicking away.
             Deactivated += (s, e) =>
             {
-                if (_warming || _modals.Open) return;
-                if (IsVisible) DiagLog.Write("shell", "hidden: another window took focus");
+                // A show from a hotkey/tray can fire Deactivated mid-activation; hiding there made the
+                // popup vanish at once (the next hotkey was needed to see it).
+                if (_warming || _showing || _modals.Open || !_shown) return;
+                DiagLog.Write("shell", "hidden: another window took focus");
                 HideShell();
-            };
-            // Every hide (hotkey, Esc, click-away, paste) stamps the reset clock the next show reads.
-            IsVisibleChanged += (s, e) =>
-            {
-                if (!IsVisible) { _lastHideUtc = DateTime.UtcNow; ArmHiddenReset(); }
-                DiagLog.Write("shell", IsVisible ? "visible" : "hidden");
             };
         }
 
@@ -118,7 +118,7 @@ namespace Clip.UI
                         try { Web.CoreWebView2?.Reload(); } catch (Exception ex) { App.LogCrash("webview", ex); } // best effort; logged
                 };
 
-                _host = new ClipHost(Web, _store, _cfg, _dbPath, () => _foreground.Target, HideForPaste, ShowAfterPaste, _modals, _previewToast, () => ExitRequested?.Invoke());
+                _host = new ClipHost(Web, _store, _cfg, _dbPath, () => _foreground.Target, HideForPaste, ShowAfterPaste, _modals, _previewToast, () => ExitRequested?.Invoke(), _notify);
 
                 // Dev loop (dev.cmd): a vite server with instant HMR instead of the bundle.
 #if DEBUG
@@ -195,9 +195,21 @@ namespace Clip.UI
                 handled = true;
                 return IntPtr.Zero;
             }
+            // Resolve the previous app's class off the UI thread: GetClassName on a hung app froze the dispatcher.
             if (msg == WM_ACTIVATE && (int)wParam != 0 && lParam != hwnd)
-                _foreground.Remember(lParam);
+                _foreground.Suggest(lParam);
             return IntPtr.Zero;
+        }
+
+        const int SwHide = 0;
+        const int SwShow = 5;
+
+        /// <summary>Shows the existing HWND without WPF Show/Hide, which wait on the render thread.</summary>
+        void ShowShellNative()
+        {
+            if (_shellHwnd != IntPtr.Zero) NativeMethods.ShowWindow(_shellHwnd, SwShow);
+            _shown = true;
+            DiagLog.Write("shell", "visible");
         }
 
         /// <summary>
@@ -207,11 +219,18 @@ namespace Clip.UI
         /// </summary>
         void HideShell()
         {
+            if (!_shown && !_warming) return;
             IntPtr target = _foreground.Target;
             bool owned = _shellHwnd != IntPtr.Zero && NativeMethods.GetForegroundWindow() == _shellHwnd;
-            Hide();
+            _shown = false;
+            if (_shellHwnd != IntPtr.Zero)
+                NativeMethods.ShowWindow(_shellHwnd, SwHide); // raw SW_HIDE: pixels go away without waiting on the render thread
+            _lastHideUtc = DateTime.UtcNow;
+            ArmHiddenReset();
+            DiagLog.Write("shell", "hidden");
+            // Normal activation only: an AttachThreadInput to a stuck app freezes the UI thread (log: 20 s).
             if (owned && target != IntPtr.Zero && target != _shellHwnd && NativeMethods.IsWindow(target))
-                ForegroundApp.Force(target);
+                ForegroundApp.TryActivate(target);
         }
 
         /// <summary>Paste hides the window but keeps the WebView2 alive; the hotkey/show path brings it back.</summary>

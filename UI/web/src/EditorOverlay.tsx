@@ -129,6 +129,7 @@ export function EditorOverlay({ clip, timeFormat, getItem, getItemPreview, getIm
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [imgSrc, setImgSrc] = useState<string | null>(null)
+  const [imgPending, setImgPending] = useState(false)
   /** A successful save stays confirmed until the next edit or close; it is a state, never a timer. */
   const [saved, setSaved] = useState(false)
   const showSaved = saved && !dirty && !confirmDiscard && !confirmConvert
@@ -323,16 +324,21 @@ export function EditorOverlay({ clip, timeFormat, getItem, getItemPreview, getIm
   useEffect(() => {
     if (clip.kind !== 'image' || !getImage) {
       setImgSrc(null)
+      setImgPending(false)
       return
     }
     let cancelled = false
     setImgSrc(null)
+    setImgPending(true)
     void getImage(clip.id)
       .then((url) => {
-        if (!cancelled) setImgSrc(url)
+        if (cancelled) return
+        setImgSrc(url)
+        setImgPending(false)
       })
       .catch(() => {
         // The OCR text below is the point of F2; a missing picture must not hide it.
+        if (!cancelled) setImgPending(false)
       })
     return () => {
       cancelled = true
@@ -672,9 +678,11 @@ export function EditorOverlay({ clip, timeFormat, getItem, getItemPreview, getIm
                     <div style={{ marginBottom: 12 }}>
                       {/* Reserved frame: the sheet must not jump when the picture bytes arrive. */}
                       <div style={{ height: 240, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                        {imgSrc && (
-                          <img src={imgSrc} alt="" draggable={false} style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }} />
-                        )}
+                        {imgSrc ? (
+                          <img src={imgSrc} alt="" decoding="async" draggable={false} style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }} />
+                        ) : imgPending ? (
+                          <span className="t-sec" role="status">Loading picture…</span>
+                        ) : null}
                       </div>
                       <div className="t-sec" style={{ marginTop: 6 }}>
                         Text read from the image: edit it below. It stays searchable.

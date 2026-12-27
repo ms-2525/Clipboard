@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
+using System.Threading;
 
 namespace Clip.Core
 {
@@ -14,6 +15,74 @@ namespace Clip.Core
         /// <summary>Wait before retry number <paramref name="attempt"/> (0-based), or -1 when the budget is spent.</summary>
         internal static int DelayMs(int attempt) =>
             attempt >= 0 && attempt < LockBackoffMs.Length ? LockBackoffMs[attempt] : -1;
+    }
+
+    /// <summary>Repeated WM_CLIPBOARDUPDATE messages with the same sequence number describe one copy, not many.</summary>
+    internal static class CaptureSequence
+    {
+        internal static bool IsNew(ref uint last, uint seq)
+        {
+            if (seq == 0) return true; // no counter: never swallow a change
+            if (seq == last) return false;
+            last = seq;
+            return true;
+        }
+    }
+
+    /// <summary>How long a stuck Excel guard thread blocks asking Excel again, so one hung COM call does not disable the guard forever.</summary>
+    internal static class ExcelGuardRules
+    {
+        internal const long StuckRetryMs = 30_000;
+
+        internal static bool ShouldAsk(bool priorAlive, long priorAgeMs) => !priorAlive || priorAgeMs >= StuckRetryMs;
+    }
+
+    /// <summary>
+    /// A paste or copy is about to write the clipboard: capture must stop holding it open for a slow Excel
+    /// render so the write lands first. Nested writers (copy fallback inside paste) keep the flag raised.
+    /// </summary>
+    internal static class ClipboardPriority
+    {
+        static int _writers;
+
+        internal static void BeginWrite() => Interlocked.Increment(ref _writers);
+        internal static void EndWrite() => Interlocked.Decrement(ref _writers);
+        internal static bool WriteWaiting => Volatile.Read(ref _writers) > 0;
+    }
+
+    /// <summary>How one raw clipboard write ended. Busy means another app held the clipboard: retry the same write, never downgrade it.</summary>
+    internal enum ClipboardWriteState { Written, Busy, Failed }
+
+    internal static class ClipboardWriteRule
+    {
+        internal static bool Succeeded(ClipboardWriteState state) => state == ClipboardWriteState.Written;
+
+        /// <summary>Only a format failure may fall back to plain text; a busy clipboard must be retried as-is.</summary>
+        internal static bool FallBackToText(ClipboardWriteState state) => state == ClipboardWriteState.Failed;
+    }
+
+    /// <summary>Bounds one clipboard-write campaign: one retry loop, with every STA call capped by the time left.</summary>
+    internal static class ClipboardWritePlan
+    {
+        /// <summary>Total wait one paste/copy spends on the clipboard before it reports failure to the page.</summary>
+        internal const int BudgetMs = 8000;
+
+        /// <summary>Timeout for the next writer-STA call, or 0 when the campaign's budget is spent.</summary>
+        internal static int CallTimeoutMs(long elapsedMs, int budgetMs, int capMs)
+        {
+            long remaining = budgetMs - elapsedMs;
+            if (remaining <= 0 || capMs <= 0) return 0;
+            return (int)Math.Min(capMs, remaining);
+        }
+
+        /// <summary>Wait before retry <paramref name="attempt"/>, capped by the time left, or -1 when no retry fits.</summary>
+        internal static int RetryWaitMs(long elapsedMs, int budgetMs, int attempt, int[] delays)
+        {
+            if (delays == null || attempt < 0 || attempt >= delays.Length) return -1;
+            long remaining = budgetMs - elapsedMs;
+            if (remaining <= 0) return -1;
+            return (int)Math.Min(delays[attempt], remaining);
+        }
     }
 
     /// <summary>CF_DIB bytes to a .bmp file image (so the imaging stack decodes it) and a header-only size read.</summary>

@@ -90,6 +90,8 @@ function FooterTotals({ clip, getItemPreview }: { clip: ClipItem; getItemPreview
 
 /** Stored thumbnails are ~96px PNGs (a few KB): a 1,000-photo history fits; the budget is bytes, not count. */
 const thumbCache = new ByteLru<number, string | null>(32 << 20, (url) => strBytes(url) + 64)
+/** Fast scrolling remounts a row before its thumbnail reply arrives: share the one bridge request per clip. */
+const thumbInflight = new Map<number, Promise<string | null>>()
 
 const compact = (value: number) =>
   value >= 1000 ? `${(value / 1000).toFixed(value >= 10000 ? 0 : 1).replace(/\.0$/, '')}k` : String(value)
@@ -114,10 +116,19 @@ function RowImage({ id, title, getThumb, onSizeChange }: { id: number; title: st
       return
     }
     let alive = true
-    getThumb(id)
+    let request = thumbInflight.get(id)
+    if (!request) {
+      request = getThumb(id)
+        .then((url) => {
+          // No answer yet (a just-captured image still being written) is not an answer: ask again next mount.
+          if (url) thumbCache.set(id, url)
+          return url
+        })
+        .finally(() => thumbInflight.delete(id))
+      thumbInflight.set(id, request)
+    }
+    request
       .then((url) => {
-        // No answer yet (a just-captured image still being written) is not an answer: ask again next mount.
-        if (url) thumbCache.set(id, url)
         if (alive) setSrc(url)
       })
       .catch(() => {})
@@ -138,6 +149,7 @@ function RowImage({ id, title, getThumb, onSizeChange }: { id: number; title: st
       className="img-full"
       src={src}
       alt=""
+      decoding="async"
       data-full={title}
       onMouseEnter={overflowTitle}
       onMouseLeave={clearTitle}

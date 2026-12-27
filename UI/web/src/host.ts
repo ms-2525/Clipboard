@@ -138,8 +138,10 @@ export interface HostEvent {
 /** Paste can answer `ok` and still report that nothing was injected (no target app). */
 interface PasteResult {
   pasted: boolean
-  /** Machine-readable refusal: "busy" when an earlier paste is still running. */
+  /** Machine-readable refusal: "busy" (earlier paste running) or "timeout" (host did not answer in time). */
   code?: string
+  /** True when the clip is already on the clipboard and only the Ctrl+V step failed. */
+  onClipboard?: boolean
   error?: string
 }
 
@@ -243,6 +245,8 @@ const MAX_PAGE = 1000
 const LIST_ROWS = 500
 const wantedRows = (limit?: number) => (limit == null || limit >= LIST_ROWS ? Number.MAX_SAFE_INTEGER : limit)
 const REQUEST_TIMEOUT_MS = 15000
+/** Paste reads the clip, waits out a busy clipboard and waits for target focus; the host bounds all of it well under this. */
+const PASTE_TIMEOUT_MS = 30000
 
 /** The host's own message, or the transport's; shown verbatim where the host wrote it for a person. */
 export const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -273,6 +277,9 @@ function normalizeItem(item: ClipItem): ClipItem {
     hasRtf: Boolean(item.hasRtf),
   }
 }
+
+/** The transport gave up waiting for the host; the host may still finish the call later. */
+class HostTimeoutError extends Error {}
 
 class WebViewHost implements Host {
   readonly mode = 'host' as const
@@ -334,7 +341,7 @@ class WebViewHost implements Host {
           const list = [...byMethod].map(([m, n]) => `${m}x${n}`).join(',')
           diag('bridge', `${method} timeout ${timeoutMs}ms inflight=${this.pending.size}${list ? ` [${list}]` : ''}`)
         }
-        reject(new Error('Clip did not respond in time. Try again.'))
+        reject(new HostTimeoutError('Clip did not respond in time. Try again.'))
       }, timeoutMs)
       this.pending.set(id, { resolve: resolve as (value: unknown) => void, reject, timer, method, t0 })
       this.bridge.postMessage({ id, method, params })
@@ -453,12 +460,31 @@ class WebViewHost implements Host {
   }
 
   paste = async (params: { id: number; plain?: boolean }): Promise<PasteResult> => {
-    const result = await this.send<{ pasted?: boolean; code?: string; error?: string } | null>('paste', {
-      id: params.id,
-      plain: params.plain ?? false,
-    })
-    // A host that answers without the flag still ran the command; only an explicit false fails.
-    return { pasted: result?.pasted !== false, code: result?.code, error: result?.error }
+    try {
+      const result = await this.send<{ pasted?: boolean; code?: string; onClipboard?: boolean; error?: string } | null>(
+        'paste',
+        { id: params.id, plain: params.plain ?? false },
+        PASTE_TIMEOUT_MS,
+      )
+      // A host that answers without the flag still ran the command; only an explicit false fails.
+      return {
+        pasted: result?.pasted !== false,
+        code: result?.code,
+        onClipboard: result?.onClipboard === true,
+        error: result?.error,
+      }
+    } catch (error) {
+      // The host may still hide, focus and send Ctrl+V after the page stopped waiting: copying here would
+      // overwrite that clip right after it landed. Report the timeout without touching the clipboard.
+      if (error instanceof HostTimeoutError) {
+        return {
+          pasted: false,
+          code: 'timeout',
+          error: 'Clip did not respond in time. The clip may still be on the clipboard.',
+        }
+      }
+      throw error
+    }
   }
 
   delete = async (params: { id: number } | { ids: number[] }) => {

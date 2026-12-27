@@ -1,0 +1,58 @@
+# Shared modules — Clip
+
+> Kept by hand until a generator exists (see Active tech debt in `AI_LEDGER.md`). Search this list before writing a new helper; add a line with the piece's one-line purpose and path when you add a reusable piece.
+
+<!-- generated:shared-modules -->
+### Core — pure rules and persistence
+- `CaptureRetry` — clipboard-open backoff table and delay lookup (`Core\CaptureHelpers.cs`)
+- `ClipboardPriority` — raises a write-wins flag so capture yields the clipboard to paste/copy (`Core\CaptureHelpers.cs`)
+- `ClipboardWritePlan` — bounds writer-STA calls and retry waits by the remaining paste/copy budget (`Core\CaptureHelpers.cs`)
+- `ClipboardWriteState` / `ClipboardWriteRule` — written/busy/failed outcome; only a format failure may fall back from rich to plain text (`Core\CaptureHelpers.cs`)
+- `CaptureSequence` — treats repeated clipboard notifications with the same sequence number as one copy (`Core\CaptureHelpers.cs`)
+- `ExcelGuardRules` — cooldown before re-asking Excel after a stuck guard thread (`Core\CaptureHelpers.cs`)
+- `DibFile` / `ImageChoice` / `FormatSize` / `FormatSizes` — DIB header/BMP conversion, image-source choice, format logging (`Core\CaptureHelpers.cs`)
+- `CaptureService` — capture STA thread: debounce, dedupe, clipboard snapshot/formats, image build, store write, OCR hand-off, toast preview (`Core\CaptureService.cs`, `Core\CaptureService.Image.cs`)
+- `ClipboardStore` — SQLite store for items/bodies/formats/tabs, dedupe, cap eviction, corruption recovery, read-only query helpers (`Core\ClipboardStore*.cs`)
+- `ClipboardItem` — stored clip model and timestamp format (`Core\ClipboardItem.cs`)
+- `Config` / `ConfigWriter` — camelCase config load/save, newest-snapshot-wins background writer (`Core\Config.cs`, `Core\ConfigWriter.cs`)
+- `Autostart` / `AutostartLane` — Startup-folder shortcut, serialized shell-COM lane, `Known` cache, write-only-when-different (`Core\Autostart.cs`, `Core\AutostartLane.cs`)
+- `LargeClipPolicy` — text-only/too-large thresholds, Excel cell estimate, toast sampling, shape, top-rows preview (`Core\LargeClipPolicy.cs`)
+- `TextGrid` — tabular detection, padded grid formatting for toast (`Core\TextGrid.cs`)
+- `ToastLayout` / `ToastEcho` — image-toast sizing, echo suppression/stale-drop rules (`Core\ToastLayout.cs`)
+- `ClipExport` / `HtmlToMarkdown*` / `CsvLocale` behavior — export formats and TSV row parsing (`Core\ClipExport.cs`, `Core\HtmlToMarkdown*.cs`)
+- `ClipSearch` / `SearchService` / `ClipTags` / `ClipLinks` — tag/text query parsing, filtering, badges, link extraction (`Core\ClipSearch.cs`, `Core\SearchService.cs`, `Core\ClipTags.cs`, `Core\ClipLinks.cs`)
+- `OcrQueue` / `OcrService` — shared single-consumer OCR queue policy and WinRT OCR runner (`Core\OcrQueue.cs`, `Core\OcrService.cs`)
+- `PasteTargetWindow` — taskbar/tray-overflow class names that are never paste targets (`Core\PasteTargetWindow.cs`)
+- `DiagLog` — async diagnostic log, step labels, freeze watchdog and snapshot policy (`Core\DiagLog.cs`)
+
+### Interop — Win32 and OS infrastructure
+- `NativeMethods` — single home for Win32 P/Invokes used by clipboard/foreground/listener code (`Interop\NativeMethods.cs`)
+- `ClipboardFormats` — raw HGLOBAL capture and write (writer STA, busy/failed, cancellation), format IDs, `SnapshotOpen` (`Interop\ClipboardFormats*.cs`)
+- `ClipboardListener` — message-only window firing on clipboard updates (`Interop\ClipboardListener.cs`)
+- `PasteInjector` — puts a clip on the clipboard (image/text/rich/all formats) and sends Ctrl+V / release chords (`Interop\PasteInjector.cs`)
+- `ForegroundApp` — foreground app attribution, `TryActivate` (non-attaching), bounded `Force` (`Interop\ForegroundApp.cs`)
+- `ForegroundWatch` — background foreground sampler, `Suggest` from activation, validated target, shell-surface test (`Interop\ForegroundWatch.cs`)
+- `ExcelGuard` — throwaway-STA Excel selection size check before clipboard render, sliced wait/cancel/cooldown (`Interop\ExcelGuard.cs`)
+- `HotKeyWindow` — global hotkey message window (`Interop\HotKeyWindow.cs`)
+- `HtmlFragment` / `HtmlInlineImages` — CF_HTML wrapping and inline temp-file pictures (`Interop\HtmlFragment.cs`, `Interop\HtmlInlineImages.cs`)
+- `KeyChords` — modifier release/chord rules (`Interop\KeyChords.cs`)
+- `MonitorPlacement` — active-monitor DPI placement for shell and toast (`Interop\MonitorPlacement.cs`)
+- `ProcessNameCache` — cached pid → process name (`Interop\ProcessNameCache.cs`)
+- `ShortcutLink` — Startup-folder .lnk create/delete/target read (`Interop\ShortcutLink.cs`)
+- `TrayIcon` / `TrayMenu` / `WindowChrome` — tray and borderless window chrome (`Interop\TrayIcon.cs`, `Interop\TrayMenu.cs`, `Interop\WindowChrome.cs`)
+- `FreezeProbe` — UI dispatcher/process/memory/dump readings for DiagLog (`Interop\FreezeProbe.cs`)
+
+### Host — WebView2 bridge
+- `ClipHost` — bridge dispatch, reply/event plumbing, modal gate, settings/actions/queries/read queues (`Host\ClipHost*.cs`)
+- `ReadQueue` / `ReadLane` — per-queue reader thread with lane priority and key replacement (`Host\ClipHost.ReadQueue.cs`)
+- `ImagePreview` — list-row JPEG/PNG downscale (`Host\ImagePreview.cs`)
+
+### UI — shell, toast, page
+- `ShellWindow` — WPF/WebView2 host, raw show/hide, foreground integration, hidden reset/low-memory timers, bridge events (`UI\ShellWindow*.cs`)
+- `NotificationWindow` — reused non-activating toast, raw hide/show, frame-gated present, text/grid fill (`UI\NotificationWindow*.cs`)
+- Theme dictionaries — the only color homes (`UI\Themes\Dark.xaml`, `UI\Themes\Light.xaml`)
+- Page bridge — typed host contract, timeout classification, mock (`UI\web\src\host.ts`, `UI\web\src\mock.ts`, `UI\web\src\settings.ts`)
+- Page keyboard matrix — one key map for list/search/dialogs (`UI\web\src\useClipboardKeys.ts`, `UI\web\src\useDialogBehaviour.ts`)
+- Page display helpers — TSV table parity, formatting, rich body rendering, image helpers, LRU (`UI\web\src\tsvTable.ts`, `UI\web\src\format.ts`, `UI\web\src\rich.tsx`, `UI\web\src\richHtml.ts`, `UI\web\src\clipImage.ts`, `UI\web\src\lru.ts`)
+- Page surfaces — App shell, list/rows, editor, settings, dialogs, menus, tag picker, tabs, info (`UI\web\src\App.tsx`, `ClipList.tsx`, `ClipRow.tsx`, `EditorOverlay.tsx`, `SettingsDialog.tsx`, `RowMenu.tsx`, `TagPicker.tsx`, `TabStrip.tsx`, `ClipInfo.tsx`, dialog components)
+<!-- /generated:shared-modules -->

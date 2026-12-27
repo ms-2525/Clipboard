@@ -45,13 +45,6 @@ namespace Clip.Interop
         const int RetryAttempts = 5;
 
         /// <summary>
-        /// The write side's waits between attempts: short first (a competing reader usually lets go within a few
-        /// ms), 500 ms in total. Our own capture snapshot can hold the clipboard open while Excel renders, so five
-        /// immediate retries (a few microseconds) used to lose a paste that a wait of 100 ms would have saved.
-        /// </summary>
-        internal static readonly int[] RetryDelaysMs = { 5, 10, 20, 40, 80, 120, 225 };
-
-        /// <summary>
         /// OLE plumbing that no read of ours consumes, and which is expensive to ask for: a producer
         /// renders each of these on demand, on its own UI thread, the moment we call GetClipboardData.
         /// Measured on a plain Excel range copy: The full format pass cost 1077 ms of Excel's time, of
@@ -118,8 +111,12 @@ namespace Clip.Interop
             finally { CloseClipboard(); }
         }
 
-        /// <summary>The snapshot body for a caller that already holds the clipboard open (the capture thread's one session).</summary>
-        internal static List<(string fmt, byte[] bytes)> SnapshotOpen(long maxBytes, List<string> dropped, IEnumerable<string> ignored, List<FormatSize> seen = null)
+        /// <summary>
+        /// The snapshot body for a caller that already holds the clipboard open (the capture thread's one session).
+        /// Returns null when <paramref name="abort"/> asks to yield the clipboard (a paste is waiting) so no partial
+        /// format set is saved as if it were the whole copy.
+        /// </summary>
+        internal static List<(string fmt, byte[] bytes)> SnapshotOpen(long maxBytes, List<string> dropped, IEnumerable<string> ignored, List<FormatSize> seen = null, Func<bool> abort = null)
         {
             var result = new List<(string fmt, byte[] bytes)>();
             {
@@ -130,6 +127,7 @@ namespace Clip.Interop
                 bool sheet = IsClipboardFormatAvailable(NativeMethods.RegisterClipboardFormat("Biff12"));
                 for (uint f = EnumClipboardFormats(0); f != 0; f = EnumClipboardFormats(f))
                 {
+                    if (abort != null && abort()) return null;
                     if (IsSkippedType(f)) continue;
                     string name = FormatName(f);
                     if (name == null || skip.Contains(name)) continue;

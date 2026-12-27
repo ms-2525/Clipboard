@@ -100,6 +100,21 @@ namespace Clip.Tests
         }
 
         [Fact]
+        public async Task SyncAsync_WithoutASwitchRequest_UsesKnownWithoutAComRead()
+        {
+            int reads = 0;
+            var lane = new AutostartLane(() => { reads++; return true; }, _ => true);
+            Assert.Equal((true, true, false), await lane.SyncAsync(null)); // unknown: one fresh read
+            Assert.Equal(1, reads);
+            Assert.Equal((true, true, false), await lane.SyncAsync(null)); // known: shell COM not called again
+            Assert.Equal(1, reads);
+            Assert.Equal((true, false, true), await lane.SyncAsync(false)); // a real switch change reads/writes fresh
+            Assert.Equal(2, reads);
+            Assert.Equal((false, false, false), await lane.SyncAsync(null));
+            Assert.Equal(2, reads);
+        }
+
+        [Fact]
         public async Task SyncAsync_ReadsFresh_WritesOnlyWhenDifferent_AndReportsTheOutcome()
         {
             bool disk = true;

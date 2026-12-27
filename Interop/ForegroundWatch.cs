@@ -16,13 +16,25 @@ namespace Clip.Interop
     {
         const int IntervalMs = 200;
         readonly uint _selfPid = (uint)Environment.ProcessId;
-        readonly ManualResetEventSlim _wake = new ManualResetEventSlim(false);
+        readonly AutoResetEvent _wake = new AutoResetEvent(false);
         Thread _thread;
         IntPtr _shell;
         long _handle;
-        bool _stopped;
+        long _pending;
+        volatile bool _stopped;
 
-        internal IntPtr Target => new IntPtr(Interlocked.Read(ref _handle));
+        internal IntPtr Target
+        {
+            get
+            {
+                long raw = Interlocked.Read(ref _handle);
+                if (raw == 0) return IntPtr.Zero;
+                var hwnd = new IntPtr(raw);
+                if (NativeMethods.IsWindow(hwnd) && NativeMethods.IsWindowVisible(hwnd)) return hwnd;
+                Interlocked.CompareExchange(ref _handle, 0, raw); // the remembered app closed while the shell was open
+                return IntPtr.Zero;
+            }
+        }
 
         internal void Start(IntPtr shellHwnd)
         {
@@ -43,26 +55,49 @@ namespace Clip.Interop
 
         void Loop()
         {
-            while (!_wake.Wait(IntervalMs))
+            while (!_stopped)
+            {
                 Observe();
+                _wake.WaitOne(IntervalMs);
+            }
         }
 
-        /// <summary>One sample. ShowShell calls this on the UI thread when the 200 ms poll may be one window behind.</summary>
-        internal void Observe() => Remember(NativeMethods.GetForegroundWindow());
+        /// <summary>One sample: a just-activated previous window (from WM_ACTIVATE), else the current foreground.</summary>
+        internal void Observe()
+        {
+            long suggested = Interlocked.Exchange(ref _pending, 0);
+            Remember(suggested != 0 ? new IntPtr(suggested) : NativeMethods.GetForegroundWindow());
+        }
+
+        /// <summary>Hands a window seen on the UI thread (WM_ACTIVATE's previous foreground) to the background sampler.</summary>
+        internal void Suggest(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero || _stopped) return;
+            Interlocked.Exchange(ref _pending, hwnd.ToInt64());
+            _wake.Set();
+        }
 
         /// <summary>
-        /// Only another app's window can be a paste target: never Clip's own (tray host, toast), and never the
-        /// taskbar or tray overflow, which hold the foreground for the moment of a tray-icon click.
+        /// Only another app's visible window can be a paste target: never Clip's own (tray host, toast, shell),
+        /// never a closed handle, and never the taskbar or tray overflow, which hold the foreground for the
+        /// moment of a tray-icon click.
         /// </summary>
         internal void Remember(IntPtr hwnd)
         {
             if (hwnd == IntPtr.Zero || hwnd == _shell) return;
+            if (!NativeMethods.IsWindow(hwnd) || !NativeMethods.IsWindowVisible(hwnd)) return;
             NativeMethods.GetWindowThreadProcessId(hwnd, out uint pid);
             if (pid == 0 || pid == _selfPid) return;
-            var cls = new StringBuilder(64);
-            GetClassName(hwnd, cls, cls.Capacity);
-            if (PasteTargetWindow.IsTaskbarOrOverflow(cls.ToString())) return;
+            if (IsShellSurface(hwnd)) return;
             Interlocked.Exchange(ref _handle, hwnd.ToInt64());
+        }
+
+        /// <summary>True for the taskbar and tray overflow windows, which are never a paste target.</summary>
+        internal static bool IsShellSurface(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return false;
+            var cls = new StringBuilder(64);
+            return GetClassName(hwnd, cls, cls.Capacity) > 0 && PasteTargetWindow.IsTaskbarOrOverflow(cls.ToString());
         }
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]

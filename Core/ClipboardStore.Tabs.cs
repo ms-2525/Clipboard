@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using Microsoft.Data.Sqlite;
 
 namespace Clip.Core
 {
@@ -10,18 +11,21 @@ namespace Clip.Core
         /// <summary>All tabs in bar order (Pinned first), with the number of items currently in each.</summary>
         public List<(long id, string name, string kind, int count)> ListTabs()
         {
-            lock (_gate)
-            {
-                var list = new List<(long id, string name, string kind, int count)>();
-                using var cmd = _conn.CreateCommand();
-                cmd.CommandText = @"
+            lock (_gate) return ReadTabs(_conn);
+        }
+
+        /// <summary>Tabs on a caller-owned connection (the bridge reader), never waiting on the writer lock.</summary>
+        internal static List<(long id, string name, string kind, int count)> ReadTabs(SqliteConnection conn)
+        {
+            var list = new List<(long id, string name, string kind, int count)>();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = @"
     SELECT t.id, t.name, t.kind, (SELECT COUNT(*) FROM items i WHERE i.tab_id = t.id)
     FROM tabs t ORDER BY t.sort_order, t.id";
-                using var r = cmd.ExecuteReader();
-                while (r.Read())
-                    list.Add((r.GetInt64(0), r.GetString(1), r.GetString(2), r.GetInt32(3)));
-                return list;
-            }
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+                list.Add((r.GetInt64(0), r.GetString(1), r.GetString(2), r.GetInt32(3)));
+            return list;
         }
 
         /// <summary>Creates a custom tab. Throws ArgumentException with a UI-ready message on a blank or duplicate name.</summary>

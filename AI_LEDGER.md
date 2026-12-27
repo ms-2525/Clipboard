@@ -1,0 +1,113 @@
+# AI_LEDGER — Clip
+
+> AI must read this whole file before writing a ticket or plan, before changing code, and before reviewing code. It is the main part of the project's **one** code map; the other part is the generated look-up lists in `docs/ledger/`, searched for the entry needed. There is no other ledger, no line limit and no item limit. Snapshot of current truth — not a change log. Rewrite lines in place; never append history here. Every change updates every section it touches, in the same change.
+
+## Stack
+- C# / .NET 10 WPF desktop tray app (`net10.0-windows`, UseWPF + UseWindowsForms) named by `<AssemblyName>` in `Clip.csproj`.
+- SQLite store (`Microsoft.Data.Sqlite`), WebView2 shell (`Microsoft.Web.WebView2`), tray icon (`H.NotifyIcon.Wpf`), legacy code pages for RTF (`System.Text.Encoding.CodePages`).
+- React + TypeScript page in `UI\web`, built by Vite into `UI\web\dist` and embedded into the exe; Playwright e2e in `UI\web\e2e`.
+- Product: clipboard history tray app — captures text/rich/files/images, stores them in `clip.db`, offers a hotkey shell, paste-back, search, tags/tabs, editor, toast notifications, and a global plain-text paste hotkey. One running instance per machine.
+- Standing constraints:
+  - Business semantics live in `Core\` only; UI and Host read/call, never re-implement dedupe, cap, format or skip rules.
+  - No hardcoded colors outside `UI\Themes\Dark.xaml` / `Light.xaml`.
+  - No `TODO`, `FIXME`, stubs, `[DEBUG]` or `Console.WriteLine` in production code; empty catches carry a one-line why-comment.
+  - Product rename happens only in `<AssemblyName>`; `ShutdownMode="OnExplicitShutdown"` stays.
+  - WPF binds properties, not fields.
+  - Shell and toast are raw-hidden/raw-shown with `ShowWindow`; never call WPF `Window.Hide()`/`Show()` on the hot path (render-thread waits froze the UI thread).
+  - Clipboard writes run only on the writer STA; no blocking Win32 clipboard or foreground-attach call on the UI thread.
+
+## Architecture (per module: what it owns, what it may use)
+- Repo layout: `Core\` domain + persistence + pure rules; `Interop\` Win32/OS + shared infrastructure; `Host\` WebView2 bridge implementation; `UI\` WPF shell/toast/themes + React page in `UI\web`; `App.xaml(.cs)` + `App.V2.cs` composition root. `docs\CHECKLIST-features.md` and `docs\CHECKLIST-uiux.md` are the acceptance source of truth; `docs\AUDIT-*.md` hold milestone audits.
+- Lifecycle: `App.OnStartup` → `StartV2Shell` (single-instance mutex, store, theme, tray, hotkeys, capture listener, shell warm) → `ShellWindow.Warm` builds the hidden warm surface → `EndWarm` raw-hides it → hotkey/tray `Toggle`/`ShowShell` raw-shows and focuses it; copy/paste go page → `ClipHost` → `ClipboardFormats`/`PasteInjector` writer STA.
+- `Core\` — owns models, SQLite store, config/autostart, capture rules and service, search/export/tags, large-clip policy, toast layout/echo policy, diagnostics. May use `Interop\` listeners/models (accepted `Core ↔ Interop` deviation). Never imports `UI\` or `Host\`.
+- `Interop\` — owns Win32 declarations, clipboard read/write, foreground watch/activation, keyboard chords, hotkey/listener windows, tray, monitor placement, freeze probe. May consume `Core` models. Never imports `UI\` or `Host\`.
+- `Host\` — owns the page bridge: dispatch, queued read-only queries, single-row/body/blob reads, copy/paste/delete/settings/editor/export actions, modal gate. May use `Core` and `Interop`; never touched by `Core`/`Interop`.
+- `UI\` — owns `ShellWindow` (WPF + WebView2 host, raw show/hide, hidden timers), `NotificationWindow` (reused native toast), theme dictionaries, and the React page (`UI\web\src`). May use `Core`, `Interop`, `Host`. Nothing outside `UI` imports `UI`.
+- `UI\web\src` — page owns rendering, keyboard matrix, dialogs, optimistic row state, and the typed `host.ts` bridge contract; pure display helpers (`tsvTable.ts`, `format.ts`, `rich.tsx`) mirror Core rules where parity is required.
+- Allowed dependency directions: `UI → Host|Core|Interop`; `Host → Core|Interop`; `Core ↔ Interop` (documented accepted deviation); `App` imports everything. No other cycles.
+
+## One home for every step (cross-cutting step — the one place it lives — how it is enforced)
+- Capture pipeline (debounce, sequence dedupe, Excel guard, clipboard session, image build, OCR hand-off) — `Core\CaptureService.cs` + `Core\CaptureHelpers.cs` + `Interop\ExcelGuard.cs` — review only + `CaptureHelpersTests`.
+- Clipboard write outcome/fallback policy — `Core\CaptureHelpers.cs` (`ClipboardWriteRule`) + `Interop\ClipboardFormats.Write.cs` (writer STA, busy/failed, cancellation) + `Interop\PasteInjector.cs` — `CaptureHelpersTests`.
+- Paste orchestration and focus readiness — `Host\ClipHost.Actions.cs` (`PasteAsync`, `WriteClipboardAsync`, `FocusReadyAsync`) — review only + e2e `paste-busy.spec.ts`.
+- Foreground target memory — `Interop\ForegroundWatch.cs` (background validation, `Suggest`/`Target`) + `Core\PasteTargetWindow.cs` — `PasteTargetWindowTests`.
+- Shell visibility/background work — `UI\ShellWindow.xaml.cs` (`ShowShellNative`, `HideShell`) + `UI\ShellWindow.Events.cs` — review only.
+- Toast lifecycle/staleness/placement — `UI\NotificationWindow*.cs` + `Core\ToastLayout.cs` + `Core\ToastEcho` — `ToastEchoTests`, `ToastLayoutTests`.
+- Settings persistence ordering — `Core\ConfigWriter.cs`, `Core\AutostartLane.cs`, `Host\ClipHost.SaveConfig.cs` — `ConfigWriterTests`, `AutostartTests`.
+- Diagnostics/freeze watchdog — `Core\DiagLog.cs` + `Interop\FreezeProbe.cs` — `DiagLogTests`, `FreezeSnapshotTests`.
+- Theme resolution/application — `App.xaml.cs` (`ApplyTheme`, `ResolveTheme`) + `Host\ClipHost.Settings.cs` — `ConfigTests` (resolution) + review only (dictionary swap-on-change).
+- Shared queue policy — `Host\ClipHost.ReadQueue.cs` (lane priority, key replacement) — `ReadQueueTests`.
+
+## Look-up lists (one line per file in docs/ledger/: what it lists and when to search it)
+- `docs/ledger/shared-modules.md` — every reusable piece (name — purpose — location) — search before writing anything new.
+- No `rule-map.md`: the project has no numbered business-rule IDs; rules are named in code comments/tests.
+- No `routes.md`: there are no HTTP/server routes; the only bridge is the WebView2 postMessage switch in `Host\ClipHost.cs`.
+- Kept by hand until a generator exists; generator + staleness check is tracked in Active tech debt.
+
+## Gold-standard examples (kind of change — the best existing example to copy)
+- Raw HWND show/hide without render-thread wait — `UI\NotificationWindow.xaml.cs` (`HideAndReset`, `EnsureHiddenRenderable`), `UI\ShellWindow.xaml.cs` (`ShowShellNative`, `HideShell`).
+- Off-UI-thread clipboard write + bounded retry — `Host\ClipHost.Actions.cs` (`WriteClipboardAsync`) + `Interop\ClipboardFormats.Write.cs` (`OnWriterAsync`).
+- Pure captured rule with unit test — `Core\LargeClipPolicy.cs` + `tests\Clip.Tests\LargeClipPolicyTests.cs`; `Core\CaptureHelpers.cs` + `CaptureHelpersTests.cs`.
+- Bridge read on its own queue/connection — `Host\ClipHost.Read.cs` + `Host\ClipHost.Rows.cs` (`ReadBodyAt`), `Host\ClipHost.Queries.cs` (`OpenRead`).
+- Page regression test — `UI\web\e2e\paste-busy.spec.ts`, `UI\web\e2e\tabcache.spec.ts`.
+
+## Do not build on (code a planned change will replace — what replaces it — when)
+- WPF `Window.Hide()`/`Show()` for shell visibility — replaced by raw `ShowWindow` helpers + `_shown` state — do not reintroduce on the shell hot path.
+- WPF `DataObject` clipboard writes — replaced by raw HGLOBAL writes in `Interop\ClipboardFormats.Write.cs` — do not reintroduce.
+- `ForegroundApp.Force` on the UI thread for hide/paste polling — replaced by `TryActivate` (normal activation) and bounded attach for shell show — do not call Force from polling loops.
+
+## Data (databases, schemas, migrations, how money and dates are stored)
+- SQLite `clip.db` in `Config.DataDir` (`%APPDATA%\<AssemblyName>`); WAL mode; tables `items`, `item_bodies`, `item_formats`, `tabs`, FTS index for search.
+- Writer connection lives on the UI thread inside `ClipboardStore` behind its lock; readers use fresh read-only unpooled connections (`Host\ClipHost.Queries.cs::OpenRead`) so reads never wait on the writer lock and never hold a handle across corruption recovery.
+- Timestamps are stored invariant local strings (`yyyy-MM-ddTHH:mm:ss.fff`) and formatted on the page using the saved 12h/24h choice. Sizes (`SizeBytes`, limits) are bytes/long; no money arithmetic in the product.
+- Config is camelCase JSON in `Config.DataDir\config.json`, written through `ConfigWriter` newest-snapshot-wins; diagnostics log in `logs\diag.log` (15 MB × 3, no clip text).
+
+## State ownership (what lives where)
+- `Config` owns live settings (`Theme` holds resolved light/dark; raw choice lives in `_themeChoice` / saved file). `Autostart.Lane` owns the Startup shortcut truth and its `Known` cache.
+- `ClipboardStore` owns persisted items/tabs; page `items`/`found`/caches mirror it for rendering only.
+- Capture state (`_generation`, `_lastSeq`, debounce) lives on the capture STA thread in `Core\CaptureService.cs`; UI is notified via events.
+- Shell visibility state `_shown` + `_warming` lives in `UI\ShellWindow` and is the only source for hidden timers (`ArmHiddenReset`, `ArmLowMemory`).
+- Paste busy state and landed-check timer live in `Host\ClipHost.Actions.cs` (UI thread); page `pasteInFlight` prevents duplicate Enter.
+- Ephemeral UI state (search text, dialog drafts, hover, selection per tab) lives in `UI\web\src\App.tsx` and its hooks; never persisted unless sent through `saveConfig`.
+- Logs/persistence privacy: diagnostics log timings/counts/format names/window titles only where legacy diagnostics do; never include clip bodies.
+
+## Known conventions (naming, styling, folder structure, tests)
+- Smallest complete diff; reuse sibling patterns; delete replaced code in the same change; never weaken tests; never swallow errors without a one-line why-comment.
+- Use `ConfigureAwait(false)` / `Task.Run` to keep disk/DFS/Win32 waits off the UI thread; bounded waits for non-cancellable Win32 calls; `shortcut:` comments for known limits.
+- Tests: xUnit in `tests\Clip.Tests` links pure Core/Interop files directly (no WPF/WinRT dependencies); page behavior is Playwright e2e on the built `dist/index.html` (`?mock=1000`); visual checks need a fresh sub-agent screenshot pass.
+- Build owner deliverable with `build-release.cmd` → `dist\Clip.exe`; never overwrite a running owner exe or edit `%APPDATA%\Clip`.
+- Do not add animations/loading screens unless asked; loading cues are delayed and state-based.
+
+## Traps (what broke before — how to avoid it)
+- WPF `Window.Hide()` / animation clocks wait on the render thread and froze the UI for seconds — use raw `ShowWindow(SW_HIDE/SW_SHOW)` for shell/toast and frame-gated show for toasts.
+- `AttachThreadInput` binds input queues and hangs on a stuck foreground app — only use on a background thread with a bounded wait; never poll it.
+- `GetClassName`/COM calls on a hung foreground app or Excel block for seconds/minutes — run on background thread/throwaway STA with timeout.
+- Excel delayed clipboard rendering freezes Excel for 10-15 s on any read — guard with `ExcelGuard` before touching clipboard; slice the wait so newer copies cancel it.
+- Repeated `WM_CLIPBOARDUPDATE` for one sequence number restarts debounce/supersedes capture — dedupe with `CaptureSequence`.
+- A busy clipboard must not downgrade rich formats to plain: `Restore` returns `Busy` separately from `Failed`.
+- Autostart Startup-folder shell COM takes 0.5-2.4 s per read — never on UI thread or first-page `init`; reuse `Autostart.Known` when a save does not touch the switch.
+- `UserPreferenceChanged` fires for unrelated OS events — only swap theme dictionaries when resolved light/dark changes.
+- UI-thread `GC.Collect(blocking: true, compacting: true)` pauses input — kick the browser memory target to Low and let the GC run naturally.
+- Playwright cache here uses `chromium-1255`; e2e expects `chromium-1243`/`chromium_headless_shell-1243` — create temporary junctions and remove them with `cmd /c rmdir` (never delete the target).
+- Windows file locks in tests/temp DB cleanup — `SqliteConnection.ClearAllPools()` and best-effort delete.
+
+## Enforcement map (principle — tool or lint rule — command; "review only" when no tool can check it)
+- Compile zero warnings/errors — MSBuild — `dotnet build -c Release`.
+- Unit tests — xUnit — `dotnet test tests\Clip.Tests`.
+- Page types/build/e2e — tsc/Vite/Playwright — `cd UI\web; npm.cmd run typecheck; npm.cmd run build; npm.cmd run e2e`.
+- No whitespace/conflict markers — git — `git diff --check`.
+- No hardcoded colors outside `UI\Themes\*.xaml` — review only (AGENTS gate gap).
+- No TODO/FIXME/stubs/Console.WriteLine — review only (AGENTS gate gap).
+- File-size budget (400 lines; pre-existing overages accepted) — review only.
+- Layering (`UI → Core|Interop`, `Host → Core|Interop`, nothing imports `UI`) — review only (dotnet-only repo; no standing import checker).
+- Duplication / stale refs / EOL — review only per milestone audit (`docs\AUDIT-*.md`).
+- Graph freshness — `code-review-graph build` after edits — run before review.
+
+## Active tech debt
+1. No generator/staleness check for `docs/ledger/shared-modules.md` — owner: next tooling ticket — keep list updated by hand and add a test when generator is introduced.
+2. Standing gate automation gaps for hygiene greps, 12-line duplication scan, architecture import check, stale refs, EOL — owner: tooling ticket — currently review-only each milestone (see AGENTS.md).
+3. Files over the 400-line budget accepted pre-existing: `UI\web\src\App.tsx`, `Host\ClipHost.Actions.cs`, `UI\ChildWindow`-adjacent UI files; split only when touched for clarity, never by layer.
+4. `SaveEditor`, `Delete` undo snapshot and `BeginReOcr` load full bodies/images on the UI thread; no log evidence yet — move to queued worker reads when next touched.
+5. `NotificationWindow.WarmHidden` still calls WPF `Show()` at `ApplicationIdle` on first run; one-time startup cost only — replace with raw warm if a log shows it blocking input.
+
+## Last verified: 2026-12-27

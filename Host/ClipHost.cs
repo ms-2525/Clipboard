@@ -30,11 +30,16 @@ namespace Clip.Host
         readonly string _dbPath;
         readonly long _pinnedTabId;
         readonly ReadQueue _reads;
+        /// <summary>Tabs and counts: tiny reads that must never wait behind a full row page.</summary>
+        readonly ReadQueue _metaReads;
+        /// <summary>Thumb/image/preview blobs: pixels that must never delay list, body or search replies.</summary>
+        readonly ReadQueue _blobReads;
         readonly Func<IntPtr> _returnTarget;
         readonly Action _hide;
         readonly Action _show;
         readonly Action _previewToast;
         readonly Action _exit;
+        readonly Action<string> _notify;
         readonly ModalGate _modals;
 
         const string HostName = "clip.local";
@@ -52,9 +57,10 @@ namespace Clip.Host
         /// <paramref name="previewToast"/> shows the real notification at its real coordinates from Settings.
         /// </summary>
         public ClipHost(WebView2 web, ClipboardStore store, Config cfg, string dbPath,
-            Func<IntPtr> returnTarget, Action hide, Action show, ModalGate modals, Action previewToast = null, Action exit = null)
+            Func<IntPtr> returnTarget, Action hide, Action show, ModalGate modals, Action previewToast = null, Action exit = null, Action<string> notify = null)
         {
             _exit = exit;
+            _notify = notify;
             _web = web;
             _store = store;
             _cfg = cfg;
@@ -67,6 +73,8 @@ namespace Clip.Host
             _dispatcher = web.Dispatcher;
             _pinnedTabId = store.PinnedTabId;
             _reads = new ReadQueue();
+            _metaReads = new ReadQueue("Clip bridge meta reads");
+            _blobReads = new ReadQueue("Clip bridge blob reads");
             LoadSettings();
             _web.CoreWebView2.WebMessageReceived += OnMessage;
         }
@@ -287,30 +295,6 @@ namespace Clip.Host
 
         // ---- store helpers (thread-safe; the reader thread calls them too) ----------------------------------------------------------------
 
-        int Total(long? tabId)
-        {
-            if (!tabId.HasValue)
-            {
-                var (clips, images) = _store.Counts();
-                // The page and the search must agree on scope: main history is the newest ClipboardStore.MainHistoryLimit(MaxItems) rows.
-                return Math.Min(clips + images, ClipboardStore.MainHistoryLimit(_cfg.MaxItems));
-            }
-            foreach (var tab in _store.ListTabs())
-                if (tab.id == tabId.Value) return tab.count;
-            return 0;
-        }
-
-        object Counts()
-        {
-            var (clips, images) = _store.Counts();
-            // `all` is what the list can show (MaxItems clips plus MaxItems images); clips/images stay the raw DB counts.
-            return new { clips, images, all = Math.Min(clips + images, ClipboardStore.MainHistoryLimit(_cfg.MaxItems)) };
-        }
-
-        object Tabs() => _store.ListTabs()
-            .Select(t => new { id = t.id, name = t.name, kind = t.kind, count = t.count })
-            .ToList();
-
         /// <summary>Single-row metadata (getItem only; pages read it on the reader thread). No handle is kept.</summary>
         Dictionary<long, ItemMeta> Meta(List<long> ids) => ReadMetaAt(_dbPath, ids);
 
@@ -369,6 +353,8 @@ namespace Clip.Host
         public void Dispose()
         {
             _reads.Dispose();
+            _metaReads.Dispose();
+            _blobReads.Dispose();
             var core = _web.CoreWebView2;
             if (core != null) core.WebMessageReceived -= OnMessage;
         }

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text.Json;
 using Clip.Core;
 using Clip.Interop;
@@ -27,10 +28,19 @@ namespace Clip.Host
                     {
                         object counts, tabs, config;
                         PageResult page;
-                        // The last known tick (filled at app start); a blocking shell read only when none exists yet.
-                        using (DiagLog.Step("reads", "init: config", 50)) config = configOf(Autostart.Known ?? Autostart.ReadAsync().GetAwaiter().GetResult());
-                        using (DiagLog.Step("reads", "init: counts (incl. store lock wait)", 50)) counts = Counts();
-                        using (DiagLog.Step("reads", "init: tabs (incl. store lock wait)", 50)) tabs = Tabs();
+                        // Never block the first page behind the shell COM shortcut read (0.5-2.4 s at startup):
+                        // use the last known tick, or off until StartupAsync fills it; Settings reads fresh on open.
+                        using (DiagLog.Step("reads", "init: config", 50)) config = configOf(Autostart.Known ?? false);
+                        using (DiagLog.Step("reads", "init: counts + tabs", 50))
+                        {
+                            using var conn = OpenRead(_dbPath);
+                            var (clips, images) = ClipboardStore.ReadCounts(conn);
+                            // `all` is what the list can show (MaxItems clips plus MaxItems images); clips/images stay the raw DB counts.
+                            counts = new { clips, images, all = Math.Min(clips + images, ClipboardStore.MainHistoryLimit(maxItems)) };
+                            tabs = ClipboardStore.ReadTabs(conn)
+                                .Select(t => new { id = t.id, name = t.name, kind = t.kind, count = t.count })
+                                .ToList();
+                        }
                         using (DiagLog.Step("reads", "init: first page (open read connection + rows + tags)", 50))
                             page = ReadPage(_dbPath, _pinnedTabId, maxItems, null, 0, 200, null, 0);
                         return new { counts, tabs, config, items = page.Items };
@@ -39,12 +49,13 @@ namespace Clip.Host
                 }
 
                 // The page asks for both after every capture, exactly when the next capture may hold the store lock.
+                // Read-only connections + their own thread: never the writer lock, never behind a row page.
                 case "counts":
-                    _reads.Post(method, ReadLane.List, () => Finish(id, Counts));
+                    _metaReads.Post(method, ReadLane.List, () => Finish(id, () => CountsOf(_dbPath, maxItems)));
                     return;
 
                 case "listTabs":
-                    _reads.Post(method, ReadLane.List, () => Finish(id, () => ListTabs(_store, _pinnedTabId)));
+                    _metaReads.Post(method, ReadLane.List, () => Finish(id, () => ListTabs(_dbPath, _pinnedTabId)));
                     return;
 
                 case "getItems":
@@ -53,10 +64,10 @@ namespace Clip.Host
                     int offset = Int(p, "offset", 0);
                     int limit = Int(p, "limit", 200);
                     string query = String(p, "query");
-                    // A query's total comes from its hits; an unfiltered page needs one count (store lock: reader thread).
+                    // A query's total comes from its hits; an unfiltered page counts on the same read connection.
                     _reads.Post(method, ReadLane.List, () => Finish(id, () =>
                         ReadPage(_dbPath, _pinnedTabId, maxItems, tabId, offset, limit, query,
-                            string.IsNullOrWhiteSpace(query) ? Total(tabId) : 0)));
+                            string.IsNullOrWhiteSpace(query) ? -1 : 0)));
                     return;
                 }
 
@@ -82,30 +93,20 @@ namespace Clip.Host
                     string db = _dbPath;
                     _reads.Post(method, ReadLane.Body, () => Finish(id, () =>
                     {
-                        string text = ReadTextAt(db, itemId);
-                        if (text == null)
-                        {
-                            // A null body with no rich/image row is a missing row; an image row legitimately
-                            // has null text, so confirm via the image read before refusing.
-                            var (kind, image) = ReadImageAt(db, itemId);
-                            if (kind == null && image == null)
-                            {
-                                var (h2, r2) = ReadRichAt(db, itemId);
-                                if (h2 == null && r2 == null) throw new ArgumentException("That clip no longer exists.");
-                            }
-                        }
-                        var (html, rtf) = ReadRichAt(db, itemId);
+                        // One read connection per row: the old text + rich + meta reads opened three, and a
+                        // scroll full of getItem calls sat in the read queue for 150-200 ms each.
+                        var body = ReadBodyAt(db, itemId);
+                        if (body == null) throw new ArgumentException("That clip no longer exists.");
                         // Word's picture is a temp file named from the HTML. Fold it in on the way
                         // to the page so a clip copied before this build still shows the picture
                         // while that file is there. Capture already stores the folded HTML.
-                        html = HtmlInlineImages.Inline(html);
-                        var meta = ReadMetaAt(db, new List<long> { itemId });
-                        meta.TryGetValue(itemId, out var info);
+                        string html = HtmlInlineImages.Inline(body.Html);
+                        body.Meta.TryGetValue(itemId, out var info);
                         return new
                         {
-                            text,
+                            text = body.Text,
                             html,
-                            rtf,
+                            rtf = body.Rtf,
                             // The addresses behind the words: the row chip and "Copy link address" read these.
                             links = ClipLinks.Extract(html),
                             formats = info?.Formats ?? new List<string>()
@@ -145,7 +146,9 @@ namespace Clip.Host
                 {
                     long itemId = Long(p, "id");
                     string db = _dbPath;
-                    _reads.Post(method, ReadLane.Blob, () => Finish(id, () =>
+                    // Pixels get their own reader thread: a multi-MB blob read or decode must never delay a list,
+                    // body or search reply waiting in the main queue behind it.
+                    _blobReads.Post(method, ReadLane.Blob, () => Finish(id, () =>
                     {
                         byte[] thumb = ReadThumbAt(db, itemId);
                         return thumb == null ? null : Convert.ToBase64String(thumb);
@@ -157,7 +160,7 @@ namespace Clip.Host
                 {
                     long itemId = Long(p, "id");
                     string db = _dbPath;
-                    _reads.Post(method, ReadLane.Blob, () => Finish(id, () =>
+                    _blobReads.Post(method, ReadLane.Blob, () => Finish(id, () =>
                     {
                         var (_, image) = ReadImageAt(db, itemId);
                         return image == null ? null : Convert.ToBase64String(image);
@@ -170,7 +173,7 @@ namespace Clip.Host
                     // The list's picture: a ~520 px copy decoded here once, so a row never pulls a multi-MB PNG.
                     long itemId = Long(p, "id");
                     string db = _dbPath;
-                    _reads.Post(method, ReadLane.Blob, () => Finish(id, () =>
+                    _blobReads.Post(method, ReadLane.Blob, () => Finish(id, () =>
                     {
                         byte[] preview = ReadImagePreviewAt(db, itemId);
                         return preview == null ? null
@@ -179,6 +182,14 @@ namespace Clip.Host
                     return;
                 }
             }
+        }
+
+        static object CountsOf(string dbPath, int maxItems)
+        {
+            using var conn = OpenRead(dbPath);
+            var (clips, images) = ClipboardStore.ReadCounts(conn);
+            // `all` is what the list can show (MaxItems clips plus MaxItems images); clips/images stay the raw DB counts.
+            return new { clips, images, all = Math.Min(clips + images, ClipboardStore.MainHistoryLimit(maxItems)) };
         }
 
         /// <summary>Runs on the read thread: read, classify and serialize there; only the finished string is posted back.</summary>

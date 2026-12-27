@@ -85,12 +85,18 @@ namespace Clip
             catch (UnauthorizedAccessException) { } // same reason: a failed log must never throw
         }
 
+        string _appliedResolvedTheme;
+
         /// <summary>Applies the configured theme and returns the resolved "light"/"dark".</summary>
         string ApplyTheme(string theme)
         {
             theme = ResolveTheme(theme, Registry.GetValue(
                 @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
                 "AppsUseLightTheme", 1));
+            // UserPreferenceChanged fires for display, power, mouse and colour changes too: only swap the
+            // dictionaries when the resolved light/dark actually changed (otherwise every resource re-walks).
+            if (theme == _appliedResolvedTheme) return theme;
+            _appliedResolvedTheme = theme;
             var name = theme == "light" ? "Light" : "Dark";
             Resources.MergedDictionaries[0] =
                 new ResourceDictionary { Source = new Uri($"pack://application:,,,/UI/Themes/{name}.xaml") };

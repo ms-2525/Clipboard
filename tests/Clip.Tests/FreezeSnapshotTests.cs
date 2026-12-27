@@ -23,5 +23,15 @@ namespace Clip.Tests
             Assert.False(DiagLog.SnapshotTooSlow(59999));
             Assert.True(DiagLog.SnapshotTooSlow(DiagLog.SnapshotTooLongMs));
         }
+
+        [Theory]
+        [InlineData(false, true, 5000, true)]
+        [InlineData(false, true, 4999, false)]
+        [InlineData(true, true, 5000, false)]   // a failed or slow attempt must not retry on the next freeze
+        [InlineData(false, false, 5000, false)] // no probe, no dump
+        public void ShouldSnapshot_OneAttemptPerRun(bool attempted, bool hasProbe, long blockedMs, bool snapshot)
+        {
+            Assert.Equal(snapshot, DiagLog.ShouldSnapshot(attempted, hasProbe, blockedMs));
+        }
     }
 }

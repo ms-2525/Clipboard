@@ -25,11 +25,15 @@ namespace Clip.Core
         const int PausedGapMs = 1500;         // this thread waits 100 ms at a time: a longer gap means the whole app was paused
         const string DumpName = "freeze.dmp"; // overwritten, never accumulates
 
-        /// <summary>A dump this slow spanned sleep. It must not count as the one snapshot.</summary>
+        /// <summary>A dump this slow spanned sleep or a stuck writer, not the freeze; the file is discarded.</summary>
         internal static bool SnapshotTooSlow(long dumpMs) => dumpMs >= SnapshotTooLongMs;
 
-        /// <summary>Only a dump that succeeded and finished in time consumes the one snapshot.</summary>
+        /// <summary>Keep the dump file only when the write succeeded and finished in time.</summary>
         internal static bool KeepSnapshot(bool ok, long dumpMs) => ok && !SnapshotTooSlow(dumpMs);
+
+        /// <summary>One dump attempt per run: a failed or slow attempt must never repeat and freeze the app again.</summary>
+        internal static bool ShouldSnapshot(bool attempted, bool hasProbe, long blockedMs) =>
+            !attempted && hasProbe && blockedMs >= SnapshotAfterMs;
 
         static readonly ConcurrentQueue<string> Queue = new ConcurrentQueue<string>();
         static readonly AutoResetEvent Wake = new AutoResetEvent(false);
@@ -45,7 +49,7 @@ namespace Clip.Core
         /// <summary>The explicit <see cref="Step"/> label on the UI thread, if any; a freeze line names it first.</summary>
         static volatile string _uiActivity;
         static IFreezeProbe _probe;
-        static bool _snapshotTaken; // one dump per app run, across on/off switches
+        static bool _snapshotAttempted; // one dump attempt per app run, across on/off switches
 
         /// <summary>The dispatcher operation running on the UI thread (set by the probe's dispatcher hooks); null between operations.</summary>
         public static volatile string UiOperation;
@@ -126,6 +130,10 @@ namespace Clip.Core
         /// <summary>Milliseconds since a <see cref="Stopwatch.GetTimestamp"/> value, rounded for the log.</summary>
         public static long Ms(long startTimestamp) => (long)Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds;
 
+        /// <summary>Blocked time from a ping posted at <paramref name="postedAt"/> to the UI answer; never negative.</summary>
+        internal static long BlockedMs(long postedAt, long answeredAt) =>
+            answeredAt <= postedAt ? 0 : (long)Stopwatch.GetElapsedTime(postedAt, answeredAt).TotalMilliseconds;
+
         /// <summary>
         /// Times a block: <c>using var _ = DiagLog.Step("toast", "show", 0);</c>. On the UI thread it also names the
         /// activity the freeze watchdog reports. Logs when the block took at least <paramref name="logOverMs"/>.
@@ -190,6 +198,9 @@ namespace Clip.Core
             // The UI thread stamps its own answer: the blocked time stays exact even while this thread was busy writing a dump.
             try { _pingUi(() => { answeredAt = Stopwatch.GetTimestamp(); answered.Set(); }); }
             catch (Exception) { return false; } // dispatcher shut down: nothing left to watch
+            // Measure from when the ping was posted: a watchdog preempted before BeginInvoke is not a UI freeze.
+            start = Stopwatch.GetTimestamp();
+            if (answeredAt != 0 && answeredAt <= start) return true; // answered while the ping was being posted
             if (answered.Wait(FreezeLogMs)) return true;
             string during = UiActivity();
             long nextReport = 2000, lastLook = start;
@@ -207,9 +218,10 @@ namespace Clip.Core
                 lastLook = Stopwatch.GetTimestamp();
                 if (done) break;
                 if (generation != _generation) return false;
-                if (!dumped && !_snapshotTaken && _probe != null && Ms(start) >= SnapshotAfterMs)
+                if (!dumped && ShouldSnapshot(_snapshotAttempted, _probe != null, Ms(start)))
                 {
                     dumped = true;
+                    _snapshotAttempted = true; // mark before the slow call: one attempt per run, even if it hangs or fails
                     string dump = Path.Combine(Folder, DumpName), now = UiActivity();
                     bool ok = false;
                     string result;
@@ -219,7 +231,6 @@ namespace Clip.Core
                     long dumpMs = Ms(dumpStart);
                     if (SnapshotTooSlow(dumpMs))
                     {
-                        _snapshotTaken = false;
                         try { File.Delete(dump); }
                         catch (IOException) { } // the dump file can still be locked by the writer
                         catch (UnauthorizedAccessException) { } // same: a locked dump must not stop the watchdog
@@ -227,8 +238,7 @@ namespace Clip.Core
                     }
                     else
                     {
-                        if (KeepSnapshot(ok, dumpMs)) _snapshotTaken = true;
-                        Write("FREEZE", ok ? $"snapshot written: {dump}, {result} (during {now})" : $"snapshot failed: {result}");
+                        Write("FREEZE", KeepSnapshot(ok, dumpMs) ? $"snapshot written: {dump}, {result} (during {now})" : $"snapshot failed: {result}");
                     }
                     if (generation != _generation) DeleteDumps(Folder, _ => true); // switched off while it was being written
                     lastLook = Stopwatch.GetTimestamp(); // the dump's own seconds are not a pause
@@ -238,7 +248,7 @@ namespace Clip.Core
                 Write("FREEZE", $"UI thread still frozen after {Ms(start)} ms (during {during}, now {UiActivity()}){Context(faults)}");
                 nextReport += 2000;
             }
-            long blocked = (long)Stopwatch.GetElapsedTime(start, answeredAt).TotalMilliseconds;
+            long blocked = BlockedMs(start, answeredAt);
             Write("FREEZE", $"UI thread blocked {blocked} ms (during {during}){Context(faults)}");
             return true;
         }

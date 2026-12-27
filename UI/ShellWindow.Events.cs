@@ -28,6 +28,8 @@ namespace Clip.UI
         IntPtr _foregroundBeforeWarm;
         bool _pageReady;
         bool _allowClose;
+        /// <summary>True while ShowShell activates: a transient Deactivated during Show must not hide the popup.</summary>
+        bool _showing;
         // The window's designed DIP size, captured from XAML before any per-monitor clamp overwrites Width/Height.
         double _desiredWidth;
         double _desiredHeight;
@@ -51,7 +53,7 @@ namespace Clip.UI
                 _resetWhileHidden.Tick += (s, e) =>
                 {
                     _resetWhileHidden.Stop();
-                    if (IsVisible || _warming || !_pageReady) return;
+                    if (_shown || _warming || !_pageReady) return;
                     _resetSentWhileHidden = true;
                     DiagLog.Write("shell", $"hidden {ResetIdleSeconds:0} s: reset to Inbox sent while hidden");
                     Emit("reset", new { });
@@ -75,22 +77,15 @@ namespace Clip.UI
                 _lowMemoryWhileHidden.Tick += (s, e) =>
                 {
                     _lowMemoryWhileHidden.Stop();
-                    if (IsVisible || _warming || Web.CoreWebView2 == null) return;
-                    // Each half timed on its own: a freeze log then says whether the browser call or the GC held the UI thread.
+                    if (_shown || _warming || Web.CoreWebView2 == null) return;
+                    // No forced compacting GC here: it blocked the UI dispatcher (up to 247 ms in the log);
+                    // the runtime reclaims the large-object heap on its own once the browser lets go.
                     long workingSet = Environment.WorkingSet;
                     int webProcess = (int)Web.CoreWebView2.BrowserProcessId;
                     using (DiagLog.Step("shell", "low memory: browser target set to low", 0))
                         Web.CoreWebView2.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Low;
-                    // Multi-MB bodies read for a paste or preview sit in the large-object heap until a full,
-                    // compacting collection; hidden and idle is the one time that pause costs nothing.
-                    long before = GC.GetTotalMemory(false);
-                    using (DiagLog.Step("shell", "low memory: full compacting GC", 0))
-                    {
-                        System.Runtime.GCSettings.LargeObjectHeapCompactionMode = System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
-                        GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
-                    }
-                    DiagLog.Write("shell", $"hidden {LowMemoryAfterSeconds:0} s: .NET heap {before >> 20} -> {GC.GetTotalMemory(false) >> 20} MB, " +
-                        $"working set {workingSet >> 20} -> {Environment.WorkingSet >> 20} MB, browser {BrowserWorkingSet(webProcess)}");
+                    DiagLog.Write("shell", $"hidden {LowMemoryAfterSeconds:0} s: .NET heap {GC.GetTotalMemory(false) >> 20} MB, " +
+                        $"working set {workingSet >> 20} MB, browser {BrowserWorkingSet(webProcess)}");
                 };
             }
             _lowMemoryWhileHidden.Stop();
@@ -103,9 +98,11 @@ namespace Clip.UI
             var web = Web.CoreWebView2;
             if (web != null && web.MemoryUsageTargetLevel != CoreWebView2MemoryUsageTargetLevel.Normal)
             {
-                DiagLog.Write("shell", $"browser working set {BrowserWorkingSet((int)web.BrowserProcessId)} while the window was hidden");
-                using (DiagLog.Step("shell", "browser memory target back to normal", 0))
+                using (DiagLog.Step("shell", "browser memory target back to normal", 30))
                     web.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Normal;
+                // Reading another process's counters took 28-60 ms on the UI thread under load; log it off the show path.
+                int pid = (int)web.BrowserProcessId;
+                _ = Task.Run(() => DiagLog.Write("shell", $"browser working set {BrowserWorkingSet(pid)} while the window was hidden"));
             }
         }
         readonly List<string> _hotkeyFailures = new List<string>();
@@ -144,11 +141,11 @@ namespace Clip.UI
 
         internal void Toggle()
         {
-            DiagLog.Write("shell", $"open hotkey/tray: {(IsVisible && !_warming ? "close" : "open")}");
+            DiagLog.Write("shell", $"open hotkey/tray: {(_shown && !_warming ? "close" : "open")}");
             // While warming, the window is already "visible" at zero opacity: hiding it would look like a
             // dead hotkey. A demand show always ends the warm state first.
             if (_warming) { ShowShell(); return; }
-            if (IsVisible) HideShell();
+            if (_shown) HideShell();
             else ShowShell();
         }
 
@@ -159,14 +156,27 @@ namespace Clip.UI
 
         void ShowShell(bool allowReset = true)
         {
+            _showing = true;
+            try
+            {
+                ShowShellCore(allowReset);
+            }
+            finally
+            {
+                _showing = false;
+            }
+        }
+
+        void ShowShellCore(bool allowReset)
+        {
             using var step = DiagLog.Step("shell", "show", 0);
             long shown = Stopwatch.GetTimestamp();
             // Only a real hidden->shown transition can reset; re-showing while already
             // visible must keep the list exactly where it is.
             // A parked warm window reports visible while sitting offscreen: a demand show
             // during warming is a real hidden->shown transition, not a no-op.
-            bool wasHidden = !IsVisible || _warming;
-            RestoreNormalMemory();
+            bool wasHidden = !_shown || _warming;
+            using (DiagLog.Step("shell", "show: restore memory", 30)) RestoreNormalMemory();
             if (_warming)
             {
                 // A demanded show owns the foreground: EndWarm must not hand it back below.
@@ -178,17 +188,18 @@ namespace Clip.UI
             // A fresh open lands centered on the monitor of the window the user is working in — not the
             // monitor the cursor happens to be on, and never straddling two DIP scales. Placed while hidden
             // so no frame flashes at the previous position.
-            if (wasHidden) PlaceOnActiveMonitor();
-            if (wasHidden) Show();
-            Activate();
-            // Activate() alone is refused while another app owns the foreground, and the page then never sees
-            // a key. The explicit attach is what makes the first arrow, letter or Enter land. One immediate
-            // second try: a first attach that races the old app's own activation is the miss that left the
-            // first keys going to the old app.
-            bool owned = ForegroundApp.Force(_shellHwnd) || ForegroundApp.Force(_shellHwnd);
+            if (wasHidden) using (DiagLog.Step("shell", "show: place", 30)) PlaceOnActiveMonitor();
+            if (wasHidden) using (DiagLog.Step("shell", "show: show window", 30)) ShowShellNative();
+            // Show() already activates when Windows allows it; an extra Activate() only duplicated that call.
+            // ForegroundApp.Force is refused while another app owns the foreground, and the page then never
+            // sees a key. The explicit attach is what makes the first arrow, letter or Enter land. One
+            // immediate second try: a first attach that races the old app's own activation is the miss that
+            // left the first keys going to the old app.
+            bool owned;
+            using (DiagLog.Step("shell", "show: take foreground", 30)) owned = ForegroundApp.Force(_shellHwnd) || ForegroundApp.Force(_shellHwnd);
             // A window activation does not hand the keyboard to the WebView; without this, the page's
             // key matrix (Enter to paste, typing to search) is dead until the user clicks inside.
-            Web.Focus();
+            using (DiagLog.Step("shell", "show: web focus", 30)) Web.Focus();
             DiagLog.Write("shell", $"keyboard owned={owned} {DiagLog.Ms(shown)} ms after the show began");
 
             // A slow reopen lands back on the 1st row. The shell times this, not the page:
@@ -239,17 +250,17 @@ namespace Clip.UI
         void EndWarm()
         {
             if (!_warming) return;
-            _warming = false;
-            // The warm window is invisible and was never demanded: if it somehow owns the
-            // foreground (console-launched cold start), hand focus back where it was.
+            // The warm window is invisible and was never demanded: raw-hide it while still in the warm state
+            // (HideShell uses that state to run), then restore the real show settings.
             IntPtr before = _foregroundBeforeWarm;
             _foregroundBeforeWarm = IntPtr.Zero;
             HideShell();
+            _warming = false;
             Opacity = 1;
             ShowActivated = true;
             if (before != IntPtr.Zero && before != _shellHwnd &&
                 NativeMethods.GetForegroundWindow() == _shellHwnd && NativeMethods.IsWindow(before))
-                ForegroundApp.Force(before);
+                ForegroundApp.TryActivate(before);
             Ready?.Invoke();
         }
 

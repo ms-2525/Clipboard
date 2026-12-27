@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using Clip.Core;
@@ -19,10 +20,10 @@ namespace Clip.Interop
         internal const string PasteBlockedError = "Windows blocked the paste into that app. Click into its text area and try again.";
 
         /// <summary>
-        /// Puts the item on the clipboard, fully committed (raw HGLOBALs or a flushed DataObject: no delayed
-        /// rendering), and returns the clipboard sequence number of that write. Images as real CF_DIB + PNG, else
-        /// all original formats, else text/rich text by kind. Throws <see cref="ClipboardWriteError"/> when the
-        /// write did not land. <paramref name="dib"/> is an optional pre-built CF_DIB so the decode can run off the UI thread.
+        /// Puts the item on the clipboard as committed raw HGLOBALs (no delayed rendering, no OLE DataObject
+        /// wrapper) and returns the clipboard sequence number of that write. Images as "PNG" + CF_DIB, else all
+        /// original formats, else text/rich text by kind. Throws <see cref="ClipboardWriteError"/> when the write
+        /// did not land. <paramref name="dib"/> is an optional pre-built CF_DIB so the decode can run off the UI thread.
         /// </summary>
         public static uint WriteClipboard(ClipboardItem item, bool plain, byte[] dib = null, bool captureBack = false)
         {
@@ -34,30 +35,38 @@ namespace Clip.Interop
                 // Caller is expected to have loaded the full image blob (ClipboardStore.GetImage) onto the item.
                 // captureBack leaves the privacy opt-out off so Clip stores this write as a new image clip.
                 if (item.Image is not { Length: > 0 }) throw new InvalidOperationException(ClipboardWriteError);
-                return Written(SetImageClipboard(item.Image, dib ?? BuildDib(item.Image), !captureBack));
+                return Written(ClipboardFormats.WriteImage(item.Image, dib ?? BuildDib(item.Image), !captureBack));
             }
 
             if (item?.Formats != null && item.Formats.Count > 0)
-                return Written(ClipboardFormats.Restore(item.Formats)); // round-trips every format; per-app cases never needed
+            {
+                // Round-trip every format; only a format failure may fall back to plain text. A busy clipboard
+                // must throw so the caller's retry loop writes the rich formats again, never a plain downgrade.
+                var state = ClipboardFormats.Restore(item.Formats);
+                if (ClipboardWriteRule.FallBackToText(state) && !string.IsNullOrEmpty(item.Text))
+                    state = ClipboardFormats.WriteText(item.Text);
+                return Written(state);
+            }
 
             if (item != null && (!string.IsNullOrEmpty(item.Html) || !string.IsNullOrEmpty(item.Rtf)))
             {
-                var data = new System.Windows.DataObject();
-                data.SetData(System.Windows.DataFormats.UnicodeText, item.Text ?? string.Empty);
-                if (!string.IsNullOrEmpty(item.Rtf)) data.SetData(System.Windows.DataFormats.Rtf, item.Rtf);
-                if (!string.IsNullOrEmpty(item.Html)) data.SetData(System.Windows.DataFormats.Html, item.Html);
-                ClipboardFormats.MarkPrivate(data);
-                return Written(ClipboardFormats.Write(() => System.Windows.Clipboard.SetDataObject(data, true),
-                    System.Windows.DataFormats.UnicodeText));
+                // Rich text without a captured format set: raw HTML/RTF text plus the plain text plane.
+                var formats = new List<(string fmt, byte[] bytes)>();
+                if (!string.IsNullOrEmpty(item.Rtf)) formats.Add(("Rich Text Format", Encoding.ASCII.GetBytes(item.Rtf)));
+                if (!string.IsNullOrEmpty(item.Html)) formats.Add(("HTML Format", Encoding.UTF8.GetBytes(item.Html)));
+                byte[] textBytes = Encoding.Unicode.GetBytes(item.Text ?? string.Empty);
+                if (textBytes.Length == 0) textBytes = new byte[2]; // empty text still offers a valid NUL-terminated CF_UNICODETEXT
+                formats.Add(("UnicodeText", textBytes));
+                return Written(ClipboardFormats.Restore(formats));
             }
 
             return Written(ClipboardFormats.WriteText(item?.Text ?? string.Empty));
         }
 
         /// <summary>Refuses when the write did not land: injecting then would paste whatever the clipboard held before.</summary>
-        static uint Written(bool wrote)
+        static uint Written(ClipboardWriteState state)
         {
-            if (!wrote) throw new InvalidOperationException(ClipboardWriteError);
+            if (!ClipboardWriteRule.Succeeded(state)) throw new InvalidOperationException(ClipboardWriteError);
             return NativeMethods.GetClipboardSequenceNumber();
         }
 
@@ -66,21 +75,6 @@ namespace Clip.Interop
         {
             WriteClipboard(item, plain: true);
             return SendPaste();
-        }
-
-        /// <summary>
-        /// CF_DIB first (24-bpp, bottom-up, flattened on white — what Office/Paint/Win+V consume), then the stored
-        /// PNG verbatim so editors that explicitly ask for PNG still see the alpha channel.
-        /// </summary>
-        internal static bool SetImageClipboard(byte[] png) => SetImageClipboard(png, BuildDib(png));
-
-        internal static bool SetImageClipboard(byte[] png, byte[] dib, bool markPrivate = true)
-        {
-            var data = new System.Windows.DataObject();
-            if (dib != null) data.SetData(System.Windows.DataFormats.Dib, new MemoryStream(dib));
-            data.SetData(ClipboardFormats.PngFormat, new MemoryStream(png));
-            if (markPrivate) ClipboardFormats.MarkPrivate(data);
-            return ClipboardFormats.Write(() => System.Windows.Clipboard.SetDataObject(data, true), ClipboardFormats.PngFormat);
         }
 
         /// <summary>BITMAPINFOHEADER(40) + 24-bpp BGR rows, 4-byte stride, bottom-up, alpha composited over white.</summary>

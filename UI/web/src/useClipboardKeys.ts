@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 import type { ClipItem } from './host'
 import { afterPaint, diag, elapsed } from './diag'
 
@@ -43,12 +43,18 @@ export interface KeyActions {
  * only typing is left to the search box, and only when what is typed is text.
  */
 export function useClipboardKeys(actions: KeyActions) {
-  const { enabled, rows, selectedId, search, searchRef } = actions
+  // Latest actions in a ref so the window listener mounts once per `enabled` state instead of
+  // tearing down and re-adding on every render (arrow presses re-render the list).
+  const latest = useRef(actions)
+  latest.current = actions
+  const { enabled } = actions
 
   useEffect(() => {
     if (!enabled) return
 
     const handle = (event: KeyboardEvent) => {
+      const current = latest.current
+      const { rows, selectedId, search, searchRef } = current
       // An IME owns the keystroke that is composing a character; never act on half of it.
       if (event.isComposing || event.keyCode === 229) return
 
@@ -76,18 +82,18 @@ export function useClipboardKeys(actions: KeyActions) {
           const clip = rows[Number(key) - 1]
           if (clip) {
             take()
-            actions.onPaste(clip, false)
+            current.onPaste(clip, false)
           }
           return
         }
         if (!event.shiftKey && (key === 'ArrowUp' || key === 'ArrowDown')) {
           take()
-          actions.onSection(key === 'ArrowDown' ? 1 : -1)
+          current.onSection(key === 'ArrowDown' ? 1 : -1)
           return
         }
         if (event.shiftKey && (key === 'ArrowLeft' || key === 'ArrowRight')) {
           take()
-          actions.onMoveTab(key === 'ArrowRight' ? 1 : -1)
+          current.onMoveTab(key === 'ArrowRight' ? 1 : -1)
           return
         }
         // Ctrl+Tab cycles tabs like Left/Right, from anywhere — including the search
@@ -95,32 +101,32 @@ export function useClipboardKeys(actions: KeyActions) {
         // Plain Tab is untouched: it still moves focus and picks a tag suggestion.
         if (key === 'Tab') {
           take()
-          actions.onTab(event.shiftKey ? -1 : 1)
+          current.onTab(event.shiftKey ? -1 : 1)
           return
         }
         if (lower === 'f' || lower === 'k') {
           take()
-          actions.onSearchFocus()
+          current.onSearchFocus()
           return
         }
         if (event.shiftKey && lower === 'v') {
           if (selected) {
             take()
-            actions.onPaste(selected, true)
+            current.onPaste(selected, true)
           }
           return
         }
         if (lower === 'p') {
           if (selected) {
             take()
-            actions.onPin()
+            current.onPin()
           }
           return
         }
         if (lower === 'm') {
           if (selected) {
             take()
-            actions.onMove()
+            current.onMove()
           }
           return
         }
@@ -129,7 +135,7 @@ export function useClipboardKeys(actions: KeyActions) {
         if (lower === 't' && (!typing || search.trim() === '')) {
           if (selected) {
             take()
-            actions.onTagPicker()
+            current.onTagPicker()
           }
           return
         }
@@ -139,27 +145,27 @@ export function useClipboardKeys(actions: KeyActions) {
           const copyingSearchText = typing && search.trim() !== ''
           if (!copyingSearchText && selected) {
             take()
-            actions.onCopyHide(selected)
+            current.onCopyHide(selected)
           }
           return
         }
         // Ctrl+Z belongs to the search field while it owns the caret: undo the typing, not a delete.
         if (lower === 'z' && !typing) {
           take()
-          actions.onRestore()
+          current.onRestore()
           return
         }
         if (lower === 'o') {
           if (selected) {
             take()
-            actions.onOpenDefault()
+            current.onOpenDefault()
           }
           return
         }
         if (lower === 'i') {
           if (selected) {
             take()
-            actions.onInfo()
+            current.onInfo()
           }
           return
         }
@@ -183,32 +189,32 @@ export function useClipboardKeys(actions: KeyActions) {
         // Shift+Up/Down grows the range for a multi-delete; the caret keeps its search-box meaning.
         if (!typing && event.shiftKey && (key === 'ArrowDown' || key === 'ArrowUp')) {
           take()
-          actions.onRangeExtend(key === 'ArrowDown' ? 1 : -1)
+          current.onRangeExtend(key === 'ArrowDown' ? 1 : -1)
           return
         }
         if (key === 'ArrowDown') {
           take()
-          actions.onSelect(rows[Math.min(at + 1, rows.length - 1)].id)
+          current.onSelect(rows[Math.min(at + 1, rows.length - 1)].id)
           return
         }
         if (key === 'ArrowUp') {
           take()
-          actions.onSelect(rows[Math.max(at - 1, 0)].id)
+          current.onSelect(rows[Math.max(at - 1, 0)].id)
           return
         }
         if (key === 'Home') {
           take()
-          actions.onSelect(rows[0].id)
+          current.onSelect(rows[0].id)
           return
         }
         if (key === 'End') {
           take()
-          actions.onSelect(rows[rows.length - 1].id)
+          current.onSelect(rows[rows.length - 1].id)
           return
         }
         if (key === 'PageDown' || key === 'PageUp') {
           take()
-          actions.onPage(key === 'PageDown' ? 1 : -1)
+          current.onPage(key === 'PageDown' ? 1 : -1)
           return
         }
       }
@@ -216,7 +222,7 @@ export function useClipboardKeys(actions: KeyActions) {
       // Left/Right change tab. A text field returned above, so the caret is never stolen.
       if (key === 'ArrowLeft' || key === 'ArrowRight') {
         take()
-        actions.onTab(key === 'ArrowRight' ? 1 : -1)
+        current.onTab(key === 'ArrowRight' ? 1 : -1)
         return
       }
 
@@ -224,8 +230,8 @@ export function useClipboardKeys(actions: KeyActions) {
       // must not swallow it, or the popup could not be dismissed from the keyboard.
       if (key === 'Escape') {
         take()
-        if (search) actions.onSearch('')
-        else actions.onHide()
+        if (search) current.onSearch('')
+        else current.onHide()
         return
       }
 
@@ -233,7 +239,7 @@ export function useClipboardKeys(actions: KeyActions) {
       if (key === 'F2') {
         if (selected) {
           take()
-          actions.onEdit()
+          current.onEdit()
         }
         return
       }
@@ -242,7 +248,7 @@ export function useClipboardKeys(actions: KeyActions) {
       if (key === 'Delete') {
         if (selected) {
           take()
-          actions.onDelete()
+          current.onDelete()
         }
         return
       }
@@ -251,8 +257,8 @@ export function useClipboardKeys(actions: KeyActions) {
       // usable the instant it appears. Space and the digit paste keys are the only exceptions.
       if (key.length === 1 && key !== ' ') {
         take()
-        actions.onSearchFocus()
-        actions.onSearch(search + key)
+        current.onSearchFocus()
+        current.onSearch(search + key)
         return
       }
 
@@ -261,7 +267,7 @@ export function useClipboardKeys(actions: KeyActions) {
 
       if (key === 'Enter' && selected) {
         take()
-        actions.onPaste(selected, false)
+        current.onPaste(selected, false)
       }
     }
 
@@ -278,5 +284,5 @@ export function useClipboardKeys(actions: KeyActions) {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [enabled, rows, selectedId, search, searchRef, actions])
+  }, [enabled])
 }

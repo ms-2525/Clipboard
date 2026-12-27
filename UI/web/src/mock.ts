@@ -212,7 +212,10 @@ export function createMockHost(): Host {
     /** e2e: hold every paste reply this long, like Word keeping the clipboard. */
     __mockPasteDelayMs?: number
     /** e2e: answer paste with this reply instead of the default refusal. */
-    __mockPasteReply?: { pasted: boolean; code?: string; error?: string }
+    __mockPasteReply?: { pasted: boolean; code?: string; onClipboard?: boolean; error?: string }
+    /** e2e: hold getItems / search replies this long to observe the loading cues. */
+    __mockItemsDelayMs?: number
+    __mockSearchDelayMs?: number
   }
   counter.__mockGetItemCalls = 0
   counter.__mockGetItemIds = []
@@ -281,7 +284,8 @@ export function createMockHost(): Host {
     if (detail?.event) emit({ event: detail.event, data: detail.data })
   })
 
-  const wait = <T,>(value: T) => new Promise<T>((resolve) => window.setTimeout(() => resolve(value), 25))
+  const waitFor = <T,>(value: T, ms = 25) => new Promise<T>((resolve) => window.setTimeout(() => resolve(value), ms))
+  const wait = <T,>(value: T) => waitFor(value)
   const theme = new URLSearchParams(window.location.search).get('theme') === 'dark' ? 'dark' : 'light'
   // The mock keeps one settings object so the dialog behaves in a browser exactly as it does in WebView2.
   let settings = toSettings({ theme, themeChoice: theme, timeFormat: '24h', maxItems: 1000, hotkey: 'Alt+V' })
@@ -373,11 +377,11 @@ export function createMockHost(): Host {
           clip.app.toLowerCase().includes(needle)
         )
       })
-      return wait(rows.slice(offset, offset + Math.min(limit, tabId === null ? settings.maxItems : limit)))
+      return waitFor(rows.slice(offset, offset + Math.min(limit, tabId === null ? settings.maxItems : limit)), counter.__mockItemsDelayMs ?? 25)
     },
     search: async ({ query, tabId = null, limit = 500 }: ItemsQuery & { query: string }) => {
       const result = match(query, tabId)
-      return wait({ ...result, items: result.items.slice(0, limit) })
+      return waitFor({ ...result, items: result.items.slice(0, limit) }, counter.__mockSearchDelayMs ?? 25)
     },
     getItem: async (id: number) => {
       counter.__mockGetItemCalls = (counter.__mockGetItemCalls ?? 0) + 1

@@ -31,10 +31,12 @@ namespace Clip.Host
             }
             _ = Task.Run(async () =>
             {
+                ClipboardPriority.BeginWrite();
                 try
                 {
                     var item = new ClipboardItem { Kind = "text", Text = text };
                     uint seq = await WriteClipboardAsync(item, true, null, "copyText", CaptureRetry.LockBackoffMs);
+                    // Suppression is set before priority drops, so a deferred capture never stores our own write.
                     SuppressCapture?.Invoke(seq);
                     OnUi(() => Reply(Ok(id, new { copied = true })));
                 }
@@ -43,6 +45,7 @@ namespace Clip.Host
                     DiagLog.Write("copyText", "FAILED: " + ex.Message);
                     OnUi(() => Reply(Ok(id, new { copied = false, error = PasteInjector.ClipboardWriteError })));
                 }
+                finally { ClipboardPriority.EndWrite(); }
             });
         }
 

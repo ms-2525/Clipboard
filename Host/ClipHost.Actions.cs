@@ -150,6 +150,7 @@ namespace Clip.Host
                 Reply(Ok(id, new { pasted = false, code = "busy", error = "The previous paste is still running." }));
                 return;
             }
+            StopLandedCheck(); // a new paste owns the focus/clipboard checks now
             _pasteBusy = true;
             // Sampled now, while the shell still owns the foreground: this is the app Enter pastes into.
             _ = PasteAsync(id, clipId, plain, _returnTarget(), _dbPath, begun);
@@ -161,13 +162,18 @@ namespace Clip.Host
         async Task PasteAsync(string id, long clipId, bool plain, IntPtr target, string db, long begun)
         {
             bool onClipboard = false;
+            bool hid = false;
             void Fail(string message)
             {
                 DiagLog.Write("paste", $"FAILED ({DiagLog.Ms(begun)} ms since Enter): {message}");
-                _show(); // a toast on a hidden page is invisible; a click-away may have hidden it before our own _hide
-                Reply(Ok(id, new { pasted = false, error = message }));
+                // After our own hide the shell's page toast is invisible: use the non-activating notification so the
+                // target app keeps focus and the owner can just press Ctrl+V. Otherwise bring the shell back.
+                if (hid && _notify != null) _notify(message);
+                else _show();
+                Reply(Ok(id, new { pasted = false, error = message, onClipboard }));
             }
 
+            ClipboardPriority.BeginWrite(); // capture yields the clipboard instead of holding it through a slow Excel render
             try
             {
                 // The read (and an image's DIB decode) of a 25,000-row table or a photo runs off the UI thread.
@@ -182,7 +188,7 @@ namespace Clip.Host
                 DiagLog.Write("paste", $"start id {item.Id} {item.Kind}{(plain ? " (plain)" : "")}, {item.SizeBytes:N0} bytes, " +
                     $"{item.Formats?.Count ?? 0} formats -> target {Describe(target)}; read {DiagLog.Ms(begun)} ms");
 
-                uint seq = await WriteClipboardAsync(item, plain, dib, "paste", ClipboardFormats.RetryDelaysMs);
+                uint seq = await WriteClipboardAsync(item, plain, dib, "paste", CaptureRetry.LockBackoffMs);
                 onClipboard = true;
                 SuppressCapture?.Invoke(seq);
                 DiagLog.Write("paste", $"clipboard written (sequence {seq}) {DiagLog.Ms(begun)} ms since Enter");
@@ -191,6 +197,7 @@ namespace Clip.Host
                 if (BlockedByElevation(target)) { Fail(ElevatedPasteError); return; }
 
                 _hide();
+                hid = true;
                 if (!await ModifiersReleasedAsync(ModifierReleaseBudgetMs))
                     DiagLog.Write("paste", "a modifier is still held after " + ModifierReleaseBudgetMs + " ms: its key-up goes with the chord");
                 if (!await FocusReadyAsync(target, FocusBudgetMs))
@@ -203,39 +210,52 @@ namespace Clip.Host
                 DiagLog.Write("paste", $"Ctrl+V sent: {DiagLog.Ms(begun)} ms since Enter");
                 TouchAndNotify(item.Id);
                 Reply(Ok(id, new { pasted = true }));
-                CheckPasteLanded(target, seq);
+                // A reply already went out: a failed diagnostics timer must never turn it into a second failure reply.
+                try { CheckPasteLanded(target, seq); }
+                catch (Exception checkEx) { DiagLog.Write("paste", $"landed check skipped: {checkEx.GetType().Name}"); }
             }
             catch (Exception ex)
             {
                 // SendInput's own refusal carries a precise message; anything else is named by its type in the log.
                 DiagLog.Write("paste", $"EXCEPTION {ex.GetType().Name}: {ex.Message}");
-                Fail(ex is InvalidOperationException ? ex.Message + (onClipboard ? OnClipboardNote : "") : PasteInjector.ClipboardWriteError);
+                string reason = ex is InvalidOperationException ? ex.Message : PasteInjector.ClipboardWriteError;
+                Fail(reason + (onClipboard && !reason.Contains("on the clipboard") ? OnClipboardNote : ""));
             }
-            finally { _pasteBusy = false; }
+            finally
+            {
+                ClipboardPriority.EndWrite();
+                _pasteBusy = false;
+            }
         }
 
         /// <summary>
         /// Writes the clip, waiting out a busy clipboard instead of failing on it (Excel renders for a while with our
-        /// own capture snapshot holding it open). The probe and the write both run on the clipboard writer STA, so
-        /// WPF's own sleeping retry never blocks the UI thread; the waits (<paramref name="delays"/>) stay on the
-        /// caller's async path and every retry is logged. Throws <see cref="PasteInjector.ClipboardWriteError"/> when
-        /// the window is spent.
+        /// own capture snapshot holding it open). One async retry loop is the only retry policy; each writer-STA call
+        /// is time-capped by the remaining campaign budget, so a hung clipboard call or owner can never keep
+        /// <c>_pasteBusy</c> set forever. Every retry is logged. Throws <see cref="PasteInjector.ClipboardWriteError"/>
+        /// when the budget is spent.
         /// </summary>
         static async Task<uint> WriteClipboardAsync(ClipboardItem item, bool plain, byte[] dib, string area, int[] delays, bool captureBack = false)
         {
-            for (int attempt = 0; ; attempt++)
+            ClipboardPriority.BeginWrite();
+            try
             {
-                string why;
-                if (!await ClipboardFormats.OnWriterAsync(() => ClipboardFormats.IsFree())) why = "clipboard is held by another app";
-                else
+                long started = Stopwatch.GetTimestamp();
+                for (int attempt = 0; ; attempt++)
                 {
-                    try { return await ClipboardFormats.OnWriterAsync(() => PasteInjector.WriteClipboard(item, plain, dib, captureBack)); }
+                    int timeout = ClipboardWritePlan.CallTimeoutMs(DiagLog.Ms(started), ClipboardWritePlan.BudgetMs, ClipboardFormats.WriterCallTimeoutMs);
+                    if (timeout <= 0) throw new InvalidOperationException(PasteInjector.ClipboardWriteError);
+                    string why;
+                    try { return await ClipboardFormats.OnWriterAsync(() => PasteInjector.WriteClipboard(item, plain, dib, captureBack), timeout); }
                     catch (InvalidOperationException ex) when (ex.Message == PasteInjector.ClipboardWriteError) { why = "write did not land"; }
+                    catch (TimeoutException) { why = "clipboard writer did not answer"; }
+                    int wait = ClipboardWritePlan.RetryWaitMs(DiagLog.Ms(started), ClipboardWritePlan.BudgetMs, attempt, delays);
+                    if (wait < 0) throw new InvalidOperationException(PasteInjector.ClipboardWriteError);
+                    DiagLog.Write(area, $"clipboard retry {attempt + 1}/{delays.Length} in {wait} ms: {why}");
+                    await Task.Delay(wait);
                 }
-                if (attempt >= delays.Length) throw new InvalidOperationException(PasteInjector.ClipboardWriteError);
-                DiagLog.Write(area, $"clipboard retry {attempt + 1}/{delays.Length} in {delays[attempt]} ms: {why}");
-                await Task.Delay(delays[attempt]);
             }
+            finally { ClipboardPriority.EndWrite(); }
         }
 
         /// <summary>
@@ -266,6 +286,7 @@ namespace Clip.Host
         async Task CopyAsync(string id, long clipId, bool plain, string db, long begun)
         {
             string failure = PasteInjector.ClipboardWriteError;
+            ClipboardPriority.BeginWrite();
             try
             {
                 // Own read-only connection like every other bridge read: the store's writer never leaves the UI thread.
@@ -292,6 +313,7 @@ namespace Clip.Host
             {
                 failure = ex is InvalidOperationException ? ex.Message : PasteInjector.ClipboardWriteError;
             }
+            finally { ClipboardPriority.EndWrite(); }
             string reason = failure;
             DiagLog.Write("copy", $"FAILED ({DiagLog.Ms(begun)} ms since Ctrl+C): {reason}");
             OnUi(() =>
@@ -325,7 +347,8 @@ namespace Clip.Host
             long frontSince = 0;
             for (int polls = 1; ; polls++)
             {
-                bool inFront = ForegroundApp.Force(target);
+                // Normal activation only: an AttachThreadInput to a stuck target froze the UI thread for the whole budget.
+                bool inFront = ForegroundApp.TryActivate(target);
                 if (!inFront) frontSince = 0;
                 else if (frontSince == 0) frontSince = Stopwatch.GetTimestamp();
                 bool focused = inFront && ForegroundApp.HasFocusWindow(target);
@@ -385,8 +408,16 @@ namespace Clip.Host
         /// </summary>
         async Task PasteLatestPlainNow(IntPtr target)
         {
+            ClipboardPriority.BeginWrite();
             try
             {
+                // WM_HOTKEY can arrive while the taskbar or tray overflow holds the foreground: not a paste target,
+                // and GetClassName is resolved off the UI thread so a hung shell cannot block it.
+                if (await Task.Run(() => ForegroundWatch.IsShellSurface(target)))
+                {
+                    DiagLog.Write("plainhotkey", "NOT pasted: the taskbar or tray overflow is in front");
+                    return;
+                }
                 string text = await ClipboardFormats.OnWriterAsync(() =>
                 {
                     // Over the history text limit: refuse before GetText copies hundreds of MB from Excel.
@@ -409,7 +440,7 @@ namespace Clip.Host
                 long newestId = recent.Count > 0 ? recent[0].Id : 0;
                 DiagLog.Write("plainhotkey", $"pasting {text.Length:N0} chars -> {Describe(target)}");
                 var item = new ClipboardItem { Kind = "text", Text = text };
-                uint seq = await WriteClipboardAsync(item, true, null, "plainhotkey", ClipboardFormats.RetryDelaysMs);
+                uint seq = await WriteClipboardAsync(item, true, null, "plainhotkey", CaptureRetry.LockBackoffMs);
                 SuppressCapture?.Invoke(seq);
                 if (!await ModifiersReleasedAsync(ModifierReleaseBudgetMs))
                     DiagLog.Write("plainhotkey", "a modifier is still held: its key-up goes with the chord");
@@ -422,6 +453,7 @@ namespace Clip.Host
                 // intentional: a global hotkey never opens the shell to report; the log is the record
                 DiagLog.Write("plainhotkey", $"FAILED: {ex.GetType().Name}: {ex.Message}");
             }
+            finally { ClipboardPriority.EndWrite(); }
         }
 
         /// <summary>The newest row is this same copy: move it to the top. The full-body compare runs on a worker.</summary>
@@ -529,21 +561,63 @@ namespace Clip.Host
 
         // ---- focus guard ------------------------------------------------------
 
-        /// <summary>
-        /// 300 ms after Ctrl+V: is the target still in front and is our clip still on the clipboard? Either "no" means
-        /// the keys may have gone elsewhere or a later copy replaced the clip before the app read it.
-        /// </summary>
-        static void CheckPasteLanded(IntPtr target, uint seq)
+        DispatcherTimer _landedTimer;
+        int _landedCheck;
+
+        /// <summary>Cancels the previous paste's 300 ms / 1 s landing checks (a new paste or shell exit owns them).</summary>
+        void StopLandedCheck()
         {
+            _landedCheck++;
+            _landedTimer?.Stop();
+            _landedTimer = null;
+        }
+
+        /// <summary>
+        /// 300 ms and 1 s after Ctrl+V: is the target still in front and is our clip still on the clipboard?
+        /// SendInput only queues keys; if another app (not Clip itself) lost the target's foreground and the clip
+        /// is still ours, say so once through the non-activating toast and never auto-retry the chord (a duplicate
+        /// paste is worse than a hint).
+        /// </summary>
+        void CheckPasteLanded(IntPtr target, uint seq)
+        {
+            StopLandedCheck();
+            int generation = _landedCheck;
+            int checks = 0;
+            bool notified = false;
+            uint selfPid = (uint)Environment.ProcessId;
+            NativeMethods.GetWindowThreadProcessId(target, out uint targetPid);
             var later = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300) };
             later.Tick += (s, e) =>
             {
-                later.Stop();
-                IntPtr fg = NativeMethods.GetForegroundWindow();
-                uint now = NativeMethods.GetClipboardSequenceNumber();
-                DiagLog.Write("paste", $"check +300 ms: target in front {(fg == target ? "yes" : "NO (" + Describe(fg) + ")")}, " +
-                    $"clipboard still ours {(now == seq ? "yes" : "NO (changed)")}");
+                try
+                {
+                    if (generation != _landedCheck) { later.Stop(); return; }
+                    checks++;
+                    IntPtr fg = NativeMethods.GetForegroundWindow();
+                    uint now = NativeMethods.GetClipboardSequenceNumber();
+                    uint fgPid = 0;
+                    if (fg != IntPtr.Zero) NativeMethods.GetWindowThreadProcessId(fg, out fgPid);
+                    // A child/popup of the target app (same PID) still counts as the target being in front.
+                    bool front = fg == target || (fgPid != 0 && fgPid == targetPid);
+                    bool clipFront = fgPid == selfPid;
+                    bool ours = now == seq;
+                    DiagLog.Write("paste", $"check +{(checks == 1 ? 300 : 1000)} ms: target in front {(front ? "yes" : "NO (" + Describe(fg) + ")")}, " +
+                        $"clipboard still ours {(ours ? "yes" : "NO (changed)")}");
+                    if (!front && !clipFront && ours && !notified)
+                    {
+                        notified = true;
+                        _notify?.Invoke("Paste may not have reached that app. The clip is on the clipboard: press Ctrl+V in that app.");
+                    }
+                    if (checks == 1) later.Interval = TimeSpan.FromMilliseconds(700);
+                    else { later.Stop(); if (ReferenceEquals(_landedTimer, later)) _landedTimer = null; }
+                }
+                catch (Exception ex)
+                {
+                    later.Stop();
+                    DiagLog.Write("paste", $"landed check failed: {ex.GetType().Name}");
+                }
             };
+            _landedTimer = later;
             later.Start();
         }
 

@@ -55,6 +55,22 @@ namespace Clip.Host
             int cap = ClipboardStore.MainHistoryLimit(maxItems);
 
             using var conn = OpenRead(dbPath);
+            if (total < 0)
+            {
+                // Counted on the same read connection: the writer lock is never taken for a list read.
+                if (tabId.HasValue)
+                {
+                    using var count = conn.CreateCommand();
+                    count.CommandText = "SELECT COUNT(*) FROM items WHERE tab_id = $tab";
+                    count.Parameters.AddWithValue("$tab", tabId.Value);
+                    total = Convert.ToInt32(count.ExecuteScalar());
+                }
+                else
+                {
+                    var (clips, images) = ClipboardStore.ReadCounts(conn);
+                    total = Math.Min(clips + images, cap);
+                }
+            }
             List<ClipboardItem> rows;
             if (!string.IsNullOrWhiteSpace(query))
             {
