@@ -398,6 +398,11 @@ export function createMockHost(): Host {
       const result = match(query, tabId)
       return waitFor({ ...result, items: result.items.slice(0, limit) }, counter.__mockSearchDelayMs ?? 25)
     },
+    tagCounts: async () => {
+      const counts: Record<string, number> = {}
+      for (const name of [...KNOWN_TAGS, 'code']) counts[name] = match(`tag:${name}`, null).total
+      return waitFor(counts)
+    },
     getItem: async (id: number) => {
       counter.__mockGetItemCalls = (counter.__mockGetItemCalls ?? 0) + 1
       counter.__mockGetItemIds?.push(id)

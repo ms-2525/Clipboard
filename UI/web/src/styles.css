@@ -487,6 +487,10 @@ mark.hit {
   background: color-mix(in srgb, var(--fg) 7%, transparent);
   color: var(--fg55);
 }
+/* Before init resolves, tab counts would read as a false 0; hide them but keep their width. */
+.card.counts-pending .tab-count {
+  visibility: hidden;
+}
 .tab[data-state='active'] .tab-count {
   background: var(--accent-soft);
   color: var(--accent-text);
@@ -918,6 +922,7 @@ button.chip.tag:hover {
   max-height: 260px;
   border: 1px solid var(--hairline);
   object-fit: contain;
+  animation: fade 140ms ease-out;
 }
 /* Loading only: a slim dashed wait, not a second gray card. */
 .img-empty {
@@ -1634,16 +1639,19 @@ button.chip.tag:hover {
 }
 .toast .grow {
   flex: 1;
+  min-width: 0;
 }
 .toast .toast-title {
   font-size: 12px;
   line-height: 17px;
   font-weight: 600;
+  overflow-wrap: anywhere;
 }
 .toast .toast-sub {
   font-size: 11px;
   line-height: 16px;
   color: var(--fg55);
+  overflow-wrap: anywhere;
 }
 
 @keyframes fade {
@@ -1996,6 +2004,7 @@ button.chip.tag:hover {
   min-width: 168px;
   cursor: default;
   user-select: none;
+  animation: fade 140ms ease-out;
 }
 .popover input {
   user-select: text;
@@ -3070,6 +3079,8 @@ button.chip.tag:hover {
     max-height: 100%;
     border: 0;
     border-radius: 0;
+    /* Full-screen sheet: the centered-dialog pop translation would slide it in from off-screen. */
+    animation: fade 140ms ease-out;
   }
 }
 @media (max-width: 560px) {

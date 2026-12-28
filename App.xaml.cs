@@ -22,7 +22,7 @@ namespace Clip
         HotKeyWindow _hotkey;
         HotKeyWindow _hotkeyPlain;
         TaskbarIcon _tray;
-        NotificationWindow _notif;
+        ToastThread _notif;
 
         // Rename hook: every user-visible name follows the assembly name.
         static string Product => Assembly.GetEntryAssembly().GetName().Name;
@@ -104,6 +104,7 @@ namespace Clip
             Resources.MergedDictionaries[0] =
                 new ResourceDictionary { Source = new Uri($"pack://application:,,,/UI/Themes/{name}.xaml") };
             _shell?.RefreshWebBackground();
+            _notif?.SetTheme(theme);
             return theme;
         }
 

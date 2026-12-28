@@ -1,15 +1,45 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text;
 
 namespace Clip.Core
 {
     public class ClipboardItem
     {
+        string _text;
+        string _textHash;
+        string _textHashFor;
+
         public long Id { get; set; }
         public string Kind { get; set; }
-        public string Text { get; set; }
+        public string Text
+        {
+            get => _text;
+            set => _text = value;
+        }
+        /// <summary>
+        /// Cached SHA-256 (hex) of <see cref="Text"/> over UTF-8, the same key the store dedupes on. Capture
+        /// should populate it on the capture thread from the hash it already computes; when null it is computed
+        /// once on the first <c>CachedTextHash()</c> read and reused, so echo checks never re-hash the body.
+        /// </summary>
+        public string TextHash
+        {
+            get => _textHash;
+            set { _textHash = value; _textHashFor = value == null ? null : _text; }
+        }
+        /// <summary>Current <see cref="TextHash"/>, computing and caching it once when the caller left it null.</summary>
+        internal string CachedTextHash()
+        {
+            if (_textHash != null && ReferenceEquals(_textHashFor, _text)) return _textHash;
+            _textHash = HashUtf8(_text ?? "");
+            _textHashFor = _text;
+            return _textHash;
+        }
+        /// <summary>Stable SHA-256 (hex) over UTF-8, identical to the store's dedupe key.</summary>
+        internal static string HashUtf8(string text) =>
+            Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
         /// <summary>Length of the stored body in SQLite code points (never UTF-16 units); 0 when this object
         /// already carries the whole body. <see cref="IsTruncated"/> is the only test that reads it.</summary>
         public long TextLength { get; set; }
@@ -22,6 +52,8 @@ namespace Clip.Core
         /// falls back to hashing when it is null, so nothing else has to know.
         /// </summary>
         public string ImageHash { get; set; }
+        /// <summary>True for a deduped image republish from a source app: the toast shows again instead of being swallowed as a burst echo.</summary>
+        public bool Republished { get; set; }
         /// <summary>
         /// Precomputed rows/cols shape for a large toast, computed on the capture thread and never persisted;
         /// null for small text, images and preview items that did not compute it.
@@ -38,6 +70,14 @@ namespace Clip.Core
         public List<(string fmt, byte[] bytes)> Formats { get; set; }
         public string AppName { get; set; }
         public string WindowTitle { get; set; }
+        /// <summary>Physical-pixel work area + scale + device of the source app's monitor at copy time;
+        /// transient (never persisted) so the toast lands on the copy's screen even if focus later moves.</summary>
+        public int SourceMonitorLeft { get; set; }
+        public int SourceMonitorTop { get; set; }
+        public int SourceMonitorWidth { get; set; }
+        public int SourceMonitorHeight { get; set; }
+        public double SourceMonitorScale { get; set; }
+        public string SourceMonitorDevice { get; set; }
         public string CapturedAt { get; set; }
         public long SizeBytes { get; set; }
         /// <summary>Whole clip: UTF-8 Text + Html + Rtf + format blobs + Image (Thumb excluded).</summary>

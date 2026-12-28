@@ -28,6 +28,8 @@ namespace Clip.Host
         readonly string _dbPath;
         readonly long _pinnedTabId;
         readonly ReadQueue _reads;
+        /// <summary>Searches on their own queue: a full-body scan never delays list, body or tag work.</summary>
+        readonly ReadQueue _searchReads;
         /// <summary>Tabs and counts: tiny reads that must never wait behind a full row page.</summary>
         readonly ReadQueue _metaReads;
         /// <summary>Thumb/image/preview blobs: pixels that must never delay list, body or search replies.</summary>
@@ -79,10 +81,25 @@ namespace Clip.Host
             _dispatcher = web.Dispatcher;
             _pinnedTabId = store.PinnedTabId;
             _reads = new ReadQueue();
+            _searchReads = new ReadQueue("Clip bridge search reads");
             _metaReads = new ReadQueue("Clip bridge meta reads");
             _blobReads = new ReadQueue("Clip bridge blob reads");
             LoadSettings();
             _web.CoreWebView2.WebMessageReceived += OnMessage;
+            // Warm the search path once hidden so the first typed query does not pay SQLite/JIT cold cost.
+            _ = System.Threading.Tasks.Task.Run(async () =>
+            {
+                await System.Threading.Tasks.Task.Delay(700);
+                try
+                {
+                    _searchReads.Post("warm", ReadLane.Search, () =>
+                    {
+                        try { ReadSearch(dbPath, _pinnedTabId, cfg.MaxItems, null, 0, 50, "e"); }
+                        catch (Exception ex) { DiagLog.Write("reads", "search warmup failed: " + ex.GetType().Name); }
+                    });
+                }
+                catch (ObjectDisposedException) { } // app closed before the warmup ran
+            });
         }
 
         // ---- dispatch -------------------------------------------------------------------------
@@ -127,7 +144,7 @@ namespace Clip.Host
                 // closure holds plain values.
                 if (method == "init" || method == "getItems" || method == "search"
                     || method == "getItem" || method == "getItemPreview" || method == "getThumb" || method == "getImage"
-                    || method == "getImagePreview" || method == "counts" || method == "listTabs")
+                    || method == "getImagePreview" || method == "counts" || method == "listTabs" || method == "tagCounts")
                 {
                     Queue(method, id, p);
                     return;
@@ -360,6 +377,7 @@ namespace Clip.Host
         public void Dispose()
         {
             _reads.Dispose();
+            _searchReads.Dispose();
             _metaReads.Dispose();
             _blobReads.Dispose();
             var core = _web.CoreWebView2;

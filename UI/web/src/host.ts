@@ -205,6 +205,8 @@ export interface Host {
   clearHistory(): Promise<void>
   /** Index-only Inbox/Image totals for the tab strip; never scans the history like a search does. */
   counts(): Promise<HostCounts>
+  /** Whole-main-history tag counts in one scan, for the `tag:` dropdown. */
+  tagCounts?(): Promise<Record<string, number>>
   /** Current clip.db bytes and the advisory limit, for the Settings readout. */
   storageUsage(): Promise<{ bytes: number; limit: number }>
   /** Shows %APPDATA%\Clip (database, config, logs) in Explorer. */
@@ -588,6 +590,11 @@ class WebViewHost implements Host {
   counts = async (): Promise<HostCounts> => {
     const result = await this.send<HostCounts | null>('counts')
     return { clips: result?.clips, images: result?.images, all: result?.all }
+  }
+
+  tagCounts = async (): Promise<Record<string, number>> => {
+    const result = await this.send<Record<string, number> | null>('tagCounts')
+    return result ?? {}
   }
 
   storageUsage = async (): Promise<{ bytes: number; limit: number }> => {

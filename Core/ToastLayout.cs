@@ -57,6 +57,13 @@ namespace Clip.Core
         internal const int WindowSecs = 3;
         internal const int StaleMs = 3000;
 
+        /// <summary>Echo window for a configured toast duration: the card stays up this long, so it suppresses echoes this long.</summary>
+        internal static double WindowSeconds(int durationMs) => durationMs <= 0 ? 0 : durationMs / 1000.0;
+
+        /// <summary>Elapsed seconds since a <c>Stopwatch.GetTimestamp()</c> mark (monotonic, unlike wall clock).</summary>
+        internal static double SecondsSince(long sinceTimestamp) =>
+            (System.Diagnostics.Stopwatch.GetTimestamp() - sinceTimestamp) / (double)System.Diagnostics.Stopwatch.Frequency;
+
         /// <summary>A dismiss tick from the previous toast must not hide the one now showing.</summary>
         internal static bool StaleDismiss(int armedGeneration, int generation) => armedGeneration != generation;
 
@@ -65,15 +72,24 @@ namespace Clip.Core
         /// Capture echoes are swallowed; ShowMessage re-arms the dismiss timer for the new attempt.
         /// </summary>
         internal static bool Swallow(bool onScreen, string signature, string lastSignature, double elapsedSeconds) =>
-            onScreen && signature == lastSignature && elapsedSeconds < WindowSecs;
+            Swallow(onScreen, signature, lastSignature, elapsedSeconds, WindowSecs);
+
+        internal static bool Swallow(bool onScreen, string signature, string lastSignature, double elapsedSeconds, double windowSeconds) =>
+            onScreen && signature == lastSignature && elapsedSeconds >= 0 && elapsedSeconds < windowSeconds;
+
+        /// <summary>Echo check against a monotonic show timestamp and the configured toast duration.</summary>
+        internal static bool SwallowSince(bool onScreen, string signature, string lastSignature, long shownAtTimestamp, int durationMs) =>
+            Swallow(onScreen, signature, lastSignature, SecondsSince(shownAtTimestamp), WindowSeconds(durationMs));
 
         /// <summary>A toast queued behind a frozen UI thread arrives late and startling; after this age it is dropped.</summary>
         internal static bool IsStale(double waitedMs) => waitedMs >= StaleMs;
 
+        static long _unknownImageSeq;
+
         /// <summary>
         /// Identity of a capture toast for burst-echo suppression: an image by its stored SHA-256 (never a byte
-        /// length, which collides between distinct pictures), text/messages by length + hash so a multi-MB body
-        /// is never copied just to compare it.
+        /// length, which collides between distinct pictures), text/messages by length + stable content hash
+        /// (the cached <c>ClipboardItem.CachedTextHash()</c>), so a multi-MB body is never copied to compare it.
         /// </summary>
         internal static string Signature(ClipboardItem item)
         {
@@ -81,17 +97,17 @@ namespace Clip.Core
             if (item.Kind == "image")
             {
                 if (!string.IsNullOrEmpty(item.ImageHash)) return "i:" + item.ImageHash;
-                if (item.Image != null && item.Image.Length > 0) return "i:n:" + item.Image.Length;
-                return "i:t:" + (item.Thumb?.Length ?? 0);
+                // Identity unknown: a unique token never matches, so two distinct pictures of equal length are never swallowed.
+                return "i:u:" + System.Threading.Interlocked.Increment(ref _unknownImageSeq).ToString("x");
             }
             string text = item.Text ?? "";
-            return "t:" + text.Length + ":" + text.GetHashCode().ToString("x8");
+            return "t:" + text.Length + ":" + item.CachedTextHash();
         }
 
         internal static string MessageSignature(string message)
         {
             string text = message ?? "";
-            return "m:" + text.Length + ":" + text.GetHashCode().ToString("x8");
+            return "m:" + text.Length + ":" + ClipboardItem.HashUtf8(text);
         }
     }
 }

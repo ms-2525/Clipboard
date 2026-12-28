@@ -10,6 +10,8 @@ export interface KeyActions {
   search: string
   searchRef: { current: HTMLInputElement | null }
   onSelect: (id: number) => void
+  /** Scrolls the chosen row into view even when it is already the selected id (e.g. after a capture moved it). */
+  onReveal?: (id: number) => void
   /** Shift+Up/Down: extend the contiguous range instead of moving the cursor. */
   onRangeExtend: (direction: 1 | -1) => void
   onSearch: (value: string) => void
@@ -183,7 +185,7 @@ export function useClipboardKeys(actions: KeyActions) {
       const emptySearchBox =
         (target === searchRef.current || focused === searchRef.current) && search.trim() === ''
       const listKeyFromEmptySearch =
-        emptySearchBox && (key === 'ArrowLeft' || key === 'ArrowRight' || key === 'Home' || key === 'End')
+        emptySearchBox && (key === 'ArrowLeft' || key === 'ArrowRight' || key === 'Home' || key === 'End' || key === 'PageUp' || key === 'PageDown')
       if (typing && !listKeyFromEmptySearch && key !== 'Escape' && key !== 'ArrowDown' && key !== 'ArrowUp' && key !== 'Enter' && key !== 'F2') return
 
       // ArrowDown is measured by the list, so it works in the search box too.
@@ -195,24 +197,30 @@ export function useClipboardKeys(actions: KeyActions) {
           current.onRangeExtend(key === 'ArrowDown' ? 1 : -1)
           return
         }
+        const moveTo = (id: number) => {
+          current.onSelect(id)
+          // A changed selection scrolls itself in ClipList's effect; only an unchanged id (a capture
+          // reordered the selected row off-screen) needs the explicit reveal.
+          if (id === selectedId) current.onReveal?.(id)
+        }
         if (key === 'ArrowDown') {
           take()
-          current.onSelect(rows[Math.min(at + 1, rows.length - 1)].id)
+          moveTo(rows[Math.min(at + 1, rows.length - 1)].id)
           return
         }
         if (key === 'ArrowUp') {
           take()
-          current.onSelect(rows[Math.max(at - 1, 0)].id)
+          moveTo(rows[Math.max(at - 1, 0)].id)
           return
         }
         if (key === 'Home') {
           take()
-          current.onSelect(rows[0].id)
+          moveTo(rows[0].id)
           return
         }
         if (key === 'End') {
           take()
-          current.onSelect(rows[rows.length - 1].id)
+          moveTo(rows[rows.length - 1].id)
           return
         }
         if (key === 'PageDown' || key === 'PageUp') {

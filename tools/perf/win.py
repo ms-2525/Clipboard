@@ -157,15 +157,42 @@ def clip_image_size():
 
 
 # ---- sampler ---------------------------------------------------------------------------------
+class RECT(ctypes.Structure): _fields_ = [('l', W.LONG), ('t', W.LONG), ('r', W.LONG), ('b', W.LONG)]
+u.GetWindowRect.argtypes = [W.HWND, ctypes.POINTER(RECT)]
+
+
+def main_window(pid):
+    """The shell window: title == exe name AND the largest such window (the hidden notification window carries
+    the same title on the toast thread and must not be mistaken for the UI thread)."""
+    snap = k32.CreateToolhelp32Snapshot(2, 0); e = PE(); e.dwSize = ctypes.sizeof(PE); ok = k32.Process32FirstW(snap, ctypes.byref(e))
+    exe = None
+    while ok:
+        if e.pid == pid: exe = os.path.splitext(e.exe)[0]; break
+        ok = k32.Process32NextW(snap, ctypes.byref(e))
+    k32.CloseHandle(snap)
+    if not exe: return None
+    best, best_area = None, -1
+    for h in windows_of(pid):
+        if title(h) != exe: continue
+        r = RECT(); u.GetWindowRect(h, ctypes.byref(r))
+        area = max(0, r.r - r.l) * max(0, r.b - r.t)
+        if area > best_area: best, best_area = h, area
+    return best
+
+
 def sample(pid, out):
-    """One WM_NULL per thread every 50 ms; a reply slower than 30 ms is logged as a stall."""
+    """One WM_NULL per thread every 50 ms; a reply slower than 30 ms is logged as a stall.
+    Only the shell's UI thread is sampled: WPF worker threads (toast, capture bitmap) create their
+    own dispatcher windows and their busy time is not the app's window freezing."""
     res = ctypes.c_size_t()
     pumped, idle_workers = set(), set()  # a thread that never answered is a worker whose WPF objects made a dispatcher window it never pumps
     with open(out, 'a', buffering=1) as f:
         while True:
-            threads = {}
-            for h in windows_of(pid):
-                threads.setdefault(u.GetWindowThreadProcessId(h, None), h)
+            h = main_window(pid)
+            if not h:
+                time.sleep(0.2); continue
+            tid = u.GetWindowThreadProcessId(h, None)
+            threads = {tid: h}
             if not threads and not windows_of(pid): time.sleep(0.5)
             for tid, h in threads.items():
                 if tid in idle_workers: continue
@@ -224,10 +251,30 @@ def serve(db):
     import tkinter as tk
     root = tk.Tk(); root.title('PerfTarget'); root.geometry('600x300+60+60')
     txt = tk.Text(root); txt.pack(fill='both', expand=1); txt.focus_set()
+    # Tk does not always hand focus back to the text widget when the window is reactivated after Clip hid;
+    # a Ctrl+V sent while the toplevel has focus is silently dropped and the test would call that a lost paste.
     state = {'modified_at': None, 'app': None}
     def on_mod(_):
         if txt.edit_modified() and state['modified_at'] is None: state['modified_at'] = now()
     txt.bind('<<Modified>>', on_mod)
+
+    def resilient_paste(_e):
+        # Tk's stock Ctrl+V opens the clipboard once and silently pastes nothing when another reader held it
+        # for a moment (multi-MB clips under load); real editors retry a busy clipboard briefly.
+        deadline = time.time() + 2
+        data = None
+        while True:
+            try:
+                data = root.clipboard_get()
+                break
+            except tk.TclError:
+                if time.time() >= deadline:
+                    return 'break'
+                time.sleep(0.01)
+        if data:
+            txt.insert('insert', data)
+        return 'break'
+    txt.bind('<<Paste>>', resilient_paste)
     def idle(ms):
         end = now() + ms
         while now() < end:

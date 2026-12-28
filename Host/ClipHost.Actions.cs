@@ -68,7 +68,9 @@ namespace Clip.Host
                 OnUi(() => Emit("deleted", new { id = emitId }));
             }
             while (_deleted.Count > 5) _deleted.RemoveAt(0);
-            return new { deleted = true, deletedIds = delIds };
+            // Only rows still in the undo buffer can be restored; tell the page so it never offers undo for the rest.
+            var restorableIds = undo.Select(i => i.Id).Where(id => _deleted.Exists(d => d.Id == id)).ToArray();
+            return new { deleted = true, deletedIds = delIds, restorableIds };
         }
 
         object Restore(JsonElement p)

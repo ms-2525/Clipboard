@@ -33,7 +33,9 @@ namespace Clip.Interop
         static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
         const uint SWP_NOSIZE = 0x0001;
         const uint SWP_NOMOVE = 0x0002;
+        const uint SWP_NOZORDER = 0x0004;
         const uint SWP_NOACTIVATE = 0x0010;
+        const uint SWP_FRAMECHANGED = 0x0020;
 
         [DllImport("user32.dll")]
         static extern bool SetWindowPos(IntPtr hWnd, IntPtr insertAfter, int x, int y, int cx, int cy, uint flags);
@@ -51,9 +53,11 @@ namespace Clip.Interop
             if (h == IntPtr.Zero) return;
 
             // A borderless window with no owner lands in Alt-Tab unless it says otherwise.
-            int ex = NativeMethods.GetWindowLong(h, GWL_EXSTYLE) | WS_EX_TOOLWINDOW;
-            if (topmost) ex |= WS_EX_TOPMOST;
-            NativeMethods.SetWindowLong(h, GWL_EXSTYLE, ex);
+            IntPtr ex = NativeMethods.GetWindowLongPtr(h, GWL_EXSTYLE) | (nint)WS_EX_TOOLWINDOW;
+            if (topmost) ex |= (nint)WS_EX_TOPMOST;
+            NativeMethods.SetWindowLongPtr(h, GWL_EXSTYLE, ex);
+            // Flush the style change to the non-client frame without moving, resizing or activating.
+            SetWindowPos(h, IntPtr.Zero, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
 
             int round = DWMWCP_ROUND;
             DwmSetWindowAttribute(h, DWMWA_WINDOW_CORNER_PREFERENCE, ref round, sizeof(int));

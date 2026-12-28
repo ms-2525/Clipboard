@@ -42,6 +42,27 @@ export interface RowView {
 /** Plain text kept for display / tooltip: a row clamps to <= 20 lines, so the head is all it can show. */
 const PLAIN_MAX = 4000
 
+// Preview bodies (large-table heads, image thumbs) wait out a search typing burst: every keystroke
+// re-renders the hit list, and reading multi-MB rows for rows the user is about to replace competes
+// with the search reply itself.
+let typingUntil = 0
+export function noteSearchTyping(): void {
+  typingUntil = performance.now() + 250
+}
+export function waitForTypingPause(): Promise<void> {
+  return new Promise((resolve) => {
+    const check = () => {
+      const left = typingUntil - performance.now()
+      if (left <= 0) {
+        resolve()
+        return
+      }
+      window.setTimeout(check, left + 10)
+    }
+    check()
+  })
+}
+
 // ---- exact-totals head cache (truncated rows) ----------------------------------------------
 // One bridge head per clip, shared by the list footer and large-row bodies. Bounded by bytes.
 const previewCache = new ByteLru<number, ItemPreview | null>(8 << 20, (head) => strBytes(head?.text) + 64)
@@ -53,7 +74,8 @@ export function loadPreview(id: number, getPreview: GetPreview, maxRows = 50): P
   if (hit !== undefined) return Promise.resolve(hit)
   const running = previewInflight.get(id)
   if (running) return running
-  const request = getPreview(id, maxRows)
+  const request = waitForTypingPause()
+    .then(() => getPreview(id, maxRows))
     .then((head) => {
       previewCache.set(id, head ?? null)
       return head ?? null
@@ -98,6 +120,9 @@ export function isRich(clip: ClipItem): boolean {
 /** Above ~50k chars a row never touches the full body: even one multi-MB HTML read would hitch scrolling. */
 const isLargeRow = (clip: ClipItem, hasPreview: boolean): boolean =>
   hasPreview && clip.truncated && !clip.hasImage && clip.kind !== 'files' && (clip.text?.length ?? 0) + clip.remainingChars > 50_000
+
+/** Large rows load their head through getItemPreview; the read scans the whole body, so never prefetch them. */
+export const previewFetchRow = (clip: ClipItem, hasPreview: boolean): boolean => isLargeRow(clip, hasPreview)
 
 /** The row-preview line setting (1..20), clamped once so the row and the selection prefetch agree. */
 export const clampLines = (maxLines?: number): number => Math.min(20, Math.max(1, Math.round(maxLines ?? 10)))
@@ -193,11 +218,11 @@ export function warmNeighbors(
   const targets: ClipItem[] = []
   for (let offset = 1; offset <= ahead; offset++) {
     const clip = clips[index + offset]
-    if (clip && rowFetches(clip, !!getPreview) && !peekRow(clip.id, lines)) targets.push(clip)
+    if (clip && rowFetches(clip, !!getPreview) && !previewFetchRow(clip, !!getPreview) && !peekRow(clip.id, lines)) targets.push(clip)
   }
   for (let offset = 1; offset <= behind; offset++) {
     const clip = clips[index - offset]
-    if (clip && rowFetches(clip, !!getPreview) && !peekRow(clip.id, lines)) targets.push(clip)
+    if (clip && rowFetches(clip, !!getPreview) && !previewFetchRow(clip, !!getPreview) && !peekRow(clip.id, lines)) targets.push(clip)
   }
   if (targets.length === 0) return () => {}
   let cancelled = false
@@ -303,11 +328,19 @@ function useRowView(clip: ClipItem, lines: number, getItem: GetItem, getItemPrev
       return
     }
     let alive = true
-    void loadRow(clip, lines, getItem, getItemPreview).then((value) => {
-      if (alive) setView(value)
-    })
+    let timer = 0
+    const start = () => {
+      void loadRow(clip, lines, getItem, getItemPreview).then((value) => {
+        if (alive) setView(value)
+      })
+    }
+    // A fast PageDown/scroll mounts rows it leaves at once: wait until the row rests on screen before
+    // asking the host to scan a multi-MB body for its preview head.
+    if (previewFetchRow(clip, !!getItemPreview)) timer = window.setTimeout(start, 140)
+    else start()
     return () => {
       alive = false
+      if (timer) window.clearTimeout(timer)
     }
   }, [clip, lines, fetches, getItem, getItemPreview, recall])
   return view
@@ -370,7 +403,7 @@ export function RowBody({ clip, getItem, getItemPreview, highlight, maxLines, on
   if (!shown) {
     // Static placeholder lines inside the already-reserved height: no shimmer or loop, reduced motion safe.
     return (
-      <div className="row-text row-skeleton" style={{ minHeight: lines * 20 }} aria-hidden="true">
+      <div className="row-text row-skeleton" style={{ minHeight: Math.min(lines, 3) * 20 }} aria-hidden="true">
         {SKELETON_WIDTHS.slice(0, Math.min(3, lines)).map((width, index) => (
           <span key={index} className="sk-line" style={{ width }} />
         ))}

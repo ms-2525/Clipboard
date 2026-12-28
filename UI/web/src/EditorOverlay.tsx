@@ -127,6 +127,8 @@ export function EditorOverlay({ clip, timeFormat, getItem, getItemPreview, getIm
   /** Break-mark visibility (¶/↵): off by default so the editor opens exactly as before. */
   const [showBreaks, setShowBreaks] = useState(false)
   const [loading, setLoading] = useState(true)
+  /** Delayed cue: fast clips never flash a loading label; only a read that takes time shows it. */
+  const [loadingCue, setLoadingCue] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [imgSrc, setImgSrc] = useState<string | null>(null)
@@ -549,6 +551,14 @@ export function EditorOverlay({ clip, timeFormat, getItem, getItemPreview, getIm
   // follows the live document (which is also what a save would write). One serialization for both
   // halves of the dirty label, so rows and characters can never disagree with each other.
   const count = !dirty && storedText != null ? countParts(storedText, storedText.length) : countParts(liveText, liveText.length)
+  useEffect(() => {
+    if (!loading) {
+      setLoadingCue(false)
+      return
+    }
+    const timer = window.setTimeout(() => setLoadingCue(true), 140)
+    return () => window.clearTimeout(timer)
+  }, [loading])
   if (!editor) return null
   const highlight = 'var(--highlight)'
   // The stylesheet floats this bar at the bottom of the window, over the footer. Keep it in the
@@ -672,14 +682,14 @@ export function EditorOverlay({ clip, timeFormat, getItem, getItemPreview, getIm
             )
           )}
 
-          {!readOnlyPreview && (
+          {!readOnlyPreview && !loading && (
             <EditorToolbar editor={editor} pop={pop} setPop={setPop} size={size} onSize={setSize} onSingleLine={singleLine} highlight={highlight} showBreaks={showBreaks} onToggleBreaks={() => setShowBreaks((value) => !value)} />
           )}
 
           <div className="editor-scroll">
             <div className={clsx('editor-page', showBreaks && 'show-breaks')} style={{ minHeight: '100%' }}>
               {loading ? (
-                <div className="t-sec">Loading the full clip…</div>
+                loadingCue ? <div className="t-sec" role="status">Loading the full clip…</div> : null
               ) : (
                 <>
                   {clip.kind === 'image' && (
@@ -721,7 +731,9 @@ export function EditorOverlay({ clip, timeFormat, getItem, getItemPreview, getIm
           {/* Outside the scrolling sheet: the count, save state and keycaps stay visible on a long clip. */}
           <div className="editor-foot">
             <span className="t-meta">
-              {readOnlyPreview && preview ? (
+              {loading ? (
+                loadingCue ? 'Loading…' : ''
+              ) : readOnlyPreview && preview ? (
                 <>
                   Showing {preview.previewRows.toLocaleString()} of{' '}
                   <span className="editor-count-strong">
@@ -747,7 +759,7 @@ export function EditorOverlay({ clip, timeFormat, getItem, getItemPreview, getIm
               </span>
             ))}
             <span className="spacer" />
-            <span className="t-meta">{dirty ? 'Unsaved changes' : 'Saved to this clip'}</span>
+            {!loading && <span className="t-meta">{dirty ? 'Unsaved changes' : 'Saved to this clip'}</span>}
             <span className="hint editor-foot-hint">
               <Keycaps combo={SHORTCUTS.save} /> Save
               <Keycaps combo={`${SHORTCUTS.close} / ${SHORTCUTS.edit}`} style={{ marginLeft: 8 }} /> Close

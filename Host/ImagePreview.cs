@@ -14,13 +14,33 @@ namespace Clip.Host
         {
             try
             {
+                if (stored == null || maxPx <= 0) return null;
+                // Header-only probe: dimensions without decoding a multi-MB photo.
                 using var input = new MemoryStream(stored, false);
-                var frame = BitmapDecoder.Create(input, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad).Frames[0];
-                var small = CaptureService.Thumbnail(frame, maxPx);
-                if (small == null) return null;
-                bool alpha = small.Format.Masks.Count == 4; // B, G, R and an alpha mask
+                var probe = BitmapDecoder.Create(input, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None);
+                if (probe.Frames.Count == 0) return null;
+                var frame = probe.Frames[0];
+                int width = frame.PixelWidth, height = frame.PixelHeight;
+                if (width <= 0 || height <= 0) return null;
+                bool srcAlpha = frame.Format.Masks.Count == 4; // B, G, R and an alpha mask
+                double scale = Math.Min(1.0, (double)maxPx / Math.Max(width, height));
+                // Decode at the target size: WIC scales during decode, so a 1600 px photo never materialises
+                // at full size just to be shrunk afterwards.
+                input.Position = 0;
+                var bmp = new BitmapImage();
+                bmp.BeginInit();
+                bmp.CacheOption = BitmapCacheOption.OnLoad;
+                bmp.StreamSource = input;
+                if (scale < 1.0)
+                {
+                    if (width >= height) bmp.DecodePixelWidth = Math.Max(1, (int)Math.Round(width * scale));
+                    else bmp.DecodePixelHeight = Math.Max(1, (int)Math.Round(height * scale));
+                }
+                bmp.EndInit();
+                bmp.Freeze();
+                bool alpha = srcAlpha || bmp.Format.Masks.Count == 4; // B, G, R and an alpha mask
                 BitmapEncoder enc = alpha ? new PngBitmapEncoder() : new JpegBitmapEncoder { QualityLevel = 85 };
-                enc.Frames.Add(BitmapFrame.Create(alpha ? small : new FormatConvertedBitmap(small, PixelFormats.Bgr24, null, 0)));
+                enc.Frames.Add(BitmapFrame.Create(alpha ? bmp : new FormatConvertedBitmap(bmp, PixelFormats.Bgr24, null, 0)));
                 using var output = new MemoryStream();
                 enc.Save(output);
                 return output.ToArray();

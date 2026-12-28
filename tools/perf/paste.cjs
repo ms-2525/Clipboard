@@ -36,9 +36,43 @@ function pick(v, kind) {
   return null;
 }
 
+/** The list is showing `tab` with a selected, rendered row and no load/search busy flag. */
+async function listReady(c, tab, timeout = 5000) {
+  const end = Date.now() + timeout;
+  while (Date.now() < end) {
+    const s = await c.P.snap();
+    if (s.tab === tab && s.id > 0 && s.idx >= 0 && s.n > 0) {
+      const busy = await c.P.page.evaluate(() => document.querySelector('main.card')?.getAttribute('aria-busy') === 'true');
+      if (!busy) return s;
+    }
+    await sleep(25);
+  }
+  return null;
+}
+
+/** Keyboard keys need the list row focused, not the search field or a button (the matrix ignores keys there). */
+async function focusSelectedRow(c) {
+  return c.P.page.evaluate(() => {
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && active.matches('.list [role=option][data-id]')) return true;
+    const row = document.querySelector('.list [role=option][aria-selected="true"][tabindex="0"]')
+      ?? document.querySelector('.list [role=option][aria-selected="true"]');
+    if (!(row instanceof HTMLElement)) return false;
+    row.focus({ preventScroll: true });
+    return document.activeElement === row;
+  });
+}
+
 /** Keyboard only: Home/End/PageUp/PageDown/Up/Down until the wanted row id is the selected one. */
 async function navTo(c, want) {
   if (!(await ensureTab(c, want.tab))) return 'tab missing';
+  const ready = await listReady(c, want.tab);
+  if (!ready) {
+    const s = await c.P.snap();
+    const busy = await c.P.page.evaluate(() => document.querySelector('main.card')?.getAttribute('aria-busy') ?? null);
+    return `list not ready on ${want.tab} (snap ${JSON.stringify(s)}, busy=${busy})`;
+  }
+  if (!(await focusSelectedRow(c))) return `could not focus the selected row on ${want.tab}`;
   let page = 8, misses = 0;
   for (let step = 0, retargets = 0; step < 400; step++) {
     const s = await c.P.snap();
@@ -56,12 +90,20 @@ async function navTo(c, want) {
     else if (want.idx === s.n - 1 || (d > 0 && toEnd < d && toEnd < page)) key = 'end';
     else if (Math.abs(d) >= page) key = d > 0 ? 'pgdn' : 'pgup';
     else key = d > 0 ? 'down' : 'up';
+    const since = await c.P.now();
     const r = await c.py({ op: 'keys', seq: [{ k: key }] });
     // A refused key (foreground is not ours) used to wait 2 s per step for 400 steps: a 13-minute silent hang.
     if (!r.times.length) return `keys refused: foreground is ${JSON.stringify(r.aborted)}`;
-    const hit = await c.P.wait(`s.ev==='paint' && s.idx!==${s.idx}`, r.times[0], 2000);
-    if (!hit && ++misses > 5) return `no movement after ${key} (at row ${s.idx + 1} of ${s.n})`;
-    if (hit && (key === 'pgdn' || key === 'pgup')) page = Math.max(2, Math.abs(hit.idx - s.idx));
+    const hit = await c.P.wait(`s.ev==='paint' && s.idx!==${s.idx}`, since, 3000);
+    if (!hit) {
+      // A key can be lost while the page is busy or focus drifted: re-arm focus and retry a few times,
+      // but a list that genuinely does not move still fails.
+      if (++misses > 5) return `no movement after ${key} (at row ${s.idx + 1} of ${s.n})`;
+      await focusSelectedRow(c);
+      continue;
+    }
+    misses = 0;
+    if ((key === 'pgdn' || key === 'pgup') && hit.idx >= 0) page = Math.max(2, Math.abs(hit.idx - s.idx));
   }
   return 'could not reach row';
 }
@@ -126,9 +168,14 @@ async function waitNoToast(c) {
 }
 
 const maxId = async (c) => (await c.py({ op: 'db', sql: 'select coalesce(max(id),0) from items' })).rows[0][0];
+const sawSkip = (c, since) => c.P.page.evaluate(
+  ([t]) => window.__perf.L.some((e) => e.ev === 'event' && e.name === 'skipped' && e.t >= t),
+  [since],
+);
 
 async function capture(c) {
   const res = { toast: [], stored: [], captures: [] };
+  const failures = [];
   if (await shellUp(c)) await hideShell(c);
   await c.py({ op: 'focus' });
   for (const kind of ['text', 'table', 'photo', 'screenshot']) {
@@ -136,15 +183,29 @@ async function capture(c) {
       c.step(`copy ${kind} #${i + 1}`);
       await waitNoToast(c);
       const before = await maxId(c);
+      const since = await c.P.now();
       const set = await c.py({ op: 'setclip', kind, tag: Date.now() % 1e9, rows: 20000, cols: 50 });
       const toast = await c.py({ op: 'toast', pid: c.pid, timeout: 6000, ignore: [] });
-      let stored = null;
-      for (let w = 0; w < 100 && stored == null; w++) {
+      let stored = null, skipped = false;
+      for (let w = 0; w < 100 && stored == null && !skipped; w++) {
         const row = (await c.py({ op: 'db', sql: 'select id, kind from items where id > ? order by id desc limit 1', args: [before] })).rows[0];
         if (row) stored = { at: Date.now() - set.t, kind: row[1] };
+        else if (await sawSkip(c, since)) skipped = true;
         else await sleep(100);
       }
-      const rec = { kind, bytes: set.bytes, t: set.t, toastMs: toast.t ? Math.round(toast.t - set.t) : null, stored: !!stored, storedMs: stored?.at ?? null };
+      // A copy past the configured ceiling is expected to be skipped with the app's skip notice;
+      // an under-limit copy must be saved, and every copy must end in one of the two outcomes.
+      const limit = kind === 'text' || kind === 'table'
+        ? (c.cfg.maxTextBytes ?? 15 * 1024 * 1024)
+        : (c.cfg.maxImageBytes ?? 15 * 1024 * 1024);
+      const overLimit = set.bytes > limit;
+      const ok = !!stored || (skipped && overLimit);
+      const rec = { kind, bytes: set.bytes, t: set.t, toastMs: toast.t ? Math.round(toast.t - set.t) : null,
+        stored: !!stored, storedMs: stored?.at ?? null, skipped, ok };
+      if (!ok) {
+        rec.error = skipped ? `skipped an under-limit copy (${set.bytes} bytes <= ${limit})` : 'neither saved nor skipped';
+        failures.push(`${kind} #${i + 1}: ${rec.error}`);
+      }
       res.captures.push(rec);
       if (rec.toastMs != null) res.toast.push(rec.toastMs);
       if (rec.storedMs != null) res.stored.push(rec.storedMs);
@@ -159,7 +220,7 @@ async function capture(c) {
     const n = (await c.py({ op: 'db', sql: 'select count(*) from items where id > ?', args: [before] })).rows[0][0];
     res.bursts.push({ t, copies: 5, stored: n });
   }
-  return res;
+  return failures.length ? { ...res, captureError: failures.join('; ') } : res;
 }
 
 module.exports = { paste, capture, navTo };

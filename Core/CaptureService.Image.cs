@@ -110,6 +110,7 @@ namespace Clip.Core
                 CapturedAt = ClipboardItem.Stamp(),
                 SizeBytes = png.Length
             };
+            SetSourceMonitor(item, _sourceMonitor);
             toast = ToastBitmap(src);
             DiagLog.Write("capture", $"image build (decode/encode/thumb/hash/toast bitmap) in {DiagLog.Ms(start)} ms");
             return item;

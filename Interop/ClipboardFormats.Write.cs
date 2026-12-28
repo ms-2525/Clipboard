@@ -164,6 +164,9 @@ namespace Clip.Interop
                     FreeAll(prepared);
                 }
             }
+            // Windows keeps bumping the sequence until the clipboard closes; listeners (capture suppression,
+            // the hotkey guard, the paste landed check) compare against the settled number, not the in-lock one.
+            if (written) landedSeq = SequenceNumber();
             long total = DiagLog.Ms(begun);
             if (total > SlowWriteMs && DiagLog.Enabled)
                 DiagLog.Write("clipboard", $"write slow {total} ms: open {openMs} ms"

@@ -15,7 +15,7 @@ import { useClipboardKeys } from './useClipboardKeys'
 import { Keycaps, SHORTCUTS } from './shortcuts'
 import { afterPaint, diag, elapsed, setDiagEnabled } from './diag'
 import { stopDialogEscape } from './useDialogBehaviour'
-import { forgetBody, peekLinks } from './rich'
+import { forgetBody, noteSearchTyping, peekLinks } from './rich'
 import { isTableText } from './tsvTable'
 import type { TimeFormat } from './format'
 import {
@@ -52,6 +52,53 @@ interface Toast {
   error: boolean
   /** Full text for the native tooltip (an export's absolute path does not fit the toast). */
   hint?: string
+}
+
+const TOAST_MS = 2600
+
+/** One toast: auto-dismisses after TOAST_MS, pausing while hovered or holding keyboard focus. */
+function ToastView({ toast, onDismiss }: { toast: Toast; onDismiss: (id: number) => void }) {
+  const [hovered, setHovered] = useState(false)
+  const [focused, setFocused] = useState(false)
+  const remaining = useRef(TOAST_MS)
+  useEffect(() => {
+    if (hovered || focused) return
+    const started = performance.now()
+    const timer = window.setTimeout(() => onDismiss(toast.id), remaining.current)
+    return () => {
+      window.clearTimeout(timer)
+      remaining.current = Math.max(0, remaining.current - (performance.now() - started))
+    }
+  }, [focused, hovered, onDismiss, toast.id])
+  return (
+    <div
+      className={clsx('toast', toast.error && 'error')}
+      role={toast.error ? 'alert' : undefined}
+      title={toast.hint || undefined}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      onFocus={() => setFocused(true)}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFocused(false)
+      }}
+    >
+      <span className="ok">{toast.error ? <IconWarning /> : <IconCheck />}</span>
+      <div className="grow">
+        <div className="toast-title">{toast.title}</div>
+        <div className="toast-sub">{toast.sub}</div>
+      </div>
+      <button
+        className="icon-btn ghost"
+        // 20 px: WCAG 2.5.8 passes via the spacing exception (toast padding
+        // clears the 24 px circle). Enlarge if the toast layout densifies.
+        style={{ width: 20, height: 20 }}
+        onClick={() => onDismiss(toast.id)}
+        aria-label="Dismiss notification"
+      >
+        <IconClose />
+      </button>
+    </div>
+  )
 }
 
 /** Formats the host accepts for this clip; a file list has none, because the host refuses it. */
@@ -167,6 +214,8 @@ export default function App() {
   const [searchBusyVisible, setSearchBusyVisible] = useState(false)
   /** A cold tab with nothing cached yet: show Loading instead of a false "Nothing here" empty state. */
   const [loadingTab, setLoadingTab] = useState(false)
+  /** Delayed "Loading history…" cue so a fast warm init never flashes a label. */
+  const [loadBusyVisible, setLoadBusyVisible] = useState(false)
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
   const [loadError, setLoadError] = useState('')
   /** `tag:` dropdown: highlighted row plus whole-library counts, snapshotted when it opens. */
@@ -217,7 +266,9 @@ export default function App() {
   const showToast = useCallback((title: string, sub: string, error = false, hint?: string) => {
     const id = ++toastId.current
     setToasts((current) => [...current.slice(-1), { id, title, sub, error, hint }])
-    window.setTimeout(() => setToasts((current) => current.filter((toast) => toast.id !== id)), 2600)
+  }, [])
+  const dismissToast = useCallback((id: number) => {
+    setToasts((current) => current.filter((toast) => toast.id !== id))
   }, [])
 
   /** One place where a host config becomes live page state: theme, time format, list cap, zoom. */
@@ -327,6 +378,12 @@ export default function App() {
                 const rows = await host.getItems({ tabId: entry.id, offset: 0, limit: 200 })
                 if (rows.length > 0) itemsCache.current.set(key, rows)
               }
+              // First visit to Images otherwise waits for a whole-history search; warm its answer in the
+              // background (image-only filter, no tag scan) so the first tab switch paints from cache.
+              if (!imagesFound.current) {
+                const images = await host.search({ query: 'tag:image', tabId: null, limit: 500 })
+                if (!imagesFound.current) imagesFound.current = { query: 'tag:image', ...images }
+              }
             } catch {
               // Warming fails silently: the switch just fetches as before.
             }
@@ -344,6 +401,16 @@ export default function App() {
     load()
   }, [load])
 
+  useEffect(() => {
+    if (status !== 'loading') {
+      setLoadBusyVisible(false)
+      return
+    }
+    // Only reveal the cue after 120 ms, so a fast warm init never flashes a label.
+    const timer = window.setTimeout(() => setLoadBusyVisible(true), 120)
+    return () => window.clearTimeout(timer)
+  }, [status])
+
   const focusSearch = useCallback(() => {
     setSearchOpen(true)
     window.setTimeout(() => {
@@ -356,6 +423,7 @@ export default function App() {
   /** Only text the owner typed rides along to the next tab; tag chips and clears do not. */
   const setSearchText = useCallback((value: string) => {
     searchTyped.current = value.trim().length > 0
+    noteSearchTyping()
     setSearch(value)
     // Typing or clearing in the search box leaves the virtual Images tab; it becomes a normal search.
     setImages(false)
@@ -365,24 +433,60 @@ export default function App() {
     setSearch(value)
   }, [])
 
+  const lastSearchEdit = useRef(0)
   useEffect(() => {
-    const timer = window.setTimeout(() => setQuery(search.trim()), 120)
+    const next = search.trim()
+    const now = performance.now()
+    const gap = now - lastSearchEdit.current
+    lastSearchEdit.current = now
+    // Slow typing searches at once so the answer is ready by the next key; a fast burst waits for
+    // its pause so one search runs instead of seven.
+    // While `tag:image` is being typed, a bare "tag" would run a slow literal scan of every body:
+    // give the colon time to arrive; a user who really searches the word "tag" still gets it after the pause.
+    const delay = next.toLowerCase() === 'tag' ? 350 : gap < 100 || next.length <= 1 ? 70 : 25
+    const timer = window.setTimeout(() => setQuery(next), delay)
     return () => window.clearTimeout(timer)
   }, [search])
 
+  // A trailing `tag:` fragment that is still a prefix of a known tag is being typed in the dropdown:
+  // searching the literal partial text scans every body on the way to `tag:image` (and the page
+  // already shows the suggestion menu), so wait for a complete tag or unknown name.
+  const isPartialTagQuery = (q: string): boolean => {
+    const at = q.toLowerCase().lastIndexOf('tag:')
+    if (at < 0) return false
+    const after = q.slice(at)
+    if (/\s/.test(after)) return false
+    const frag = after.slice(4).toLowerCase()
+    if (canonicalTag(frag) != null) return false
+    return frag === '' || TAG_VOCAB.some((name) => name.startsWith(frag)) || Object.keys(TAG_ALIASES).some((alias) => alias.startsWith(frag))
+  }
+
   // Search is a query over the whole history, not a filter of the loaded page.
   useEffect(() => {
+    if (query && isPartialTagQuery(query)) {
+      searchSeq.current++
+      setSearching(false)
+      return
+    }
     if (!query) {
+      // Clearing the query (or leaving Images mid-search) ends the busy state even when the tab fetch below owns the rows.
+      setSearching(false)
       // A tab switch/reset already fetched this tab: its reply sets the rows, so skip the duplicate.
       if (servedTab.current != null && servedTab.current.tab === tab) {
         servedTab.current = null
         return
       }
       searchSeq.current++
-      setSearching(false)
       if (!lastQuery.current) return
       lastQuery.current = ''
       setFound(null)
+      // The tab's unfiltered page is still in memory: clearing the search restores it at once instead of
+      // asking the host for 1,000 rows again (a big reply that hitched typing and the next open).
+      const rows = itemsRef.current
+      if (rows.length > 0 && itemsCache.current.get(cacheKeyOf(tab)) === rows) {
+        setSelectedId((current) => (current != null && rows.some((row) => row.id === current) ? current : rows[0]?.id ?? null))
+        return
+      }
       const seq = ++tabSeq.current
       host
         .getItems({ tabId: tab, offset: 0, limit: 1000 })
@@ -523,6 +627,13 @@ export default function App() {
           if (seq !== tabSeq.current) return
           setLoadingTab(false)
           setTab(previous)
+          const back = itemsCache.current.get(cacheKeyOf(previous))
+          if (back) {
+            setItems(back)
+            setSelectedId((current) =>
+              current != null && back.some((row) => row.id === current) ? current : (back[0]?.id ?? null),
+            )
+          }
           showToast('Could not switch tab', messageOf(error), true)
         })
       void refreshTabs()
@@ -578,7 +689,7 @@ export default function App() {
     lastQuery.current = ''
     // Trailing space: the tag is done, so the `tag:` list stays closed.
     setSearchProgrammatic('tag:image ')
-    // First visit has nothing cached to show: skip the typing debounce so the search starts now, not 120 ms later.
+    // First visit has nothing cached to show: skip the typing debounce so the search starts now, not 80 ms later.
     if (!cached) setQuery('tag:image')
   }, [images, selectedId, setSearchProgrammatic, tab])
 
@@ -739,19 +850,23 @@ export default function App() {
     if (cached) setTagCounts(cached.counts) // instant reopen: no menu shift while totals refresh
     if (cached && Date.now() - cached.at < TAG_COUNTS_TTL_MS) return
     if (!cached) setTagCounts(null)
-    void Promise.all(
-      TAG_VOCAB.map((name) =>
-        host
-          .search({ query: `tag:${name}`, tabId: null, offset: 0, limit: 1 })
-          .then((result) => ({ name, total: result.total }))
-          .catch(() => ({ name, total: 0 })),
-      ),
-    ).then((rows) => {
-      const counts: Record<string, number> = {}
-      for (const row of rows) counts[row.name] = row.total
-      tagCountsCache.current = { counts, at: Date.now() }
-      if (alive) setTagCounts(counts)
-    })
+    // One host scan for every tag (an older host without tagCounts falls back to per-tag searches).
+    const request: Promise<Record<string, number>> = host.tagCounts
+      ? host.tagCounts()
+      : Promise.all(
+          TAG_VOCAB.map((name) =>
+            host
+              .search({ query: `tag:${name}`, tabId: null, offset: 0, limit: 1 })
+              .then((result) => ({ name, total: result.total }))
+              .catch(() => ({ name, total: 0 })),
+          ),
+        ).then((rows) => Object.fromEntries(rows.map((row) => [row.name, row.total])))
+    void request
+      .then((counts) => {
+        tagCountsCache.current = { counts, at: Date.now() }
+        if (alive) setTagCounts(counts)
+      })
+      .catch(() => {}) // advisory: the menu keeps showing names without totals
     return () => {
       alive = false
     }
@@ -769,16 +884,17 @@ export default function App() {
   useEffect(() => {
     setSuggestIndex((current) => Math.min(current, Math.max(0, suggestItems.length - 1)))
   }, [suggestItems.length])
-  /** Plain words of the query (no `tag:` filter, negated or not): what the rows highlight. */
-  const highlight = useMemo(
-    () =>
-      search
-        .split(/\s+/)
-        .map((word) => word.replace(/^-/, ''))
-        .filter((word) => word && !/^tag:[A-Za-z0-9_-]*$/i.test(word) && word.toLowerCase() !== 'tag:')
-        .filter((word) => word.length > 0),
-    [search],
-  )
+  /** Plain words of the shown query (no `tag:` filter, negated or not): what the rows highlight. */
+  const highlight = useMemo(() => {
+    // While a new query is still debouncing/searching, the rows on screen still belong to the last
+    // answered query; highlight those words, not the half-typed next one.
+    const shown = found?.query ?? query
+    return shown
+      .split(/\s+/)
+      .map((word) => word.replace(/^-/, ''))
+      .filter((word) => word && !/^tag:[A-Za-z0-9_-]*$/i.test(word) && word.toLowerCase() !== 'tag:')
+      .filter((word) => word.length > 0)
+  }, [found, query])
   const chooseTag = useCallback(
     (name: string) => {
       const at = search.search(/tag:/i)
@@ -953,6 +1069,8 @@ export default function App() {
       }
       if (clip.tabId == null && tabId != null) setAllCount((count) => Math.max(0, count - 1))
       else if (clip.tabId != null && tabId == null) setAllCount((count) => count + 1)
+      const label = moveDestinations.find((target) => target.id === tabId)?.label ?? 'Inbox'
+      showToast('Moved', `${clip.title || 'Clip'} → ${label}`)
       await refreshTabs()
       let rows: ClipItem[]
       try {
@@ -966,8 +1084,6 @@ export default function App() {
           ? current
           : rows[Math.min(Math.max(index, 0), rows.length - 1)]?.id ?? null,
       )
-      const label = moveDestinations.find((target) => target.id === tabId)?.label ?? 'Inbox'
-      showToast('Moved', `${clip.title || 'Clip'} → ${label}`)
     },
     [host, moveDestinations, refreshTabs, reload, showToast],
   )
@@ -1052,17 +1168,23 @@ export default function App() {
         remaining.shift()
         lastDeleted.current = remaining.length > 0 ? remaining : null
       }
-      lastDeleted.current = null
+    } catch (error) {
+      lastDeleted.current = remaining.length > 0 ? remaining : null
+      showToast('Could not restore the clip', messageOf(error), true)
+      undoInFlight.current = false
+      return
+    }
+    lastDeleted.current = null
+    showToast(entries.length === 1 ? 'Restored' : `Restored ${entries.length} clips`, `${entries[0].clip.app} · ${entries[0].clip.title}`)
+    try {
       // restore changes Inbox/tab counts; refresh them before the rows paint so the counts are never stale.
       await refreshTabs()
       await reload()
       setAnchorId(null)
       setSelectedIds([])
       setSelectedId(entries[0].clip.id)
-      showToast(entries.length === 1 ? 'Restored' : `Restored ${entries.length} clips`, `${entries[0].clip.app} · ${entries[0].clip.title}`)
     } catch (error) {
-      lastDeleted.current = remaining.length > 0 ? remaining : null
-      showToast('Could not restore the clip', messageOf(error), true)
+      showToast('Restored, but the list did not refresh', messageOf(error), true)
     } finally {
       undoInFlight.current = false
     }
@@ -1074,15 +1196,21 @@ export default function App() {
     try {
       await host.togglePin({ id: selected.id })
       diag('pin', `id=${selected.id} ok ${elapsed(t0)}ms`)
-      if (selected.tabId == null) setAllCount((count) => Math.max(0, count - 1))
-      else if (selected.pinned) setAllCount((count) => count + 1)
-      await refreshTabs()
-      await reload()
-      setSelectedId(selected.id)
-      showToast(selected.pinned ? 'Unpinned' : 'Pinned', `${selected.app} · ${selected.title}`)
     } catch (error) {
       diag('pin', `id=${selected.id} failed ${elapsed(t0)}ms`)
       showToast('Could not pin or unpin the clip', messageOf(error), true)
+      return
+    }
+    if (selected.tabId == null) setAllCount((count) => Math.max(0, count - 1))
+    else if (selected.pinned) setAllCount((count) => count + 1)
+    const label = selected.pinned ? 'Unpinned' : 'Pinned'
+    showToast(label, `${selected.app} · ${selected.title}`)
+    try {
+      await refreshTabs()
+      await reload()
+      setSelectedId(selected.id)
+    } catch (error) {
+      showToast(`${label}, but the list did not refresh`, messageOf(error), true)
     }
   }, [host, refreshTabs, reload, selected, showToast])
 
@@ -1241,7 +1369,7 @@ export default function App() {
       // One bridge call for the whole range: the host deletes in one transaction and compacts
       // once, so deleting 20 images shrinks the file instead of rewriting it 20 times.
       const result = (await host.delete({ ids: clips.map((clip) => clip.id) })) as
-        | { deletedIds?: number[] }
+        | { deletedIds?: number[]; restorableIds?: number[] }
         | undefined
       const goneIds = new Set(
         Array.isArray(result?.deletedIds) && result.deletedIds.length > 0
@@ -1252,8 +1380,12 @@ export default function App() {
       diag('delete', `id=${clips[0].id} n=${clips.length} ok=${deleted.length} ${elapsed(t0)}ms`)
       // The host also emits `deleted`; removing here keeps the rows gone even when it does not.
       // The count is owned by that event (it also covers a delete the page did not start).
-      // Only text is undoable (the host never buffers images); an image-only delete leaves nothing to undo.
-      lastDeleted.current = deleted.filter((clip) => clip.kind !== 'image').map(undoEntry)
+      // Only text is undoable (the host never buffers images, and its buffer keeps only the newest 5);
+      // use the host's restorable list so Ctrl+Z never offers a clip that cannot come back.
+      const restorable = Array.isArray(result?.restorableIds) ? new Set(result.restorableIds) : null
+      lastDeleted.current = deleted
+        .filter((clip) => clip.kind !== 'image' && (restorable ? restorable.has(clip.id) : true))
+        .map(undoEntry)
       if (lastDeleted.current.length === 0) lastDeleted.current = null
       drop(deleted)
       if (deleted.length > 0) tagCountsCache.current = null
@@ -1351,6 +1483,7 @@ export default function App() {
         listRef.current?.focusSelected()
       }, 50)
     } else {
+      setLoadingTab(true)
       setItems([])
       setSelectedId(null)
     }
@@ -1361,6 +1494,7 @@ export default function App() {
       .then((rows) => {
         if (servedTab.current?.seq === seq) servedTab.current = null
         if (seq !== tabSeq.current) return
+        setLoadingTab(false)
         const fetched = elapsed(t0)
         afterPaint((p) => diag('reset', `inbox fetch ${fetched}ms rows=${rows.length} painted ${p}`))
         setItems(rows)
@@ -1381,6 +1515,7 @@ export default function App() {
       })
       .catch(() => {
         if (servedTab.current?.seq === seq) servedTab.current = null
+        if (seq === tabSeq.current) setLoadingTab(false)
         window.setTimeout(() => listRef.current?.focusSelected(), 50)
       })
     void refreshTabs(true)
@@ -1424,6 +1559,7 @@ export default function App() {
     search,
     searchRef,
     onSelect: selectSingle,
+    onReveal: (id) => listRef.current?.reveal(id),
     onRangeExtend: extendSelection,
     onSearch: setSearchText,
     onSearchFocus: focusSearch,
@@ -1769,7 +1905,10 @@ export default function App() {
           </Tooltip.Root>
         </header>
 
-        <main className="card" aria-busy={searching || loadingTab || status === 'loading' || undefined}>
+        <main
+          className={clsx('card', status !== 'ready' && 'counts-pending')}
+          aria-busy={searching || loadingTab || status === 'loading' || undefined}
+        >
           <div className="card-head">
             <TabStrip
               tabs={tabs}
@@ -1788,18 +1927,24 @@ export default function App() {
             )}
             <span
               className="t-meta shown-count"
-              title={activeSearch ? `${visible.length.toLocaleString()} of ${activeSearch.total.toLocaleString()} matches on screen · Right-click to delete shown` : `${tabCount.toLocaleString()} clips in ${tabLabel} · Right-click to delete shown`}
+              title={
+                status !== 'ready'
+                  ? 'Loading clips'
+                  : activeSearch
+                    ? `${visible.length.toLocaleString()} of ${activeSearch.total.toLocaleString()} matches on screen · Right-click to delete shown`
+                    : `${tabCount.toLocaleString()} clips in ${tabLabel} · Right-click to delete shown`
+              }
               onContextMenu={(event) => {
                 event.preventDefault()
                 if (visible.length === 0) return
                 setCountMenu({ x: event.clientX, y: event.clientY })
               }}
             >
-              {activeSearch ? `${visible.length.toLocaleString()}/${activeSearch.total.toLocaleString()}` : tabCount.toLocaleString()}
+              {status !== 'ready' ? '' : activeSearch ? `${visible.length.toLocaleString()}/${activeSearch.total.toLocaleString()}` : tabCount.toLocaleString()}
             </span>
           </div>
 
-          {status === 'loading' && (
+          {status === 'loading' && loadBusyVisible && (
             <div className="list-wrap">
               <div className="empty">
                 <div className="empty-inner">
@@ -2094,23 +2239,7 @@ export default function App() {
 
       <div className="toast-region" aria-live="polite">
         {toasts.map((toast) => (
-          <div className={clsx('toast', toast.error && 'error')} key={toast.id} title={toast.hint || undefined}>
-            <span className="ok">{toast.error ? <IconWarning /> : <IconCheck />}</span>
-            <div className="grow">
-              <div className="toast-title">{toast.title}</div>
-              <div className="toast-sub">{toast.sub}</div>
-            </div>
-            <button
-              className="icon-btn ghost"
-              // 20 px: WCAG 2.5.8 passes via the spacing exception (toast padding
-              // clears the 24 px circle). Enlarge if the toast layout densifies.
-              style={{ width: 20, height: 20 }}
-              onClick={() => setToasts((current) => current.filter((entry) => entry.id !== toast.id))}
-              aria-label="Dismiss notification"
-            >
-              <IconClose />
-            </button>
-          </div>
+          <ToastView key={toast.id} toast={toast} onDismiss={dismissToast} />
         ))}
       </div>
     </Tooltip.Provider>

@@ -108,17 +108,28 @@ namespace Clip.Host
                 : ClipboardStore.ReadRecent(conn, ClipboardStore.MainHistoryLimit(maxItems));
 
             bool byTag = q.Include.Length > 0 || q.Exclude.Length > 0;
-            var meta = byTag ? ReadMeta(conn, all.Select(r => r.Id).ToList()) : null;
+            // A row is an "image" tag only by kind; the tag:image view needs no formats read or text pass for
+            // the hundreds of image rows, and formats for the returned page are read below like any word search.
+            var terms = TextTerms(q);
+            bool imageTagOnly = byTag && terms.Count == 0 && q.Exclude.Length == 0 && q.Terms.Length == 0 &&
+                Array.TrueForAll(q.Include, tag => tag == "image");
+            var meta = byTag && !imageTagOnly ? ReadMeta(conn, all.Select(r => r.Id).ToList()) : null;
 
             // A row carries only the preview, so a term past it is invisible in memory: the store answers
-            // that half with one full-body query per term. A database of short clips pays nothing.
-            var terms = TextTerms(q);
+            // that half with one full-body query per term. Only truncated rows whose preview did not already
+            // match need a body read; a database of short clips pays nothing.
             if (terms.Count > 0 && all.Exists(r => r.IsTruncated))
             {
-                // ReadFtsMatches (ReadTailMatches): symbol terms use FTS as a prefilter when the table exists;
-                // word terms always use the exact body match because tokens cannot express mid-word substrings.
+                var candidates = new List<HashSet<long>>(terms.Count);
+                foreach (var term in terms)
+                {
+                    var need = new HashSet<long>();
+                    foreach (var row in all)
+                        if (row.IsTruncated && !ClipSearch.Matches(row, null, term.Preview)) need.Add(row.Id);
+                    candidates.Add(need);
+                }
                 var ids = ClipboardStore.ReadFtsMatches(conn, terms.ConvertAll(t => t.Text),
-                    tabId.HasValue ? -1 : ClipboardStore.MainHistoryLimit(maxItems), tabId);
+                    tabId.HasValue ? -1 : ClipboardStore.MainHistoryLimit(maxItems), tabId, candidates);
                 for (int i = 0; i < terms.Count; i++) terms[i].Ids = ids[i];
             }
             // The tag half of the query, with no terms, so it reuses ClipSearch's tag rules alone. Unknown
@@ -134,20 +145,29 @@ namespace Clip.Host
                 string[] tags = null;
                 if (byTag)
                 {
-                    meta.TryGetValue(row.Id, out var info);
-                    tags = ClipTags.Classify(row, info?.Formats);
+                    if (imageTagOnly)
+                    {
+                        if (!string.Equals(row.Kind, "image", StringComparison.OrdinalIgnoreCase)) continue;
+                        tags = ImageTag;
+                    }
+                    else
+                    {
+                        meta.TryGetValue(row.Id, out var info);
+                        tags = ClipTags.Classify(row, info?.Formats);
+                    }
                 }
                 if (!TextPasses(row, terms)) continue;
-                if (byTag && !ClipSearch.Matches(row, tags, tagQuery)) continue;
+                if (byTag && !imageTagOnly && !ClipSearch.Matches(row, tags, tagQuery)) continue;
                 hits.Add(row);
                 hitTags?.Add(tags);
             }
 
             // The reply carries only this page, so a word query pays for tags on those rows alone.
-            if (!byTag && hits.Count > 0)
+            if ((!byTag || imageTagOnly) && hits.Count > 0)
                 meta = ReadMeta(conn, hits.Skip(offset).Take(limit).Select(r => r.Id).ToList());
 
             var items = new List<ItemDto>(Math.Min(limit, hits.Count));
+            meta ??= new Dictionary<long, ItemMeta>();
             for (int i = offset; i < hits.Count && items.Count < limit; i++)
             {
                 meta.TryGetValue(hits[i].Id, out var info);
@@ -156,6 +176,8 @@ namespace Clip.Host
             }
             return new SearchResult { Total = hits.Count, Items = items, UnknownTags = q.UnknownTags };
         }
+
+        static readonly string[] ImageTag = { "image" };
 
         /// <summary>
         /// One text term of the query: the preview check as the same one-term <see cref="ClipSearch"/> query,

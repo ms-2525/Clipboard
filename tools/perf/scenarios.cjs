@@ -16,6 +16,9 @@ async function openShell(c) {
     for (let i = 0; i < 20 && (await shellUp(c)); i++) await sleep(100);
     if (await shellUp(c)) return null;
   }
+  // Another open window (a notification or a test app) can take focus between steps; re-assert the target
+  // before timing so `op: open` is never refused as a foreign foreground.
+  await c.py({ op: 'focus' });
   const before = await c.P.now();
   const r = await c.py({ op: 'open' });
   if (!r.fg) return null;
@@ -74,21 +77,49 @@ async function quickOpen(c) {
 async function reopenAfterIdle(c) {
   const lat = [], notes = [];
   const pinned = (await c.P.tabs()).find((t) => /pinned/i.test(t.name))?.name;
+  const onInboxRow1 = (s) => s.tab === 'Inbox' && s.q === '' && s.idx === 0 && s.id > 0 && s.first === s.id;
   for (let i = 0; i < c.reps; i++) {
     c.step(`reopen #${i + 1}`);
     await openShell(c);
     if (pinned) await ensureTab(c, pinned);
     await hideShell(c);
+    const hideAt = await c.P.now();
     await sleep(5600);
     const before = await c.P.snap();
-    const r = await c.py({ op: 'keys', seq: [{ k: 'hot' }] });
-    const t0 = r.times[0];
-    const done = await c.P.wait("s.ev==='paint' && s.tab==='Inbox' && s.idx===0", t0, 6000);
-    const first = await c.P.wait("s.ev==='paint'", t0, 6000);
-    const reset = await c.P.wait("s.ev==='event' && s.name==='reset'", t0, 3000);
-    lat.push(done ? done.t - t0 : null);
-    notes.push({ shownBefore: before.tab, firstPaintTab: first?.tab ?? null, firstPaintMs: first ? Math.round(first.t - t0) : null,
-      resetEventMs: reset ? Math.round(reset.t - t0) : null, staleFrame: !!first && first.tab !== 'Inbox' });
+    // The shell resets to Inbox row 1 while hidden, so there need not be any new paint after the
+    // hotkey. Verify the live page state / first-row marker instead of waiting for a paint event.
+    const r = await c.py({ op: 'open' });
+    if (!r.fg) {
+      lat.push(null);
+      notes.push({ shownBefore: before.tab, firstPaintTab: null, firstPaintMs: null, resetEventMs: null, staleFrame: true });
+      await hideShell(c);
+      continue;
+    }
+    let s = await c.P.snap();
+    let landed = onInboxRow1(s) ? s : null;
+    if (!landed) {
+      // A reset emitted on show lands asynchronously: allow that fallback briefly without requiring a paint.
+      const end = Date.now() + 1500;
+      while (!landed && Date.now() < end) {
+        await sleep(25);
+        s = await c.P.snap();
+        if (onInboxRow1(s)) landed = s;
+      }
+    }
+    let ms = null;
+    if (landed) {
+      // Same latency channel as quickOpen: hotkey -> the page receiving a live Home key.
+      const k = await c.py({ op: 'keys', seq: [{ k: 'home' }] });
+      const hit = k.times.length ? await c.P.wait("s.ev==='key' && s.key==='Home'", r.hot, 3000) : null;
+      ms = hit ? hit.t - r.hot : null;
+    }
+    lat.push(ms);
+    const reset = await c.P.page.evaluate(([from]) => {
+      const e = window.__perf.L.find((x) => x.ev === 'event' && x.name === 'reset' && x.t >= from);
+      return e ? e.t : null;
+    }, [hideAt]);
+    notes.push({ shownBefore: before.tab, firstPaintTab: landed?.tab ?? s.tab ?? null, firstPaintMs: ms != null ? Math.round(ms) : null,
+      resetEventMs: reset != null ? Math.round(reset - r.hot) : null, staleFrame: !landed });
     await hideShell(c);
   }
   return { reopen: lat, reopenNotes: notes };
@@ -120,11 +151,11 @@ async function arrows(c) {
     for (let i = 0; i < 3; i++) {
       const s0 = await c.P.snap();
       if (s0.idx >= s0.n - 1) { res.pageNotes = [`gap ${gap}ms: ${s0.n} rows fit without paging`]; break; }
-      const since = await c.P.now();
       r = await c.py({ op: 'keys', seq: [{ k: 'pgdn' }] });
       if (!r.times.length) { page.push(null); continue; }
-      const hit = await c.P.wait(`s.ev==='paint' && s.idx>${s0.idx}`, since, 3000);
-      page.push(hit ? Math.round(hit.t - since) : null);
+      // Same clock as every other key: the send time, never the harness round trip before it.
+      const hit = await c.P.wait(`s.ev==='paint' && s.idx>${s0.idx}`, r.times[0], 3000);
+      page.push(hit ? Math.round(hit.t - r.times[0]) : null);
     }
     res.pagedown = (res.pagedown ?? []).concat(page);
     const jumps = [];
@@ -194,15 +225,17 @@ async function search(c) {
       const echo = await c.P.wait(`s.ev==='paint' && s.q===${JSON.stringify(q)}`, sincePage, 5000);
       if (!echo) { res['search-results'].push(null); continue; }
       let last = '', steady = 0, done = null;
-      for (let w = 0; w < 100; w++) {
+      for (let w = 0; w < 400; w++) {
         const s = await c.P.snap();
-        if (s.q !== q) { last = ''; await sleep(100); continue; }
-        const key = JSON.stringify([s.rows, s.first, s.count]);
+        if (s.q !== q) { last = ''; await sleep(25); continue; }
+        // Track the result set (total hits, first row, count label), not the number of mounted DOM rows:
+        // a preview body loading later re-measures row heights and remounts the virtual window without the results changing.
+        const key = JSON.stringify([s.n, s.first, s.count]);
         const t = await c.P.now();
         if (key === last) {
           if (t - steady >= 500) { done = steady; break; } // settled when the rows last changed, not when we stopped watching
         } else { last = key; steady = t; }
-        await sleep(100);
+        await sleep(25); // finer than the 100 ms polls this used to take: the change time is observed, not rounded up
       }
       res['search-results'].push(done != null ? Math.round(done - echo.t) : null);
     }

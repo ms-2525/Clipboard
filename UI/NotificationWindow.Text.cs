@@ -156,10 +156,10 @@ namespace Clip.UI
                 FillText(new ClipboardItem { Kind = "text", Text = "Name\tAmount\nRent\t5,000\n" },
                     _cfg.Notification.Width, _cfg.Notification.Height);
             }
-            catch (Exception) { } // a warm-up is only a speed-up: if it fails the first real toast just pays the cost
             finally
             {
                 // The grid pass leaves Consolas / NoWrap behind; a first fallback toast must not inherit it.
+                // Failures propagate to WarmHidden, which logs them and still hides/restores the toast.
                 Body.FontFamily = face;
                 Body.TextWrapping = wrapping;
             }

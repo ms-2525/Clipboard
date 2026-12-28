@@ -3,7 +3,7 @@ import { useVirtualizer } from '@tanstack/react-virtual'
 import type { ClipBody, ClipItem, ItemPreview } from './host'
 import { dateBucket, type TimeFormat } from './format'
 import { IconEmptyStack } from './icons'
-import { clampLines, loadRow, rowFetches, warmNeighbors } from './rich'
+import { clampLines, loadRow, previewFetchRow, rowFetches, warmNeighbors } from './rich'
 import { ClipItemView, type RowContext } from './ClipRow'
 
 interface Props {
@@ -39,6 +39,7 @@ export interface ClipListHandle {
   pageBy: (direction: 1 | -1) => void
   /** Section jumps put their first row at the top of the viewport, not wherever minimal scroll lands. */
   revealTop: (id: number) => void
+  reveal: (id: number) => void
   /** The window just appeared: hand the keyboard to the selected row so arrows work immediately. */
   focusSelected: () => void
 }
@@ -111,12 +112,14 @@ export const ClipList = forwardRef<ClipListHandle, Props>(function ClipList(
   useEffect(() => {
     if (selectedId == null) return
     // A capture (prepend or reorder) must not drag the list to the selection; a filter or tab
-    // change must.
+    // change must. The exception is a selected row that the capture itself moved out of view
+    // (a pasted/re-copied row jumps to the top while selected): leave that selection off-screen
+    // and the next hotkey opens with nothing highlighted.
+    const idx = clips.findIndex((clip) => clip.id === selectedId)
     if (dataMoved.current) {
       dataMoved.current = false
-      return
+      if (idx >= 0 && virt.getVirtualItems().some((entry) => entry.index === idx)) return
     }
-    const idx = clips.findIndex((clip) => clip.id === selectedId)
     if (idx < 0) return
     const viewport = scrollRef.current?.clientHeight ?? 0
     const offset = virt.scrollOffset ?? 0
@@ -142,7 +145,9 @@ export const ClipList = forwardRef<ClipListHandle, Props>(function ClipList(
     const idx = clips.findIndex((entry) => entry.id === selectedId)
     if (idx < 0) return
     const clip = clips[idx]
-    if (clip && rowFetches(clip, !!getItemPreview)) void loadRow(clip, clampLines(maxLines), getItem, getItemPreview)
+    // Preview-head rows wait for their mounted RowBody's rest debounce; only rich bodies load eagerly.
+    if (clip && rowFetches(clip, !!getItemPreview) && !previewFetchRow(clip, !!getItemPreview))
+      void loadRow(clip, clampLines(maxLines), getItem, getItemPreview)
     return warmNeighbors(clips, idx, clampLines(maxLines), getItem, getItemPreview)
   }, [clips, selectedId, getItem, getItemPreview, maxLines])
 
@@ -204,6 +209,10 @@ export const ClipList = forwardRef<ClipListHandle, Props>(function ClipList(
       revealTop: (id) => {
         const index = clips.findIndex((clip) => clip.id === id)
         if (index >= 0) virt.scrollToIndex(index, { align: 'start' })
+      },
+      reveal: (id) => {
+        const index = clips.findIndex((clip) => clip.id === id)
+        if (index >= 0) virt.scrollToIndex(index, { align: 'auto' })
       },
       focusSelected: () => {
         if (selectedId == null) return

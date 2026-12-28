@@ -380,7 +380,7 @@ ORDER BY sort_seq DESC, id DESC LIMIT $m";
         /// <c>clip_search_match</c>), so the caller never has to read long bodies into memory.
         /// </summary>
         internal static List<HashSet<long>> ReadTailMatches(SqliteConnection conn, List<string> terms,
-            int max, long? tabId)
+            int max, long? tabId, IReadOnlyList<HashSet<long>> candidates = null)
         {
             var sets = new List<HashSet<long>>(terms.Count);
             EnsureExactMatch(conn);
@@ -390,27 +390,35 @@ ORDER BY sort_seq DESC, id DESC LIMIT $m";
                 probe.CommandText = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'items_fts'";
                 hasFts = probe.ExecuteScalar() != null;
             }
-            foreach (string term in terms)
+            for (int ti = 0; ti < terms.Count; ti++)
             {
-                // Symbol terms (emails, paths, URLs) scan only bodies the word index says can hold them:
-                // a full scan pushes every long body (hundreds of MB at stress scale) through the callback.
-                // A word term cannot be prefiltered by tokens: its letters may sit mid-token ("udget" in "budget").
-                string pre = hasFts && ClipSearch.ToFtsTerm(term) == null ? ClipSearch.ToFtsPrefilter(term) : null;
-                HashSet<long> ids;
-                try { ids = ScanTerm(conn, term, pre, max, tabId); }
-                catch (SqliteException) when (pre != null)
+                string term = terms[ti];
+                HashSet<long> cand = candidates != null && ti < candidates.Count ? candidates[ti] : null;
+                var ids = new HashSet<long>();
+                if (cand != null)
                 {
-                    // A damaged FTS index must not turn a symbol search into a bridge error.
-                    ids = ScanTerm(conn, term, null, max, tabId);
+                    // The caller already proved every truncated row whose preview does not match is in cand;
+                    // scan only those few bodies with the exact predicate (no FTS: its folding can false-hit).
+                    ScanCandidates(conn, term, cand, ids);
+                }
+                else
+                {
+                    // Symbol terms (emails, paths, URLs) scan only bodies the word index says can hold them.
+                    string pre = hasFts && ClipSearch.ToFtsTerm(term) == null ? ClipSearch.ToFtsPrefilter(term) : null;
+                    try { ScanTermInto(ids, conn, term, pre, max, tabId); }
+                    catch (SqliteException) when (pre != null)
+                    {
+                        // A damaged FTS index must not turn a symbol search into a bridge error.
+                        ScanTermInto(ids, conn, term, null, max, tabId);
+                    }
                 }
                 sets.Add(ids);
             }
             return sets;
         }
 
-        static HashSet<long> ScanTerm(SqliteConnection conn, string term, string pre, int max, long? tabId)
+        static void ScanTermInto(HashSet<long> ids, SqliteConnection conn, string term, string pre, int max, long? tabId)
         {
-            var ids = new HashSet<long>();
             using var cmd = conn.CreateCommand();
             cmd.CommandText = @"
 SELECT b.item_id FROM item_bodies b JOIN items i ON i.id = b.item_id WHERE " + (tabId.HasValue ? "i.tab_id = $tab" : "i.tab_id IS NULL") +
@@ -423,7 +431,28 @@ ORDER BY i.sort_seq DESC, i.id DESC LIMIT $m";
             cmd.Parameters.AddWithValue("$m", max);
             using var r = cmd.ExecuteReader();
             while (r.Read()) ids.Add(r.GetInt64(0));
-            return ids;
+        }
+
+        static void ScanCandidates(SqliteConnection conn, string term, HashSet<long> candidates, HashSet<long> ids)
+        {
+            if (candidates.Count == 0) return;
+            var list = new List<long>(candidates);
+            for (int start = 0; start < list.Count; start += 500)
+            {
+                int count = Math.Min(500, list.Count - start);
+                using var cmd = conn.CreateCommand();
+                var names = new string[count];
+                for (int i = 0; i < count; i++)
+                {
+                    names[i] = "$c" + i;
+                    cmd.Parameters.AddWithValue(names[i], list[start + i]);
+                }
+                cmd.Parameters.AddWithValue("$q", term);
+                cmd.CommandText = "SELECT b.item_id FROM item_bodies b WHERE b.item_id IN (" +
+                    string.Join(",", names) + ") AND clip_search_match(b.text, $q) = 1";
+                using var r = cmd.ExecuteReader();
+                while (r.Read()) ids.Add(r.GetInt64(0));
+            }
         }
 
         /// <summary>Registers SearchService's exact predicate once per connection; CreateFunction rejects duplicates.</summary>
@@ -453,12 +482,12 @@ ORDER BY i.sort_seq DESC, i.id DESC LIMIT $m";
         const string WholeSizeBytesSql = BodyImageBytesSql + " + " + FormatsBytesSql;
 
         /// <summary>
-        /// Full-body term ids for <see cref="ReadTailMatches"/>. FTS5's word/prefix index cannot answer infix
-        /// substrings ("udget" in "budget") or exact punctuation phrases, so word terms use the exact
-        /// <c>clip_search_match</c> predicate; the index remains a safe prefilter for symbol terms only.
+        /// Full-body term ids for <see cref="ReadTailMatches"/>. When the caller passes candidate rows (those
+        /// whose preview did not already match), only those bodies are scanned with the exact predicate.
         /// </summary>
         internal static List<HashSet<long>> ReadFtsMatches(SqliteConnection conn, List<string> terms,
-            int max, long? tabId) => ReadTailMatches(conn, terms, max, tabId);
+            int max, long? tabId, IReadOnlyList<HashSet<long>> candidates = null) =>
+            ReadTailMatches(conn, terms, max, tabId, candidates);
 
         /// <summary>Rich bodies for one row, loaded when the card or the paste path actually needs them.</summary>
         public ClipboardItem GetRich(long id)

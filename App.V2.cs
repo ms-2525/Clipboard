@@ -2,17 +2,11 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Threading;
-using System.Threading.Tasks;
-using System.Windows;
-using System.Windows.Media;
-using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Clip.Core;
 using Clip.Host;
 using Clip.Interop;
 using Clip.UI;
-using H.NotifyIcon;
-using Microsoft.Win32;
 
 namespace Clip
 {
@@ -74,7 +68,7 @@ namespace Clip
             Directory.CreateDirectory(Path.GetDirectoryName(db));
             _store = new ClipboardStore(db);
 
-            _notif = new NotificationWindow(_cfg);
+            _notif = new ToastThread(_cfg);
             // Composition-root hooks: Host calls back into the app for the WPF theme and hotkey windows
             // instead of importing Clip.App (layering: Host -> Core|Interop only).
             ClipHost.ApplyThemeFromSettings = ApplyThemeFromSettings;
@@ -82,6 +76,9 @@ namespace Clip
             ClipHost.HotkeyRegistered = plain => (plain ? _hotkeyPlain : _hotkey) != null;
             // Settings' Preview shows the real toast at the real coordinates, not a picture of one.
             // Each click cycles short text -> long text -> table -> image, so every cap can be judged as-is.
+            // Preview passes force: true so the visible sample still works while Notifications is off.
+            // Shell paste failures are critical feedback (the shell may already be hidden): they call
+            // ShowMessage directly with force, not Notify, so they still appear when Notifications is off.
             int previewStep = 0;
             _shell = new ShellWindow(_store, _cfg, db, () =>
             {
@@ -109,7 +106,7 @@ namespace Clip
                         WindowTitle = "Notification preview (table)",
                         CapturedAt = ClipboardItem.Stamp(),
                         SizeBytes = ledger.Length * 2
-                    });
+                    }, force: true);
                     return;
                 }
                 if (step == 0)
@@ -121,7 +118,7 @@ namespace Clip
                         WindowTitle = "Notification preview (short)",
                         CapturedAt = ClipboardItem.Stamp(),
                         SizeBytes = 13
-                    });
+                    }, force: true);
                 else if (step == 1)
                     _notif?.ShowFor(new ClipboardItem
                     {
@@ -131,7 +128,7 @@ namespace Clip
                         WindowTitle = "Notification preview (long)",
                         CapturedAt = ClipboardItem.Stamp(),
                         SizeBytes = 640
-                    });
+                    }, force: true);
                 else
                 {
                     byte[] png = SamplePreviewPng();
@@ -143,18 +140,19 @@ namespace Clip
                         WindowTitle = "Notification preview (image)",
                         CapturedAt = ClipboardItem.Stamp(),
                         SizeBytes = png.Length
-                    }, CaptureService.ToastPreview(png));
+                    }, CaptureService.ToastPreview(png), force: true);
                 }
-            }, message => _notif?.ShowMessage(message));
+            }, message => _notif?.ShowMessage(message, force: true));
             // Both windows are topmost; activating the shell raises it above a toast still on screen.
             // Re-raise the toast after activation so a notification is never buried behind the main window.
-            _shell.Activated += (s, e) => Dispatcher.BeginInvoke(new Action(() => _notif?.RaiseIfOnScreen()));
+            _shell.Activated += (s, e) => PostToUi(DispatcherPriority.Normal, () => _notif?.RaiseIfOnScreen());
             _shell.ExitRequested += ExitV2;
             _shell.Closed += (s, e) =>
             {
                 try
                 {
                     // Each teardown step is best-effort: one failure must not leave the hidden process holding the mutex.
+                    BestEffort("shutdown", () => { _notif?.Close(); _notif = null; });
                     BestEffort("shutdown", () => _store?.Dispose());
                     _store = null;
                     BestEffort("shutdown", () => Config.FlushQueued());
@@ -170,52 +168,39 @@ namespace Clip
             BuildV2Tray();
 
             _capture = new CaptureService(_store, _cfg);
-            // Both events fire on the capture thread: all clipboard, hashing, decode and DB work is already done there,
-            // so the UI thread only receives the finished item. Background priority sits below Input: keys and the popup go first.
+            // Both events fire on the capture thread: all clipboard, hashing, decode and DB work is already done there.
+            // Page events still marshal to the UI at Background priority (below Input, so keys and the popup go first);
+            // toasts go straight to ToastThread from the capture thread so a stalled UI thread can never delay them.
             _capture.Captured += (item, toastImage) =>
             {
                 long queued = Stopwatch.GetTimestamp();
-                Dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(() =>
+                PostToUi(DispatcherPriority.Background, () =>
                 {
-                    long waited = DiagLog.Ms(queued);
-                    long start = Stopwatch.GetTimestamp();
                     using (DiagLog.Step("capture", "notify page", 20))
                         _shell?.NotifyCaptured(item);
-                    if (!_cfg.Notification.Enabled) return;
-                    if (ToastEcho.IsStale(waited)) { DiagLog.Write("toast", $"skipped stale toast for id {item.Id} ({item.Kind}): queued {waited} ms behind the UI thread"); return; }
-                    using (DiagLog.Step("toast", "show " + item.Kind, long.MaxValue))
-                        _notif?.ShowFor(item, toastImage);
-                    DiagLog.Write("toast", $"queued for id {item.Id} ({item.Kind}): waited {waited} ms for the UI thread, built in {DiagLog.Ms(start)} ms");
-                }));
+                });
+                if (!_cfg.Notification.Enabled) return;
+                // ToastThread logs "queued for id ..." only after ShowFor actually attempts a presentation.
+                _notif?.ShowFor(item, toastImage, queued);
             };
             _capture.Skipped += reason =>
             {
                 DiagLog.Write("capture", "skipped: " + reason);
                 string text = reason ?? "";
                 long queued = Stopwatch.GetTimestamp();
-                Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
-                {
-                    _shell?.NotifySkipped(reason);
-                    if (!_cfg.Notification.Enabled) return;
-                    long waited = DiagLog.Ms(queued);
-                    if (ToastEcho.IsStale(waited)) { DiagLog.Write("toast", $"skipped stale message: queued {waited} ms behind the UI thread"); return; }
-                    using (DiagLog.Step("toast", "show message", 0))
-                        _notif?.ShowMessage(text);
-                }));
+                PostToUi(DispatcherPriority.Background, () => _shell?.NotifySkipped(reason));
+                if (!_cfg.Notification.Enabled) return;
+                using (DiagLog.Step("toast", "show message", 0))
+                    _notif?.ShowMessage(text, queued);
             };
             _capture.Partial += reason =>
             {
                 DiagLog.Write("capture", "partial: " + reason);
                 string text = reason ?? "";
                 long queued = Stopwatch.GetTimestamp();
-                Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
-                {
-                    if (!_cfg.Notification.Enabled) return;
-                    long waited = DiagLog.Ms(queued);
-                    if (ToastEcho.IsStale(waited)) { DiagLog.Write("toast", $"skipped stale message: queued {waited} ms behind the UI thread"); return; }
-                    using (DiagLog.Step("toast", "show message", 0))
-                        _notif?.ShowMessage(text);
-                }));
+                if (!_cfg.Notification.Enabled) return;
+                using (DiagLog.Step("toast", "show message", 0))
+                    _notif?.ShowMessage(text, queued);
             };
             // A paste Clip injects is Clip's own clipboard write, not a new copy.
             ClipHost.SuppressCapture = seq => _capture?.Suppress(seq);
@@ -223,242 +208,32 @@ namespace Clip
             // A damaged data page is only found on the first write: say so once and let the page drop stale rows.
             // Raised by capture after that save's Captured/Skipped event (already queued at Background), so the
             // ContextIdle action runs last and the notice is never overwritten by the capture card.
-            _capture.CorruptionRecovered += () => Dispatcher.BeginInvoke(DispatcherPriority.ContextIdle, new Action(() =>
+            _capture.CorruptionRecovered += () => PostToUi(DispatcherPriority.ContextIdle, () =>
             {
-                _notif?.ShowMessage(ClipboardStore.CorruptionNotice);
+                Notify(ClipboardStore.CorruptionNotice);
                 _shell?.NotifyCorruption();
-            }));
+            });
+            // Start listening only once every handler is wired: an early copy must still reach the page and toast.
+            _capture.Start();
 
-            // The toast pays its first-show cost off the critical path, but ahead of the first capture toast
-            // (Background); ApplicationIdle ran after it and left the first toast paying WPF Show().
-            Dispatcher.BeginInvoke(new Action(() => _notif?.WarmHidden()), DispatcherPriority.Normal);
+            // The toast thread warms its window as its first dispatcher operation, ahead of any queued toast.
 
             // The constructor already moved a corrupt file aside: the tray must say where the history went.
             if (_store.RecoveredFromCorruption)
-                Dispatcher.BeginInvoke(new Action(() => _notif?.ShowMessage(ClipboardStore.CorruptionNotice)),
-                    DispatcherPriority.ApplicationIdle);
+                PostToUi(DispatcherPriority.ApplicationIdle, () => Notify(ClipboardStore.CorruptionNotice));
 
             RegisterV2Hotkeys();
             ListenForShow();
             WatchTheme();
+            // The page is built on demand (ShellWindow.ShowShell/Warm) so startup never pays for a hidden WebView2.
             // A launch that lands silently in the tray is a mystery: name the hotkey on every cold start,
             // after the first idle. Never replace a corruption notice, a hotkey-conflict warning, or a
             // shell load-failure notice.
-            Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
+            PostToUi(DispatcherPriority.ApplicationIdle, () =>
             {
                 if (_store?.RecoveredFromCorruption == true || !_popupHotkeyOk || _shell?.LoadFailed == true) return;
-                _notif?.ShowMessage($"{Product} is running. Press {_cfg.Hotkey} to open the list.");
-            }));
-        }
-
-        /// <summary>Owns a named mutex; an abandoned one belonged to a crash, so this process takes it over.</summary>
-        static bool Own(Mutex mutex)
-        {
-            try { return mutex.WaitOne(0); }
-            catch (AbandonedMutexException) { return true; }
-        }
-
-        static void Release(Mutex mutex)
-        {
-            if (mutex == null) return;
-            try { mutex.ReleaseMutex(); } catch { } // a mutex this process does not own: nothing to release
-            mutex.Dispose();
-        }
-
-        /// <summary>A second launch pokes the running instance's listener; the window comes forward there.</summary>
-        static void SignalRunningShell()
-        {
-            for (int i = 0; i < 60; i++)
-            {
-                if (EventWaitHandle.TryOpenExisting($"{Product}.V2.Show", out var signal))
-                {
-                    using (signal) signal.Set();
-                    return;
-                }
-                Thread.Sleep(50); // the running instance may still be creating its listener
-            }
-        }
-
-        void ListenForShow()
-        {
-            var thread = new Thread(() =>
-            {
-                while (_showSignal.WaitOne())
-                {
-                    try { Dispatcher.BeginInvoke(new Action(() => _shell?.ShowShell())); }
-                    catch (InvalidOperationException) { return; } // shutting down
-                }
-            })
-            { IsBackground = true, Name = "Clip v2 show" };
-            thread.Start();
-        }
-
-        void RegisterV2Hotkeys()
-        {
-            _hotkey?.Dispose();
-            _hotkeyPlain?.Dispose();
-            _hotkey = null;
-            _hotkeyPlain = null;
-            _shell?.ClearHotkeyFailures();
-
-            var popup = new HotKeyWindow(_cfg.Hotkey, () => _shell?.Toggle());
-            var plain = new HotKeyWindow(_cfg.HotkeyPlain, () => _shell?.PasteLatestPlain());
-            _popupHotkeyOk = popup.Registered; // the startup hint must not promise a hotkey that failed to register
-            // Each binding reports its own failure: a taken Ctrl+Shift+V must never disable Alt+V.
-            if (popup.Registered) _hotkey = popup;
-            else
-            {
-                _shell?.NotifyHotkeyFailed(_cfg.Hotkey);
-                _notif?.ShowMessage($"{_cfg.Hotkey} is already used by another app, so Clip cannot use it. Choose a different shortcut in Settings.");
-                popup.Dispose();
-            }
-            if (plain.Registered) _hotkeyPlain = plain;
-            else
-            {
-                _shell?.NotifyHotkeyFailed(_cfg.HotkeyPlain);
-                _notif?.ShowMessage($"{_cfg.HotkeyPlain} is already used by another app, so Clip cannot use it. Choose a different shortcut in Settings.");
-                plain.Dispose();
-            }
-        }
-
-        void BuildV2Tray()
-        {
-            _tray = new TaskbarIcon
-            {
-                Icon = TrayIcon.Create(),
-                ToolTipText = $"{Product}: clipboard history"
-            };
-            // A double-click raises a second mouse-up inside the OS double-click interval; toggling on both
-            // would open then immediately close. Single click toggles at once, the second click is swallowed.
-            _tray.TrayLeftMouseUp += (s, e) =>
-            {
-                long now = Environment.TickCount64;
-                if (now - _lastTrayToggleTick < System.Windows.Forms.SystemInformation.DoubleClickTime) return;
-                _lastTrayToggleTick = now;
-                _shell?.Toggle();
-            };
-            _tray.TrayRightMouseUp += (s, e) => OpenV2TrayMenu();
-            _tray.TrayKeyboardContextMenu += (s, e) => OpenV2TrayMenu();
-            _tray.ForceCreate();
-        }
-
-        void OpenV2TrayMenu()
-        {
-            // Last known Start-on-login tick (the shell COM read is 0.5 s+); refresh it for the next open.
-            bool login = Autostart.Known ?? true;
-            _ = Autostart.ReadAsync();
-            TrayMenu.Show(new TrayMenu.Item[]
-            {
-                new($"Open: {_cfg.Hotkey}", null, Enabled: false),
-                new($"Show or hide {Product}", () => _shell?.Toggle()),
-                new("Settings…", () => _shell?.ShowForSettings()),
-                new("Notifications", () => { _cfg.Notification.Enabled = !_cfg.Notification.Enabled; SaveCfg(); },
-                    Checked: _cfg.Notification.Enabled),
-                new("Start on login", () =>
-                {
-                    bool want = !login;
-                    Autostart.WriteAsync(want).ContinueWith(t =>
-                    {
-                        if (!(t.IsCompletedSuccessfully && t.Result))
-                            DiagLog.Write("autostart", "tray write to " + (want ? "on" : "off") + " FAILED");
-                    });
-                }, Checked: login),
-                // Same flag as Settings' switch: off stops the log writer and freeze watchdog threads.
-                new("Diagnostic logs", () =>
-                {
-                    _cfg.DiagnosticLogs = !_cfg.DiagnosticLogs;
-                    DiagLog.SetEnabled(_cfg.DiagnosticLogs);
-                    SaveCfg();
-                }, Checked: _cfg.DiagnosticLogs),
-                new(null, null),
-                new("Open data folder", () =>
-                {
-                    try { Process.Start(new ProcessStartInfo(Config.DataDir) { UseShellExecute = true }); }
-                    catch (Exception) { _notif?.ShowMessage("Could not open the data folder."); }
-                }),
-                new("Open logs folder", () =>
-                {
-                    try
-                    {
-                        Directory.CreateDirectory(DiagLog.Folder);
-                        Process.Start(new ProcessStartInfo(DiagLog.Folder) { UseShellExecute = true });
-                    }
-                    catch (Exception) { _notif?.ShowMessage("Could not open the logs folder."); }
-                }),
-                new("Exit", ExitV2),
-            }, _cfg.Theme == "dark");
-        }
-
-        /// <summary>Persists the config through the single config.json writer; the snapshot carries the raw theme choice ("system" survives).</summary>
-        void SaveCfg() => Config.SaveQueued(_cfg.Snapshot(_themeSetting)).ContinueWith(
-            t => DiagLog.Write("config", "tray save FAILED " + t.Exception.GetBaseException().Message),
-            TaskContinuationOptions.OnlyOnFaulted);
-
-        /// <summary>Generated gradient PNG for the image-toast preview; cached, no test files needed.</summary>
-    static byte[] _previewPng;
-
-    static byte[] SamplePreviewPng()
-    {
-        if (_previewPng != null) return _previewPng;
-        const int w = 640, h = 400;
-        var wb = new WriteableBitmap(w, h, 96, 96, PixelFormats.Bgr32, null);
-        int stride = w * 4;
-        var px = new byte[h * stride];
-        for (int y = 0; y < h; y++)
-            for (int x = 0; x < w; x++)
-            {
-                int i = y * stride + x * 4;
-                px[i] = (byte)(x * 255 / w);
-                px[i + 1] = (byte)(y * 255 / h);
-                px[i + 2] = (byte)(128 - x * 100 / w + y * 60 / h);
-                px[i + 3] = 255;
-            }
-        wb.WritePixels(new Int32Rect(0, 0, w, h), px, stride, 0);
-        wb.Freeze();
-        var enc = new PngBitmapEncoder();
-        enc.Frames.Add(BitmapFrame.Create(wb));
-        using var ms = new MemoryStream();
-        enc.Save(ms);
-        _previewPng = ms.ToArray();
-        return _previewPng;
-    }
-
-    /// <summary>Follows Windows light/dark while the setting is "system"; the page hears only real changes.</summary>
-        void WatchTheme()
-        {
-            if (_themeSetting == "system") SystemEvents.UserPreferenceChanged += OnThemePreferenceChanged;
-        }
-
-        void OnThemePreferenceChanged(object sender, UserPreferenceChangedEventArgs e)
-        {
-            Dispatcher.BeginInvoke(new Action(() =>
-            {
-                string resolved = ApplyTheme(_themeSetting);
-                if (resolved == _cfg.Theme) return;
-                _cfg.Theme = resolved;
-                _shell?.NotifyThemeChanged(resolved);
-            }));
-        }
-
-        static void BestEffort(string source, Action step)
-        {
-            try { step(); }
-            catch (Exception ex) { LogCrash(source, ex); }
-        }
-
-        void ExitV2()
-        {
-            BestEffort("exit", () => DiagLog.Write("app", "exit requested")); // tray or Settings: proves the click arrived even if teardown later stalls
-            // One failed cleanup must never skip the remaining steps or the shell close below.
-            BestEffort("exit", () => { if (_themeSetting == "system") SystemEvents.UserPreferenceChanged -= OnThemePreferenceChanged; });
-            BestEffort("exit", TrayMenu.Dispose);
-            BestEffort("exit", () => { _hotkey?.Dispose(); _hotkey = null; });
-            BestEffort("exit", () => { _hotkeyPlain?.Dispose(); _hotkeyPlain = null; });
-            BestEffort("exit", () => { _capture?.Dispose(); _capture = null; });
-            BestEffort("exit", () => { _tray?.Dispose(); _tray = null; });
-            BestEffort("exit", () => { _notif?.Close(); _notif = null; });
-            _shell?.AllowClose();
-            _shell?.Close(); // Closed: store, mutexes and Shutdown; one path for every exit
+                Notify($"{Product} is running. Press {_cfg.Hotkey} to open the list.");
+            });
         }
     }
 }

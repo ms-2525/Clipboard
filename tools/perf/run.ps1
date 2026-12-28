@@ -40,10 +40,23 @@ try {
     $env:CLIP_V2_DEBUG_PORT = "$Port"
     $app = Start-Process -FilePath $exe -PassThru
     Remove-Item Env:CLIP_V2_DEBUG_PORT
+    # The shell is lazy (no WebView2 until first demand): tap the probe hotkey until its CDP port is up.
+    Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public static class PerfWarmHotkey {
+    [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+    public static void Send() {
+        keybd_event(0x11, 0, 0, UIntPtr.Zero); keybd_event(0x12, 0, 0, UIntPtr.Zero); keybd_event(0x7A, 0, 0, UIntPtr.Zero);
+        keybd_event(0x7A, 0, 2, UIntPtr.Zero); keybd_event(0x12, 0, 2, UIntPtr.Zero); keybd_event(0x11, 0, 2, UIntPtr.Zero);
+    }
+}
+'@
     $ready = $false
     for ($i = 0; $i -lt 60 -and -not $ready; $i++) {
         Start-Sleep -Milliseconds 500
         try { $ready = (Invoke-WebRequest -UseBasicParsing "http://127.0.0.1:$Port/json" -TimeoutSec 2).Content -match 'clip.local' } catch { } # not listening yet
+        if (-not $ready) { [PerfWarmHotkey]::Send() }
     }
     if (-not $ready) { throw 'ClipProbe page never came up on the debug port' }
     Start-Sleep -Seconds 2 # first paint + tab warm-up, as after a real login start

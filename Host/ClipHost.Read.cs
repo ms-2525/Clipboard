@@ -56,6 +56,10 @@ namespace Clip.Host
                     _metaReads.Post(method, ReadLane.List, () => Finish(id, () => CountsOf(_dbPath, maxItems)));
                     return;
 
+                case "tagCounts":
+                    _metaReads.Post(method, ReadLane.List, () => Finish(id, () => ReadTagCounts(_dbPath, maxItems)));
+                    return;
+
                 case "listTabs":
                     _metaReads.Post(method, ReadLane.List, () => Finish(id, () => ListTabs(_dbPath, _pinnedTabId)));
                     return;
@@ -81,9 +85,12 @@ namespace Clip.Host
                     string query = String(p, "query");
                     // A count probe (limit 1) never replaces a real search; a real one replaces the waiting one of its view.
                     string key = limit > 1 ? "search:" + (tabId?.ToString() ?? "main") : null;
-                    // Count probes (the tag dropdown's ~20 at once) wait behind the search the user is typing.
+                    // Real searches run on their own reader thread, so a full-body scan never delays a list,
+                    // body or tag reply; a newer search replaces the waiting one of its view. Count probes
+                    // (the tag dropdown's ~20 at once) stay on the light reader.
+                    var queue = limit > 1 ? _searchReads : _reads;
                     var lane = limit > 1 ? ReadLane.Search : ReadLane.Blob;
-                    _reads.Post(method, lane, () => Finish(id, () =>
+                    queue.Post(method, lane, () => Finish(id, () =>
                         ReadSearch(_dbPath, _pinnedTabId, maxItems, tabId, offset, limit, query)),
                         key, () => OnUi(() => Reply(Error(id, new OperationCanceledException("replaced by a newer search")))));
                     return;
@@ -184,6 +191,33 @@ namespace Clip.Host
                     return;
                 }
             }
+        }
+
+        /// <summary>
+        /// Whole-main-history tag counts in one scan: the search dropdown used to fire one full search per
+        /// tag (22 scans + 22 connections at stress scale). Counts include the "code" union over languages.
+        /// </summary>
+        static Dictionary<string, int> ReadTagCounts(string dbPath, int maxItems)
+        {
+            using var conn = OpenRead(dbPath);
+            var all = ClipboardStore.ReadRecent(conn, ClipboardStore.MainHistoryLimit(maxItems));
+            var meta = ReadMeta(conn, all.Select(r => r.Id).ToList());
+            var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            foreach (var row in all)
+            {
+                meta.TryGetValue(row.Id, out var info);
+                foreach (string tag in ClipTags.Classify(row, info?.Formats))
+                {
+                    counts.TryGetValue(tag, out int n);
+                    counts[tag] = n + 1;
+                    if (ClipTags.IsLanguageTag(tag))
+                    {
+                        counts.TryGetValue("code", out int code);
+                        counts["code"] = code + 1;
+                    }
+                }
+            }
+            return counts;
         }
 
         static object CountsOf(string dbPath, int maxItems)

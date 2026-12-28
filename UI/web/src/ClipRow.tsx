@@ -116,24 +116,30 @@ function RowImage({ id, title, getThumb, onSizeChange }: { id: number; title: st
       return
     }
     let alive = true
-    let request = thumbInflight.get(id)
-    if (!request) {
-      request = getThumb(id)
+    // Debounce: a fast PageDown/scroll through Images must not queue a preview decode for every row
+    // it passes; only rows that rest on screen ask for their picture. 160 ms outlasts a PageDown step.
+    const timer = window.setTimeout(() => {
+      if (!alive) return
+      let request = thumbInflight.get(id)
+      if (!request) {
+        request = getThumb(id)
+          .then((url) => {
+            // No answer yet (a just-captured image still being written) is not an answer: ask again next mount.
+            if (url) thumbCache.set(id, url)
+            return url
+          })
+          .finally(() => thumbInflight.delete(id))
+        thumbInflight.set(id, request)
+      }
+      request
         .then((url) => {
-          // No answer yet (a just-captured image still being written) is not an answer: ask again next mount.
-          if (url) thumbCache.set(id, url)
-          return url
+          if (alive) setSrc(url)
         })
-        .finally(() => thumbInflight.delete(id))
-      thumbInflight.set(id, request)
-    }
-    request
-      .then((url) => {
-        if (alive) setSrc(url)
-      })
-      .catch(() => {}) // advisory: the placeholder stays until the next mount
+        .catch(() => {}) // advisory: the placeholder stays until the next mount
+    }, 160)
     return () => {
       alive = false
+      window.clearTimeout(timer)
     }
   }, [id, getThumb])
 

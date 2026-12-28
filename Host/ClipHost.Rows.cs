@@ -24,9 +24,9 @@ namespace Clip.Host
             return cmd.ExecuteScalar() as string;
         }
 
-        /// <summary>One cached picture per id, at most about 24 MB; the list asks for the same rows again on every tab switch.</summary>
-        static readonly Dictionary<long, byte[]> PreviewCache = new Dictionary<long, byte[]>();
-        static readonly Queue<long> PreviewOrder = new Queue<long>();
+        /// <summary>One cached picture per database+id, at most about 24 MB; the list asks for the same rows again on every tab switch.</summary>
+        static readonly Dictionary<(string dbPath, long id), byte[]> PreviewCache = new Dictionary<(string, long), byte[]>();
+        static readonly Queue<(string dbPath, long id)> PreviewOrder = new Queue<(string, long)>();
         static long _previewBytes;
         const long PreviewCacheBytes = 24L * 1024 * 1024;
 
@@ -36,21 +36,22 @@ namespace Clip.Host
         /// </summary>
         internal static byte[] ReadImagePreviewAt(string dbPath, long id)
         {
+            var key = (dbPath, id);
             lock (PreviewCache)
-                if (PreviewCache.TryGetValue(id, out var hit)) return hit;
+                if (PreviewCache.TryGetValue(key, out var hit)) return hit;
             var (_, image) = ReadImageAt(dbPath, id);
             if (image == null) return null;
             byte[] preview = ImagePreview.Make(image, PreviewPx) ?? ReadThumbAt(dbPath, id);
             if (preview == null) return null;
             lock (PreviewCache)
             {
-                if (PreviewCache.ContainsKey(id)) return preview;
-                PreviewCache[id] = preview;
-                PreviewOrder.Enqueue(id);
+                if (PreviewCache.TryGetValue(key, out var existing)) return existing;
+                PreviewCache[key] = preview;
+                PreviewOrder.Enqueue(key);
                 _previewBytes += preview.Length;
                 while (_previewBytes > PreviewCacheBytes && PreviewOrder.Count > 1)
                 {
-                    long old = PreviewOrder.Dequeue();
+                    var old = PreviewOrder.Dequeue();
                     if (PreviewCache.Remove(old, out var gone)) _previewBytes -= gone.Length;
                 }
             }
