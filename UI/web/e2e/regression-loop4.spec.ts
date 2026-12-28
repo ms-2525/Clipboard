@@ -108,6 +108,51 @@ test('undo after deleting shown clips refreshes the tab counts', async ({ page }
   await expect(page.getByRole('tab', { name: `Inbox ${shown}` })).toBeVisible()
 })
 
+test('Settings stays readable and keeps its nav pinned at 720px (zoom breakpoint gap)', async ({ page }) => {
+  await page.setViewportSize({ width: 720, height: 560 })
+  await page.goto(BASE + '?mock=50')
+  await page.waitForSelector('.row')
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  await page.getByRole('button', { name: 'Appearance', exact: true }).click()
+
+  const layout = await page.evaluate(() => {
+    const pane = document.querySelector('.settings-pane') as HTMLElement
+    const group = document.querySelector('.set-group') as HTMLElement
+    const grow = document.querySelector('.set-row .grow') as HTMLElement
+    const cards = Array.from(document.querySelectorAll('.radio-row .radio-card')).map((el) => el.getBoundingClientRect().right)
+    return {
+      paneOverflow: pane.scrollWidth - pane.clientWidth,
+      groupRight: group.getBoundingClientRect().right,
+      cardRight: Math.max(...cards),
+      growWidth: grow.getBoundingClientRect().width,
+    }
+  })
+  expect(layout.paneOverflow).toBeLessThanOrEqual(1)
+  expect(layout.cardRight).toBeLessThanOrEqual(layout.groupRight + 1)
+  expect(layout.growWidth).toBeGreaterThan(150)
+
+  // A long section scrolled to the end must still show the pinned nav (it scrolled out before).
+  await page.getByRole('button', { name: 'Shortcuts', exact: true }).click()
+  const sticky = await page.evaluate(async () => {
+    const body = document.querySelector('.dialog-body') as HTMLElement
+    const nav = document.querySelector('.settings-nav') as HTMLElement
+    const before = nav.getBoundingClientRect().top
+    body.scrollTop = body.scrollHeight
+    await new Promise((resolve) => requestAnimationFrame(resolve))
+    const rect = nav.getBoundingClientRect()
+    return {
+      before,
+      after: rect.top,
+      bottom: rect.bottom,
+      scrollTop: body.scrollTop,
+      bodyBottom: body.getBoundingClientRect().bottom,
+    }
+  })
+  expect(sticky.scrollTop).toBeGreaterThan(0)
+  expect(Math.abs(sticky.after - sticky.before)).toBeLessThanOrEqual(4)
+  expect(sticky.bottom).toBeLessThanOrEqual(sticky.bodyBottom)
+})
+
 test('at 430x400 the in-page toast does not cover the empty-state guidance', async ({ page }) => {
   await page.setViewportSize({ width: 430, height: 400 })
   await page.goto(BASE + '?mock=50')

@@ -2770,12 +2770,11 @@ button.chip.tag:hover {
 .settings-nav {
   width: 196px;
   flex-shrink: 0;
-  align-self: stretch;
+  align-self: flex-start;
   display: flex;
   flex-direction: column;
   gap: 2px;
   padding: 8px 18px 8px 0;
-  border-right: 1px solid var(--divider);
   position: sticky;
   top: 0;
   background: var(--surface);
@@ -2824,6 +2823,7 @@ button.chip.tag:hover {
   flex-direction: column;
   gap: 14px;
   padding: 4px 0 10px 20px;
+  border-left: 1px solid var(--divider);
 }
 .settings-pane-head {
   display: flex;
@@ -2949,7 +2949,7 @@ button.chip.tag:hover {
 }
 .dialog.settings .set-row {
   gap: 16px;
-  padding: 9px 0;
+  padding: 7px 0;
 }
 .dialog.settings .set-row .label {
   font-size: 13px;
@@ -3018,30 +3018,28 @@ button.chip.tag:hover {
 .shortcut-groups .set-row {
   padding: 5px 0;
 }
-@media (min-width: 840px) {
-  .dialog.settings {
-    width: 840px;
-  }
-}
 /* Fixed shell height: switching sections must never resize the dialog. */
 .dialog.settings {
+  width: min(840px, calc(100vw - 32px));
   height: min(668px, calc(100vh - 32px));
 }
 .dialog.settings .dialog-body {
   display: flex;
   flex-direction: column;
+  padding-bottom: 0;
 }
 .settings-shell {
-  flex: 1 1 auto;
+  flex: 1 0 auto;
   min-height: 0;
 }
-@media (max-width: 640px) {
+@media (max-width: 760px) {
   .settings-shell {
     flex-direction: column;
   }
   .dialog.settings .settings-pane {
-    padding: 12px 0 0;
+    padding: 12px 0 8px;
     gap: 16px;
+    border-left: 0;
   }
   .dialog.settings .set-row {
     padding: 10px 0;
