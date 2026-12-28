@@ -21,40 +21,35 @@ namespace Clip.Interop
         const int AnswerWithinMs = 500;
         const int JoinSliceMs = 25;
         static Thread s_unanswered;
-        static long s_unansweredAt;
 
         /// <summary>
         /// Asks on a throwaway STA thread and waits at most <see cref="AnswerWithinMs"/>: the guard is only an
         /// optimisation, so a busy Excel must never stall capture (it held the capture thread 24 min once). The wait
-        /// is sliced so a newer clipboard change cancels it instead of holding capture; while an earlier ask is
-        /// still unanswered Excel is not asked again for a cooldown, so stuck threads never pile up forever.
+        /// is sliced so a newer clipboard change cancels it instead of holding capture. At most one ask may be
+        /// outstanding: while an earlier thread is alive Excel is not asked again, so stuck COM threads never pile up.
         /// </summary>
         internal static bool ShouldSkip(long maxTextBytes, Func<bool> cancelled = null)
         {
-            var prior = s_unanswered;
-            if (prior != null && prior.IsAlive)
+            var prior = Volatile.Read(ref s_unanswered);
+            if (prior != null)
             {
-                long age = (long)Stopwatch.GetElapsedTime(Volatile.Read(ref s_unansweredAt)).TotalMilliseconds;
-                if (!ExcelGuardRules.ShouldAsk(true, age)) return false;
+                if (prior.IsAlive) return false;
+                Interlocked.CompareExchange(ref s_unanswered, null, prior);
             }
             bool skip = false;
-            var ask = new Thread(() => skip = Ask(maxTextBytes)) { IsBackground = true, Name = "Clip Excel guard" };
+            Thread ask = null;
+            ask = new Thread(() =>
+            {
+                try { skip = Ask(maxTextBytes); }
+                finally { Interlocked.CompareExchange(ref s_unanswered, null, ask); }
+            }) { IsBackground = true, Name = "Clip Excel guard" };
             ask.SetApartmentState(ApartmentState.STA);
-            s_unanswered = ask;
-            Volatile.Write(ref s_unansweredAt, Stopwatch.GetTimestamp());
+            if (Interlocked.CompareExchange(ref s_unanswered, ask, null) != null) return false;
             ask.Start();
             for (int waited = 0; waited < AnswerWithinMs; waited += JoinSliceMs)
             {
-                if (ask.Join(JoinSliceMs))
-                {
-                    if (ReferenceEquals(s_unanswered, ask)) s_unanswered = null;
-                    return skip;
-                }
-                if (cancelled?.Invoke() == true)
-                {
-                    Volatile.Write(ref s_unansweredAt, Stopwatch.GetTimestamp()); // cool down before asking Excel again
-                    return false;
-                }
+                if (ask.Join(JoinSliceMs)) return skip;
+                if (cancelled?.Invoke() == true) return false;
             }
             DiagLog.Write("capture", $"Excel did not answer the size check within {AnswerWithinMs} ms: reading the clipboard normally");
             return false;
@@ -73,8 +68,8 @@ namespace Clip.Interop
                     pid = ExcelPid(NativeMethods.GetForegroundWindow());
                     if (pid == 0) return false;
                 }
-                if (!TryGetSelectedCellCount(pid, out long cells)) return false; // COM busy/broken: normal path
-                return LargeClipPolicy.IsExcelSelectionTooLarge(cells, maxTextBytes);
+                if (!TryGetSelectedCellCount(pid, maxTextBytes, out bool tooLarge)) return false; // COM busy/broken: normal path
+                return tooLarge;
             }
             catch { return false; } // never break capture: worst case is today's lag
         }
@@ -104,11 +99,11 @@ namespace Clip.Interop
             catch { return 0; }
         }
 
-        /// <summary>Current Excel selection size via late-bound COM (no interop assembly).</summary>
-        static bool TryGetSelectedCellCount(uint pid, out long cells)
+        /// <summary>Whether the Excel selection is over budget, from its O(1) area and non-empty/visible cell count.</summary>
+        static bool TryGetSelectedCellCount(uint pid, long maxTextBytes, out bool tooLarge)
         {
-            cells = 0;
-            object excel = null, sel = null, sheet = null, used = null, cellsUsed = null;
+            tooLarge = false;
+            object excel = null, sel = null, sheet = null, used = null, cellsUsed = null, wf = null;
             try
             {
                 excel = ApplicationOf(pid);
@@ -122,28 +117,53 @@ namespace Clip.Interop
                 used = sheet.GetType().InvokeMember("UsedRange", BindingFlags.GetProperty, null, sheet, null);
                 cellsUsed = excel.GetType().InvokeMember("Intersect", BindingFlags.InvokeMethod, null, excel, new[] { sel, used });
                 if (cellsUsed == null) return false; // selection holds no data: the normal path is cheap
-                object count;
-                try
+                if (!TryCellArea(cellsUsed, out long area)) return false;
+                if (area > LargeClipPolicy.ExcelGuardScanCapCells)
                 {
-                    count = cellsUsed.GetType().InvokeMember("CountLarge",
-                        BindingFlags.GetProperty, null, cellsUsed, null);
+                    tooLarge = LargeClipPolicy.IsExcelAreaTooLarge(area, maxTextBytes);
+                    return true;
                 }
-                catch
-                {
-                    // Pre-2007 Excel, or a selection type without CountLarge (then without Count either).
-                    count = cellsUsed.GetType().InvokeMember("Count",
-                        BindingFlags.GetProperty, null, cellsUsed, null);
-                }
+                // Count only non-empty cells: the area also counts blank formatted cells inside the used
+                // range, so copying a whole column with 28k filled cells was skipped when formatting
+                // stretched the used range past the cell budget (intermittently, whenever COM answered).
+                // A filtered sheet copies visible rows only (Subtotal 103); Excel copies manually hidden
+                // rows, so CountA matches there.
+                wf = excel.GetType().InvokeMember("WorksheetFunction", BindingFlags.GetProperty, null, excel, null);
+                if (wf == null) return false;
+                bool filtered = Convert.ToBoolean(sheet.GetType().InvokeMember("FilterMode", BindingFlags.GetProperty, null, sheet, null));
+                object count = filtered
+                    ? wf.GetType().InvokeMember("Subtotal", BindingFlags.InvokeMethod, null, wf, new object[] { 103, cellsUsed })
+                    : wf.GetType().InvokeMember("CountA", BindingFlags.InvokeMethod, null, wf, new[] { cellsUsed });
                 if (count == null) return false;
-                cells = Convert.ToInt64(count);
-                return cells > 0;
+                long cells = Convert.ToInt64(count);
+                tooLarge = cells > 0 && LargeClipPolicy.IsExcelSelectionTooLarge(cells, maxTextBytes);
+                return true;
             }
-            catch { return false; } // not running, busy, chart/shape selected, broken typelib
+            catch { tooLarge = false; return false; } // not running, busy, chart/shape selected, broken typelib
             finally
             {
-                foreach (var com in new[] { cellsUsed, used, sheet, sel, excel })
+                foreach (var com in new[] { wf, cellsUsed, used, sheet, sel, excel })
                     if (com != null) try { Marshal.ReleaseComObject(com); } catch { } // already released or not a COM object
             }
+        }
+
+        static bool TryCellArea(object cellsUsed, out long area)
+        {
+            area = 0;
+            try
+            {
+                object countLarge = cellsUsed.GetType().InvokeMember("CountLarge", BindingFlags.GetProperty, null, cellsUsed, null);
+                area = Convert.ToInt64(countLarge);
+                if (area > 0) return true;
+            }
+            catch { } // pre-2007 Excel or selection without CountLarge: fall back to Count
+            try
+            {
+                object count = cellsUsed.GetType().InvokeMember("Count", BindingFlags.GetProperty, null, cellsUsed, null);
+                area = Convert.ToInt64(count);
+                return area > 0;
+            }
+            catch { area = 0; return false; }
         }
 
         /// <summary>
@@ -170,7 +190,20 @@ namespace Clip.Interop
             // same ROT lookup and never starts Excel (failure = MK_E_UNAVAILABLE, not running).
             if (CLSIDFromProgID("Excel.Application", out Guid clsid) != 0) return null;
             if (GetActiveObject(ref clsid, IntPtr.Zero, out IntPtr unk) != 0 || unk == IntPtr.Zero) return null;
-            try { return Marshal.GetObjectForIUnknown(unk); }
+            try
+            {
+                object app = Marshal.GetObjectForIUnknown(unk);
+                try
+                {
+                    object hwndObj = app.GetType().InvokeMember("Hwnd", BindingFlags.GetProperty, null, app, null);
+                    long hwnd = hwndObj is IntPtr p ? p.ToInt64() : Convert.ToInt64(hwndObj);
+                    GetWindowThreadProcessId(new IntPtr(hwnd), out uint appPid);
+                    if (appPid == pid) return app; // only the clipboard owner's Excel instance
+                }
+                catch { } // busy or broken typelib: treat as no usable ROT instance
+                Marshal.ReleaseComObject(app);
+                return null;
+            }
             finally { Marshal.Release(unk); }
         }
 

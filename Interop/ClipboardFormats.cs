@@ -75,52 +75,103 @@ namespace Clip.Interop
             "DeviceIndependentBitmap", "DeviceIndependentBitmapV5", // synthesized from a bitmap Excel must draw
         };
 
+        /// <summary>Image renderings of a copy that already has usable text: asking for them forces the source to draw pixels.</summary>
+        static readonly HashSet<string> TextImageDuplicates = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "DeviceIndependentBitmap", "DeviceIndependentBitmapV5", PngFormat
+        };
+
+        /// <summary>Native spreadsheet formats, preferred in this order (Biff12 first).</summary>
+        internal static readonly string[] NativeSheetFormats = { "Biff12", "Biff8", "Biff5", "XML Spreadsheet" };
+
+        /// <summary>Registered names arrive with stray spaces and mixed case ("CSV", "Rich text format").</summary>
+        internal static bool FormatNameIs(string name, string expected) =>
+            name != null && string.Equals(name.Trim(), expected, StringComparison.OrdinalIgnoreCase);
+
+        internal static bool IsNativeSheetFormat(string name)
+        {
+            foreach (var format in NativeSheetFormats)
+                if (FormatNameIs(name, format)) return true;
+            return false;
+        }
+
+        /// <summary>A snapshot blob as text (CF_HTML is UTF-8, RTF is ASCII), trailing NULs dropped; null when absent.</summary>
+        internal static string BlobText(List<(string fmt, byte[] bytes)> formats, string name, Encoding encoding)
+        {
+            foreach (var (fmt, bytes) in formats)
+                if (FormatNameIs(fmt, name)) return encoding.GetString(bytes).TrimEnd('\0');
+            return null;
+        }
+
+        static bool IsUnicodeTextFormat(string name) => FormatNameIs(name, "UnicodeText");
+
+        static bool IsAnsiTextFormat(string name) =>
+            FormatNameIs(name, "Text") || FormatNameIs(name, "OemText") || FormatNameIs(name, "Csv") ||
+            FormatNameIs(name, "Rich Text Format") || FormatNameIs(name, "HTML Format");
+
         /// <summary>
         /// The snapshot body for a caller that already holds the clipboard open (the capture thread's one session).
         /// Returns null when <paramref name="abort"/> asks to yield the clipboard (a paste is waiting) so no partial
         /// format set is saved as if it were the whole copy.
+        /// <paramref name="allow"/> filters by name before GetClipboardData (filtered formats are not "dropped").
+        /// <paramref name="textPresent"/> skips bitmap renderings of a copy that already carries usable text.
         /// </summary>
-        internal static List<(string fmt, byte[] bytes)> SnapshotOpen(long maxBytes, List<string> dropped, IEnumerable<string> ignored, List<FormatSize> seen = null, Func<bool> abort = null)
+        internal static List<(string fmt, byte[] bytes)> SnapshotOpen(long maxBytes, List<string> dropped, IEnumerable<string> ignored,
+            List<FormatSize> seen = null, Func<bool> abort = null, bool textPresent = false, Func<string, bool> allow = null)
         {
             var result = new List<(string fmt, byte[] bytes)>();
+            long total = 0;
+            var skip = ignored != null
+                ? new HashSet<string>(ignored, StringComparer.OrdinalIgnoreCase)
+                : Ignored;
+            bool sheet = IsClipboardFormatAvailable(NativeMethods.RegisterClipboardFormat("Biff12"));
+            for (uint f = EnumClipboardFormats(0); f != 0; f = EnumClipboardFormats(f))
             {
-                long total = 0;
-                var skip = ignored != null
-                    ? new HashSet<string>(ignored, StringComparer.OrdinalIgnoreCase)
-                    : Ignored;
-                bool sheet = IsClipboardFormatAvailable(NativeMethods.RegisterClipboardFormat("Biff12"));
-                for (uint f = EnumClipboardFormats(0); f != 0; f = EnumClipboardFormats(f))
+                if (abort != null && abort()) return null;
+                if (IsSkippedType(f)) continue;
+                string name = FormatName(f);
+                if (name == null || skip.Contains(name)) continue;
+                if (allow != null && !allow(name)) continue; // caller opted out; not a dropped format
+                // Before GetClipboardData: that call is what makes the owner render the format.
+                if (OlePlumbing.Contains(name)) continue;
+                if (sheet && SheetDuplicates.Contains(name)) continue;
+                if (textPresent && TextImageDuplicates.Contains(name)) continue;
+
+                // Size first: a 100 MB audio blob must be refused by the budget, never copied into memory
+                // only to be thrown away.
+                IntPtr handle = GetClipboardData(f);
+                if (handle == IntPtr.Zero) continue;
+                ulong declared = GlobalSize(handle).ToUInt64();
+                if (declared == 0 || declared > int.MaxValue) continue; // not HGLOBAL-backed
+                // Excel over-allocates HGLOBALs and leaves stale bytes after the NUL terminator, so budget
+                // and store only the real payload; otherwise a copy near the cap flipped with heap reuse.
+                var bytes = ReadSnapshot(handle, name, (long)declared, maxBytes - total, out bool overBudget, out long actual);
+                if (overBudget)
                 {
-                    if (abort != null && abort()) return null;
-                    if (IsSkippedType(f)) continue;
-                    string name = FormatName(f);
-                    if (name == null || skip.Contains(name)) continue;
-                    // Before GetClipboardData: that call is what makes the owner render the format.
-                    if (OlePlumbing.Contains(name)) continue;
-                    if (sheet && SheetDuplicates.Contains(name)) continue;
-
-                    // Size first: a 100 MB audio blob must be refused by the budget, never copied into memory
-                    // only to be thrown away.
-                    IntPtr handle = GetClipboardData(f);
-                    if (handle == IntPtr.Zero) continue;
-                    ulong declared = GlobalSize(handle).ToUInt64();
-                    if (declared == 0 || declared > int.MaxValue) continue; // not HGLOBAL-backed
-                    if (total + (long)declared > maxBytes)
-                    {
-                        // Budget guard: drop this blob, keep the rest, and let the caller name it.
-                        if (dropped != null && !dropped.Contains(name)) dropped.Add(name);
-                        Note(seen, name, (long)declared);
-                        continue;
-                    }
-
-                    var bytes = ReadGlobal(handle);
-                    if (bytes == null || bytes.Length == 0) continue;
-                    total += bytes.Length;
-                    result.Add((name, bytes));
-                    Note(seen, name, bytes.Length);
+                    // Budget guard: drop this blob, keep the rest, and let the caller name it.
+                    if (dropped != null && !dropped.Contains(name)) dropped.Add(name);
+                    Note(seen, name, actual);
+                    continue;
                 }
+                if (bytes == null || bytes.Length == 0) continue;
+                total += bytes.Length;
+                result.Add((name, bytes));
+                Note(seen, name, bytes.Length);
             }
             return result;
+        }
+
+        /// <summary>Replace the unread mark for a format this capture has already sized. Does not touch the clipboard.</summary>
+        internal static void Note(List<FormatSize> seen, string name, long bytes)
+        {
+            if (seen == null || name == null) return;
+            for (int i = 0; i < seen.Count; i++)
+            {
+                if (!string.Equals(seen[i].Name, name, StringComparison.OrdinalIgnoreCase)) continue;
+                seen[i] = new FormatSize(seen[i].Name, bytes);
+                return;
+            }
+            seen.Add(new FormatSize(name, bytes));
         }
 
         /// <summary>Registered formats start at 0xC000; below that only the known standard ids have names.</summary>
@@ -140,12 +191,52 @@ namespace Clip.Interop
             if (h == IntPtr.Zero) return null;
             ulong size = GlobalSize(h).ToUInt64();
             if (size == 0 || size > int.MaxValue) return null; // not HGLOBAL-backed
+            return ReadGlobal(h, (int)size);
+        }
+
+        static byte[] ReadGlobal(IntPtr h, int length)
+        {
             var ptr = GlobalLock(h);
             if (ptr == IntPtr.Zero) return null;
             try
             {
-                var bytes = new byte[(int)size];
-                Marshal.Copy(ptr, bytes, 0, (int)size);
+                var bytes = new byte[length];
+                Marshal.Copy(ptr, bytes, 0, length);
+                return bytes;
+            }
+            finally { GlobalUnlock(h); }
+        }
+
+        /// <summary>
+        /// One GlobalLock for both the bounded trim scan and the copy. NUL-terminated text formats are cut at
+        /// the first terminator inside <paramref name="budget"/>; when none is found, a declared payload within
+        /// budget is kept whole (Excel HTML has no terminator) and an over-allocated one is refused uncopied.
+        /// </summary>
+        static byte[] ReadSnapshot(IntPtr h, string name, long declared, long budget, out bool overBudget, out long actual)
+        {
+            actual = declared;
+            overBudget = false;
+            bool unicode = IsUnicodeTextFormat(name);
+            bool ansi = !unicode && IsAnsiTextFormat(name);
+            if (!unicode && !ansi && declared > budget) { overBudget = true; return null; }
+            var ptr = GlobalLock(h);
+            if (ptr == IntPtr.Zero) return null;
+            try
+            {
+                if (unicode)
+                {
+                    for (long i = 0; i + 1 < declared && i + 2 <= budget; i += 2)
+                        if (Marshal.ReadInt16(ptr, (int)i) == 0) { actual = i + 2; break; }
+                }
+                else if (ansi)
+                {
+                    long limit = Math.Min(declared, budget);
+                    for (long i = 0; i < limit; i++)
+                        if (Marshal.ReadByte(ptr, (int)i) == 0) { actual = i + 1; break; }
+                }
+                if (actual > budget) { overBudget = true; return null; }
+                var bytes = new byte[(int)actual];
+                if (actual > 0) Marshal.Copy(ptr, bytes, 0, (int)actual);
                 return bytes;
             }
             finally { GlobalUnlock(h); }

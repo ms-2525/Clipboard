@@ -128,6 +128,7 @@ export function SettingsDialog({ open, onOpenChange, settings, appName, appVersi
   const captureRef = useRef<HTMLButtonElement>(null)
   const bodyRef = useRef<HTMLDivElement>(null)
   const navRef = useRef<HTMLDivElement>(null)
+  const confirmRef = useRef<HTMLDivElement>(null)
   const wasOpen = useRef(false)
   /** True once a save has committed: the close that follows must not undo the new theme. */
   const committed = useRef(false)
@@ -236,13 +237,17 @@ export function SettingsDialog({ open, onOpenChange, settings, appName, appVersi
   // Re-measure when the dialog opens, a section changes, a group expands or the window resizes.
   useEffect(() => {
     if (!open) return
-    const frame = requestAnimationFrame(measure)
+    const frame = requestAnimationFrame(() => {
+      // An inline confirm at the bottom of a narrow pane must stay visible once its row expands.
+      if (confirmClear || confirmExit) confirmRef.current?.scrollIntoView({ block: 'nearest' })
+      measure()
+    })
     window.addEventListener('resize', measure)
     return () => {
       cancelAnimationFrame(frame)
       window.removeEventListener('resize', measure)
     }
-  }, [open, section, confirmClear, error, capturing, measure])
+  }, [open, section, confirmClear, confirmExit, error, capturing, measure])
 
   // Hotkey capture: the field takes the next chord, Esc cancels the capture only (not the dialog).
   useEffect(() => {
@@ -822,7 +827,7 @@ export function SettingsDialog({ open, onOpenChange, settings, appName, appVersi
                       <div className="set-group">
                         <div className="set-subtitle">Clear history</div>
                         {confirmClear ? (
-                          <div className="set-row">
+                          <div className="set-row" role="group" aria-label="Clear history" ref={confirmRef}>
                             <div className="grow">
                               <div className="label">Delete all clips in Inbox and Images?</div>
                               <div className="t-sec">Pinned clips and clips in your own tabs stay. This cannot be undone.</div>
@@ -886,7 +891,7 @@ export function SettingsDialog({ open, onOpenChange, settings, appName, appVersi
                       <div className="set-group">
                         <div className="set-subtitle">App</div>
                         {confirmExit ? (
-                          <div className="set-row" role="group" aria-label="Exit Clip">
+                          <div className="set-row" role="group" aria-label="Exit Clip" ref={confirmRef}>
                             <div className="grow">
                               <div className="label">Exit Clip? It stops keeping your copies until you start it again.</div>
                             </div>

@@ -117,7 +117,8 @@ namespace Clip.Tests
         {
             const long tenMb = 10_485_760;
             Assert.True(LargeClipPolicy.IsExcelSelectionTooLarge(3_748_128, tenMb)); // owner's report
-            Assert.True(LargeClipPolicy.IsExcelSelectionTooLarge(600_000, tenMb));
+            Assert.True(LargeClipPolicy.IsExcelSelectionTooLarge(2_700_000, tenMb)); // 10.8 MB lower bound
+            Assert.False(LargeClipPolicy.IsExcelSelectionTooLarge(600_000, tenMb)); // short-ID sheet ~2.4 MB
             Assert.False(LargeClipPolicy.IsExcelSelectionTooLarge(100_000, tenMb));
             Assert.False(LargeClipPolicy.IsExcelSelectionTooLarge(0, tenMb));
             Assert.False(LargeClipPolicy.IsExcelSelectionTooLarge(-5, tenMb));
@@ -161,9 +162,56 @@ namespace Clip.Tests
         [Fact]
         public void ExcelSelection_ScalesWithBudgetAndNeverOverflows()
         {
-            Assert.True(LargeClipPolicy.IsExcelSelectionTooLarge(long.MaxValue / 10, 10_485_760));
-            Assert.False(LargeClipPolicy.IsExcelSelectionTooLarge(524_288, 10_485_760)); // exactly at budget
-            Assert.True(LargeClipPolicy.IsExcelSelectionTooLarge(524_289, 10_485_760));
+            const long tenMb = 10_485_760;
+            Assert.Equal(4, LargeClipPolicy.ExcelLowerBoundBytesPerCell);
+            long atBudget = tenMb / LargeClipPolicy.ExcelLowerBoundBytesPerCell;
+            Assert.Equal(2_621_440, atBudget);
+            Assert.True(LargeClipPolicy.IsExcelSelectionTooLarge(long.MaxValue / 10, tenMb));
+            Assert.True(LargeClipPolicy.IsExcelSelectionTooLarge(long.MaxValue, tenMb));
+            Assert.False(LargeClipPolicy.IsExcelSelectionTooLarge(atBudget, tenMb)); // exactly at budget
+            Assert.True(LargeClipPolicy.IsExcelSelectionTooLarge(atBudget + 1, tenMb));
+            const long fifteenMb = 15_728_640;
+            Assert.False(LargeClipPolicy.IsExcelSelectionTooLarge(786_433, fifteenMb)); // no longer false-skipped
+            Assert.False(LargeClipPolicy.IsExcelSelectionTooLarge(2_621_440, fifteenMb));
+            Assert.False(LargeClipPolicy.IsExcelSelectionTooLarge(2_621_441, fifteenMb)); // 2-col one-char cells ~13.1 MB fits
+            long fifteenAtBudget = fifteenMb / LargeClipPolicy.ExcelLowerBoundBytesPerCell;
+            Assert.Equal(3_932_160, fifteenAtBudget);
+            Assert.False(LargeClipPolicy.IsExcelSelectionTooLarge(fifteenAtBudget, fifteenMb));
+            Assert.True(LargeClipPolicy.IsExcelSelectionTooLarge(fifteenAtBudget + 1, fifteenMb));
+        }
+
+        [Fact]
+        public void ExcelArea_ScanCapSkipsOnlyWhenAreaAloneExceedsBudget()
+        {
+            const long tenMb = 10_485_760;
+            Assert.Equal(2, LargeClipPolicy.ExcelAreaLowerBoundBytesPerCell);
+            long areaAtBudget = tenMb / LargeClipPolicy.ExcelAreaLowerBoundBytesPerCell;
+            Assert.Equal(5_242_880, areaAtBudget);
+            Assert.False(LargeClipPolicy.IsExcelAreaTooLarge(LargeClipPolicy.ExcelGuardScanCapCells, tenMb)); // at cap: count non-empty
+            Assert.False(LargeClipPolicy.IsExcelAreaTooLarge(LargeClipPolicy.ExcelGuardScanCapCells + 1, tenMb)); // over cap but area bound fits
+            Assert.False(LargeClipPolicy.IsExcelAreaTooLarge(areaAtBudget, tenMb)); // exactly at budget
+            Assert.True(LargeClipPolicy.IsExcelAreaTooLarge(areaAtBudget + 1, tenMb)); // over cap and over budget
+            const long eightMb = 8_000_000;
+            Assert.False(LargeClipPolicy.IsExcelAreaTooLarge(LargeClipPolicy.ExcelGuardScanCapCells, eightMb));
+            Assert.True(LargeClipPolicy.IsExcelAreaTooLarge(LargeClipPolicy.ExcelGuardScanCapCells + 1, eightMb));
+            Assert.False(LargeClipPolicy.IsExcelAreaTooLarge(LargeClipPolicy.ExcelGuardScanCapCells + 1, long.MaxValue)); // huge but budget allows: normal path
+        }
+
+        [Fact]
+        public void PartialWarning_NamesDroppedFormatsAndBudget()
+        {
+            string warning = LargeClipPolicy.PartialWarning(new[] { "Biff12", "HTML Format" }, false, 15 * 1024 * 1024);
+            Assert.Contains("Biff12, HTML Format", warning);
+            Assert.Contains("15 MB", warning);
+            Assert.Contains("not saved", warning);
+        }
+
+        [Fact]
+        public void PartialWarning_PlainLossAndNone()
+        {
+            string forced = LargeClipPolicy.PartialWarning(null, true, 15 * 1024 * 1024);
+            Assert.Contains("only plain text", forced);
+            Assert.Null(LargeClipPolicy.PartialWarning(new string[0], false, 15 * 1024 * 1024));
         }
 
         [Fact]

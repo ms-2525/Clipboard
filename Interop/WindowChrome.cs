@@ -12,6 +12,7 @@ namespace Clip.Interop
     internal static class WindowChrome
     {
         const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
+        const int DWMWA_CLOAK = 13;
         const int DWMWCP_ROUND = 2;
 
         [StructLayout(LayoutKind.Sequential)]
@@ -62,6 +63,19 @@ namespace Clip.Interop
             DwmExtendFrameIntoClientArea(h, ref margin);
 
             if (topmost) Raise(window);
+        }
+
+        /// <summary>
+        /// Hides a window without SW_HIDE: DWM keeps composing it while cloaked, so WPF's render target
+        /// stays enabled and the next frame is ready the instant the cloak is lifted. False when DWM
+        /// refuses (composition unavailable): callers fall back to ShowWindow.
+        /// </summary>
+        public static bool SetCloaked(Window window, bool cloaked)
+        {
+            var h = new WindowInteropHelper(window).Handle;
+            if (h == IntPtr.Zero) return false;
+            int value = cloaked ? 1 : 0;
+            return DwmSetWindowAttribute(h, DWMWA_CLOAK, ref value, sizeof(int)) == 0;
         }
 
         /// <summary>Re-asserts the top of the z-order without touching size, position or focus.</summary>

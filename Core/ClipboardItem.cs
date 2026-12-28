@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Text;
 
 namespace Clip.Core
 {
@@ -21,6 +22,16 @@ namespace Clip.Core
         /// falls back to hashing when it is null, so nothing else has to know.
         /// </summary>
         public string ImageHash { get; set; }
+        /// <summary>
+        /// Precomputed rows/cols shape for a large toast, computed on the capture thread and never persisted;
+        /// null for small text, images and preview items that did not compute it.
+        /// </summary>
+        public (int rows, int cols)? ToastShape { get; set; }
+        /// <summary>
+        /// True for a large text-only clip saved with no format blobs, computed on the capture thread and never
+        /// persisted; default false so images, files, small text and large clips with native sheets are not mislabelled.
+        /// </summary>
+        public bool ToastPlainText { get; set; }
         /// <summary>Newline-joined URI/path list for kind "files"; also mirrored into Text so search works.</summary>
         public string Uris { get; set; }
         /// <summary>Caller loads via ClipboardStore.GetFormats(id); restored as every original format on paste.</summary>
@@ -29,6 +40,14 @@ namespace Clip.Core
         public string WindowTitle { get; set; }
         public string CapturedAt { get; set; }
         public long SizeBytes { get; set; }
+        /// <summary>Whole clip: UTF-8 Text + Html + Rtf + format blobs + Image (Thumb excluded).</summary>
+        public long ComputeSizeBytes()
+        {
+            long bytes = Encoding.UTF8.GetByteCount(Text ?? "") + Encoding.UTF8.GetByteCount(Html ?? "")
+                + Encoding.UTF8.GetByteCount(Rtf ?? "");
+            if (Formats != null) foreach (var (_, blob) in Formats) bytes += blob?.Length ?? 0;
+            return bytes + (Image?.Length ?? 0);
+        }
         /// <summary>Container (Pinned or a custom tab) the item currently sits in; null = main history.</summary>
         public long? TabId { get; set; }
 

@@ -20,7 +20,7 @@ namespace Clip.Host
     /// </summary>
     internal sealed partial class ClipHost
     {
-        /// <summary>Text-only undo: last 5 deletes; images are never buffered (multi-MB blobs).</summary>
+        /// <summary>Undo keeps the last 5 non-image clips with full bodies/formats for faithful Restore; images are never buffered (multi-MB blobs).</summary>
         readonly List<ClipboardItem> _deleted = new List<ClipboardItem>();
 
         /// <summary>
@@ -50,8 +50,8 @@ namespace Clip.Host
             }
             if (ids.Count == 0) throw new ArgumentException("id required");
 
-            // Metadata first: only the last 5 non-image rows are ever kept for undo, so only those bodies are read
-            // (a multi-select of photos or big tables used to load every blob on the UI thread just to drop it).
+            // Metadata first: only the last 5 non-image rows are kept for undo, and only those full bodies/formats are
+            // read (a multi-select of photos or big tables used to load every blob on the UI thread just to drop it).
             var rows = ReadRowStates(_dbPath, ids);
             var found = ids.Where(rows.ContainsKey).Select(id => (id, row: rows[id])).ToList();
             if (found.Count == 0) throw new ArgumentException("That clip no longer exists.");
@@ -522,13 +522,18 @@ namespace Clip.Host
                         }
                         try
                         {
-                            // Over the history text limit: refuse before ReadTextOpen copies hundreds of MB from Excel.
-                            if (LargeClipPolicy.IsTooLargePeek(ClipboardFormats.SizeOpen(13), _cfg.MaxTextBytes))
+                            // Over the history text limit: refuse before copying hundreds of MB from Excel.
+                            t = ClipboardFormats.ReadTextOpen(_cfg.MaxTextBytes, out bool textTooLarge, out bool textUnreadable);
+                            if (textTooLarge)
                             {
                                 refusal = "Nothing was pasted: this clipboard text is too large to paste as plain text.";
                                 return null;
                             }
-                            t = ClipboardFormats.ReadTextOpen();
+                            if (textUnreadable)
+                            {
+                                refusal = "Nothing was pasted: the clipboard text could not be read. Copy it again.";
+                                return null;
+                            }
                             // A file copied in Explorer has no text: paste its path(s), same join as the stored "files" row.
                             if (string.IsNullOrEmpty(t))
                             {

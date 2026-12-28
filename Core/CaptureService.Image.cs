@@ -36,13 +36,24 @@ namespace Clip.Core
             // Zero for the formats not sized yet: a positive PNG wins regardless, and this does not render them.
             if (ImageChoice.Choose(png, 0, 0) == ChosenImage.Png)
             {
+                // GlobalSize can include stale tail bytes: trust the real PNG length, not the declared capacity.
+                var bytes = ClipboardFormats.ReadOpenCapped(ClipboardFormats.PngId(), _cfg.MaxImageBytes + 1);
+                int actual = PngFile.Length(bytes);
+                if (actual > 0)
+                {
+                    if (actual > _cfg.MaxImageBytes)
+                    {
+                        Skipped?.Invoke($"This image was not saved: it is {MegabytesUp(actual)} MB, over the {Megabytes(_cfg.MaxImageBytes)} MB limit.");
+                        return null;
+                    }
+                    return actual == bytes.Length ? bytes : bytes[..actual];
+                }
                 if (png > _cfg.MaxImageBytes)
                 {
                     Skipped?.Invoke($"This image was not saved: it is {MegabytesUp(png)} MB, over the {Megabytes(_cfg.MaxImageBytes)} MB limit.");
                     return null;
                 }
-                var bytes = ClipboardFormats.ReadOpen(ClipboardFormats.PngId());
-                if (HasPngSignature(bytes)) return bytes;
+                if (HasPngSignature(bytes)) return bytes; // incomplete/undecodable: BuildImage refuses it consistently
             }
             long dib = ClipboardFormats.SizeOpen(ClipboardFormats.DibId);
             if (dib > 0) ClipboardFormats.Note(seen, "DeviceIndependentBitmap", dib);
@@ -59,6 +70,8 @@ namespace Clip.Core
             var raw = ClipboardFormats.ReadOpen(choice == ChosenImage.Dib ? ClipboardFormats.DibId : ClipboardFormats.DibV5Id);
             if (!DibFile.TryDimensions(raw, out int w, out int h)) { Skipped?.Invoke("This image was not saved: it could not be read. Copy it again."); return null; }
             if (w > MaxDimension || h > MaxDimension || (long)w * h > MaxPixels) { Skipped?.Invoke("This image was not saved: it has too many pixels."); return null; }
+            int dibLength = DibFile.TrimmedLength(raw);
+            if (dibLength < raw.Length) raw = raw[..dibLength];
             var bmp = DibFile.ToBmp(raw);
             if (bmp == null) Skipped?.Invoke("This image was not saved: it could not be read. Copy it again.");
             return bmp;

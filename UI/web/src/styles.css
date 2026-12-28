@@ -343,7 +343,7 @@ mark.hit {
   color: var(--fg55);
   font-family: var(--mono);
   font-size: 10px;
-  line-height: 1;
+  line-height: 14px;
   font-weight: 600;
   white-space: nowrap;
   user-select: none;
@@ -586,7 +586,7 @@ mark.hit {
   background: var(--badge);
   color: var(--fg55);
   font-size: 10px;
-  line-height: 1;
+  line-height: 14px;
   font-weight: 600;
   letter-spacing: 0.2px;
   font-variant-numeric: tabular-nums;
@@ -754,7 +754,7 @@ mark.hit {
   background: var(--field);
   color: var(--fg55);
   font-size: 9px;
-  line-height: 1;
+  line-height: 12px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
@@ -1205,7 +1205,7 @@ button.chip.tag:hover {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px 6px;
+  gap: 4px;
 }
 .hint-pair {
   display: inline-flex;
@@ -1345,7 +1345,8 @@ button.chip.tag:hover {
 .dialog-head .grow {
   flex: 1;
 }
-/* Radix Title/Description render as h2/p, so the UA margin is reset here. */
+/* Radix Title/Description render as h2/p, so the UA margins are reset here. */
+.dialog-head p,
 .dialog-head .t-title {
   margin: 0;
 }
@@ -1406,7 +1407,7 @@ button.chip.tag:hover {
   min-width: 0;
 }
 .info-tags {
-  display: inline-flex;
+  display: flex;
   flex-wrap: wrap;
   gap: 4px;
 }
@@ -1450,6 +1451,7 @@ button.chip.tag:hover {
 .dialog-foot {
   padding: 12px 22px 16px;
   display: flex;
+  align-items: center;
   justify-content: flex-end;
   gap: 8px;
   border-top: 1px solid var(--divider);
@@ -1457,6 +1459,10 @@ button.chip.tag:hover {
   flex-shrink: 0;
   cursor: default;
   user-select: none;
+}
+.dialog-foot .grow {
+  flex: 1;
+  min-width: 0;
 }
 .set-group {
   display: flex;
@@ -2067,7 +2073,8 @@ button.chip.tag:hover {
   outline: 2px solid var(--accent-text);
   outline-offset: -2px;
 }
-.ctx-item .ctx-icon {
+.ctx-item .ctx-icon,
+.popover .pop-item .ctx-icon {
   width: 16px;
   height: 16px;
   flex-shrink: 0;
@@ -2141,7 +2148,7 @@ button.chip.tag:hover {
   color: var(--fg48);
 }
 .move-picker {
-  width: 340px;
+  width: 410px;
 }
 .move-picker .dialog-body {
   padding-top: 2px;
@@ -2174,6 +2181,14 @@ button.chip.tag:hover {
   position: relative;
   display: inline-flex;
 }
+.tool-wrap > .popover {
+  top: 32px;
+  left: 0;
+}
+.tool-wrap > .case-pop {
+  left: auto;
+  right: 0;
+}
 
 /* settings — hotkey capture, inline conflict, disabled rows */
 .keycaps {
@@ -2186,11 +2201,18 @@ button.chip.tag:hover {
 .keycaps .keycap {
   height: 20px;
 }
+/* Inline keycaps in prose stay on the 18px text line instead of swelling it by 2px. */
+.t-sec .keycaps {
+  vertical-align: top;
+}
+.t-sec .keycaps .keycap {
+  height: 18px;
+}
 .keycap-sep {
   color: var(--fg48);
   font-family: var(--mono);
   font-size: 10px;
-  line-height: 1;
+  line-height: 14px;
   user-select: none;
 }
 .hotkey-field {
@@ -2214,6 +2236,8 @@ button.chip.tag:hover {
   opacity: 0.5;
 }
 .link-pop {
+  top: 32px;
+  left: 0;
   width: 236px;
 }
 /* ---------- links behind a clip's words: row chip, row menu, editor card ---------- */
@@ -2533,6 +2557,22 @@ button.chip.tag:hover {
   .card-head {
     flex-wrap: wrap;
   }
+  .card-head > .spacer,
+  .toolbar .tool-sep {
+    display: none;
+  }
+  /* Wrapped toolbars anchor their popovers below the whole ribbon, never over another row's buttons. */
+  .toolbar {
+    position: relative;
+  }
+  .toolbar .tool-wrap {
+    position: static;
+  }
+  .toolbar .tool-wrap > .popover {
+    top: calc(100% + 4px);
+    left: 12px;
+    right: auto;
+  }
   .card-head .tabs-root {
     flex: 1 0 100%;
   }
@@ -2639,6 +2679,9 @@ button.chip.tag:hover {
   }
   .tool-sep {
     margin: 0 2px;
+  }
+  .editor-foot .editor-foot-hint {
+    margin-left: auto;
   }
 }
 
@@ -3027,6 +3070,29 @@ button.chip.tag:hover {
     max-height: 100%;
     border: 0;
     border-radius: 0;
+  }
+}
+@media (max-width: 560px) {
+  /* Narrow settings: stack rows whose controls otherwise crush the label into a column of words. */
+  .dialog.settings .set-row[role='group'],
+  .dialog.settings .set-row:has(.radio-inline.radio-corners) {
+    flex-wrap: wrap;
+  }
+  .dialog.settings .set-row[role='group'] .grow,
+  .dialog.settings .set-row:has(.radio-inline.radio-corners) .grow {
+    flex: 1 0 100%;
+  }
+  .dialog.settings .set-row[role='group'] .btn {
+    flex: 1 1 auto;
+  }
+  .dialog.settings .set-row[role='group'] .label {
+    text-wrap: balance;
+  }
+  .dialog.settings .set-row[role='group'] {
+    scroll-margin-bottom: 32px;
+  }
+  .dialog.settings .radio-inline.radio-corners {
+    width: 100%;
   }
 }
 /* Selection paint for tables, the gap cursor and selected nodes. Library sheets are not

@@ -35,6 +35,9 @@ namespace Clip.UI
         /// <summary>Identity of the toast now on screen (or last shown), for burst-echo suppression below.</summary>
         string _lastSignature;
         DateTime _lastSignatureUtc;
+        /// <summary>DWM cloak is the idle state: WS_VISIBLE stays true so WPF's render target stays enabled.</summary>
+        bool _dwmCloakOk;
+        string _showLabel;
         // A burst re-fire of the same copy lands within ~100 ms of the original; a deliberate re-copy of
         // identical text while its toast is still up is vanishingly rare. Inside this window an identical
         // capture echo is swallowed so it can neither flash nor re-clock the visible toast. A repeated plain
@@ -59,6 +62,7 @@ namespace Clip.UI
                 // lets everything outside the âœ• fall through to whatever is underneath.
                 NativeMethods.SetWindowLong(h, GWL_EXSTYLE, ex | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW);
                 WindowChrome.Apply(this);
+                _dwmCloakOk = WindowChrome.SetCloaked(this, true);
                 HwndSource.FromHwnd(h)?.AddHook(HitTest);
             };
         }
@@ -67,6 +71,7 @@ namespace Clip.UI
         {
             if (msg != WM_NCHITTEST) return IntPtr.Zero;
             handled = true;
+            if (!_onScreen) return (IntPtr)HTTRANSPARENT;
 
             try
             {
@@ -92,9 +97,11 @@ namespace Clip.UI
         public void ShowFor(ClipboardItem item, BitmapSource preview = null)
         {
             if (SwallowBurstEcho(ToastEcho.Signature(item))) return;
+            _showLabel = $"id {item.Id} ({item.Kind})";
             long started = Stopwatch.GetTimestamp();
             var n = _cfg.Notification;
             _timer?.Stop();
+            CloakForBuild();
             var target = ResolveTarget();
             var (capW, capH) = ResolveCaps(target);
 
@@ -181,9 +188,11 @@ namespace Clip.UI
                 }
                 return;
             }
+            _showLabel = "message";
             long started = Stopwatch.GetTimestamp();
             var n = _cfg.Notification;
             _timer?.Stop();
+            CloakForBuild();
             var target = ResolveTarget();
             var (capW, capH) = ResolveCaps(target);
             AppName.Text = Assembly.GetEntryAssembly().GetName().Name;
@@ -200,6 +209,8 @@ namespace Clip.UI
             SetBody(message ?? "", LinesThatFit(capW, capH));
             if (ToastEcho.IsStale(DiagLog.Ms(started))) { DiagLog.Write("toast", "dropped stale message toast mid-build"); DismissNow(); return; }
             Present(started, target, capW, capH);
+            string shown = (message ?? "").Replace("\r", "").Replace("\n", " ");
+            DiagLog.Write("toast", "queued message: " + (shown.Length > 200 ? shown.Substring(0, 200) : shown));
         }
 
         /// <summary>
@@ -303,54 +314,92 @@ namespace Clip.UI
             WaitForRenderThenShow(generation, started, durationMs);
         }
 
+        /// <summary>Replaces a live toast off screen: cloak before content or position changes, then reveal whole.</summary>
+        void CloakForBuild()
+        {
+            if (!_onScreen || !_dwmCloakOk) return;
+            WindowChrome.SetCloaked(this, true);
+            _onScreen = false;
+        }
+
         /// <summary>
-        /// WPF only renders a window it considers visible. Keep the HWND raw-hidden while WPF's own
-        /// IsVisible stays true so the next toast's frame is composed before any pixel is put on screen.
+        /// WPF only renders a window it considers visible. Normally the warm HWND stays WS_VISIBLE and DWM
+        /// cloaked so its render target never stops; only a DWM-less fallback raw-hides it.
         /// </summary>
         void EnsureHiddenRenderable()
         {
             var hwnd = new WindowInteropHelper(this).Handle;
-            if (IsVisible && hwnd != IntPtr.Zero) return;
+            if (IsVisible && hwnd != IntPtr.Zero)
+            {
+                if (!_onScreen && _dwmCloakOk) WindowChrome.SetCloaked(this, true);
+                return;
+            }
             double opacity = Opacity;
             Opacity = 0.004;
             Show();
             hwnd = new WindowInteropHelper(this).Handle;
-            if (hwnd != IntPtr.Zero) NativeMethods.ShowWindow(hwnd, SwHide);
+            if (hwnd != IntPtr.Zero && !_dwmCloakOk) NativeMethods.ShowWindow(hwnd, SwHide);
             Opacity = opacity;
         }
 
         /// <summary>
-        /// Shows the HWND only after two composition frames: the first commits the new layout, the second
-        /// proves the render thread presented it. A freeze before then leaves the window hidden; a freeze
-        /// after ShowWindow has already put real content on screen, and the staleness check hides it.
+        /// Reveals the cloaked HWND after two render ticks, or after a bounded 80 ms cap if rendering stalls:
+        /// a toast must never wait for some unrelated action to wake the render loop. The dismiss clock
+        /// starts only when the window is actually uncloaked.
         /// </summary>
         void WaitForRenderThenShow(int generation, long started, int durationMs)
         {
             int frames = 0;
+            bool finished = false;
+            DispatcherTimer fallback = null;
             EventHandler onRendering = null;
+            void Finish()
+            {
+                if (finished) return;
+                finished = true;
+                CompositionTarget.Rendering -= onRendering;
+                fallback?.Stop();
+                if (generation != _generation) return;
+                // Loaded runs after Render priority has drained, so the frame is committed before uncloaking.
+                Dispatcher.BeginInvoke(DispatcherPriority.Loaded,
+                    new Action(() => RevealToast(generation, started, durationMs)));
+            }
             onRendering = (s, e) =>
             {
-                // A newer toast (or a dismiss) owns the window now.
-                if (generation != _generation) { CompositionTarget.Rendering -= onRendering; return; }
+                if (generation != _generation) { Finish(); return; }
                 if (++frames < 2) return;
-                CompositionTarget.Rendering -= onRendering;
-                if (ToastEcho.IsStale(DiagLog.Ms(started))) { DiagLog.Write("toast", "dropped stale toast before showing"); DismissNow(); return; }
-                var hwnd = new WindowInteropHelper(this).Handle;
-                using (DiagLog.Step("toast", "show window", 30))
-                    if (hwnd != IntPtr.Zero)
-                    {
-                        NativeMethods.ShowWindow(hwnd, SwShowNoActivate);
-                        // SW_SHOWNOACTIVATE leaves the toast below the active topmost shell; promote it to the top band.
-                        WindowChrome.Raise(this);
-                    }
-                if (generation != _generation) return;
-                if (ToastEcho.IsStale(DiagLog.Ms(started))) { DiagLog.Write("toast", "dropped stale toast after showing"); DismissNow(); return; }
-                _timer.Interval = TimeSpan.FromMilliseconds(durationMs);
-                _armedGeneration = generation;
-                _onScreen = true;
-                _timer.Start();
+                Finish();
             };
             CompositionTarget.Rendering += onRendering;
+            fallback = new DispatcherTimer(DispatcherPriority.Normal) { Interval = TimeSpan.FromMilliseconds(80) };
+            fallback.Tick += (s, e) =>
+            {
+                fallback.Stop();
+                Finish();
+            };
+            fallback.Start();
+        }
+
+        void RevealToast(int generation, long started, int durationMs)
+        {
+            if (generation != _generation) return;
+            if (ToastEcho.IsStale(DiagLog.Ms(started))) { DiagLog.Write("toast", $"dropped stale toast before showing {_showLabel}"); DismissNow(); return; }
+            var hwnd = new WindowInteropHelper(this).Handle;
+            using (DiagLog.Step("toast", "reveal window", 30))
+                if (hwnd != IntPtr.Zero)
+                {
+                    if (!(_dwmCloakOk && WindowChrome.SetCloaked(this, false)))
+                        NativeMethods.ShowWindow(hwnd, SwShowNoActivate);
+                    // Keep the toast in the top band without activating it or touching its size/position.
+                    WindowChrome.Raise(this);
+                }
+            if (generation != _generation) return;
+            if (ToastEcho.IsStale(DiagLog.Ms(started))) { DiagLog.Write("toast", "dropped stale toast after showing"); DismissNow(); return; }
+            _timer.Interval = TimeSpan.FromMilliseconds(durationMs);
+            _armedGeneration = generation;
+            _onScreen = true;
+            _timer.Start();
+            DiagLog.Write("toast", $"{_showLabel} on screen after {DiagLog.Ms(started)} ms");
         }
 
         void OnDismissTick(object sender, EventArgs e)
@@ -370,8 +419,10 @@ namespace Clip.UI
         {
             _onScreen = false;
             var hwnd = new WindowInteropHelper(this).Handle;
-            if (hwnd != IntPtr.Zero)
-                NativeMethods.ShowWindow(hwnd, SwHide); // raw SW_HIDE: pixels go away without waiting on the render thread
+            if (hwnd == IntPtr.Zero) return;
+            // Cloak keeps the HWND WS_VISIBLE, so WPF keeps composing and the next toast reveals in one flip.
+            if (!(_dwmCloakOk && WindowChrome.SetCloaked(this, true)))
+                NativeMethods.ShowWindow(hwnd, SwHide);
         }
 
         /// <summary>Re-asserts the toast above the topmost shell (and every other topmost window) while it is on screen.</summary>

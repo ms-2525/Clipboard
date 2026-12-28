@@ -111,7 +111,7 @@ export function ClipInfo({
             )}
           </div>
           <div className="dialog-foot clipinfo-foot">
-            <span className="t-meta">
+            <span className="t-meta grow">
               <Keycaps combo={SHORTCUTS.close} /> close
             </span>
             <Dialog.Close asChild>

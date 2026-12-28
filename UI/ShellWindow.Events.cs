@@ -24,6 +24,10 @@ namespace Clip.UI
         readonly string _timingPath = Environment.GetEnvironmentVariable("CLIP_V2_TIMING");
 #endif
         bool _warming = true;
+        /// <summary>WebView2 is built only on first demand (hotkey, tray, settings or plain paste), not at startup.</summary>
+        bool _warmStarted;
+        bool _showAfterWarm;
+        bool _pendingPlainPaste;
         /// <summary>Who owned the foreground before the invisible warm window showed; EndWarm hands it back if the warm surface stole it.</summary>
         IntPtr _foregroundBeforeWarm;
         bool _pageReady;
@@ -126,6 +130,8 @@ namespace Clip.UI
         /// </summary>
         public void Warm()
         {
+            if (_warmStarted || _closed) return;
+            _warmStarted = true;
             _desiredWidth = Width;
             _desiredHeight = Height;
             ShowActivated = false;
@@ -153,7 +159,12 @@ namespace Clip.UI
         internal void ShowShell() => ShowShell(allowReset: true);
 
         /// <summary>Global Ctrl+Shift+V: paste the newest row as plain text, never showing the shell.</summary>
-        internal void PasteLatestPlain() => _host?.PasteLatestPlain();
+        internal void PasteLatestPlain()
+        {
+            if (_pageReady) { _host?.PasteLatestPlain(); return; }
+            _pendingPlainPaste = true;
+            Warm();
+        }
 
         void ShowShell(bool allowReset = true)
         {
@@ -180,9 +191,10 @@ namespace Clip.UI
             using (DiagLog.Step("shell", "show: restore memory", 30)) RestoreNormalMemory();
             if (_warming)
             {
-                // A demanded show owns the foreground: EndWarm must not hand it back below.
-                _foregroundBeforeWarm = IntPtr.Zero;
-                EndWarm(); // demanded before the first frame: finish the warm surface instead of reloading
+                // First demand starts WebView2 offscreen; EndWarm opens the shell once the first frame lands.
+                if (!_warmStarted) Warm();
+                _showAfterWarm = true;
+                return;
             }
             // Warm() turned activation off; a later Show() would inherit that and never take the keyboard.
             ShowActivated = true;
@@ -257,9 +269,6 @@ namespace Clip.UI
             MonitorPlacement.CenterOnActiveMonitor(this, width, height);
         }
 
-        /// <summary>Fired once when the warm surface is real (or never will be): the app is fully loaded.</summary>
-        internal event Action Ready;
-
         /// <summary>Hides the transparent warm window and restores the real show settings. Runs once.
         /// The shell stays out of the taskbar and Alt+Tab like the old popup (tool window).</summary>
         void EndWarm()
@@ -276,7 +285,17 @@ namespace Clip.UI
             if (before != IntPtr.Zero && before != _shellHwnd &&
                 NativeMethods.GetForegroundWindow() == _shellHwnd && NativeMethods.IsWindow(before))
                 ForegroundApp.TryActivate(before);
-            Ready?.Invoke();
+            if (_showAfterWarm)
+            {
+                _showAfterWarm = false;
+                ShowShell();
+            }
+            if (_pendingPlainPaste)
+            {
+                _pendingPlainPaste = false;
+                if (_pageReady) _host?.PasteLatestPlain();
+                else _notify?.Invoke("Nothing was pasted: Clip could not start its window.");
+            }
         }
 
         void OnClosing(object sender, CancelEventArgs e)

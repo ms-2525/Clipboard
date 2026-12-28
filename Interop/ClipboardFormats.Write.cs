@@ -91,7 +91,7 @@ namespace Clip.Interop
             var prepared = new List<(uint id, IntPtr handle, string name)>();
             foreach (var (id, name, bytes) in entries)
             {
-                IntPtr handle = AllocGlobal(id, bytes);
+                IntPtr handle = AllocGlobal(id, name, bytes);
                 if (handle == IntPtr.Zero) { FreeAll(prepared); return ClipboardWriteState.Failed; }
                 prepared.Add((id, handle, name));
             }
@@ -191,16 +191,24 @@ namespace Clip.Interop
         }
 
         /// <summary>An HGLOBAL filled before the clipboard opens; ownership passes on a successful SetClipboardData.</summary>
-        static IntPtr AllocGlobal(uint id, byte[] bytes)
+        static IntPtr AllocGlobal(uint id, string name, byte[] bytes)
         {
-            // CF_UNICODETEXT / CF_TEXT are NUL-terminated by contract. A capture normally already carries
+            // Text-like clipboard formats are NUL-terminated by contract. A capture normally already carries
             // the terminator (a 187-character clip measures 376 bytes), but a blob that does not would have
             // its last character overwritten by the NUL the clipboard adds — observed as a final "\n"
-            // arriving as "\0". Guarantee the terminator here instead of relying on the producer.
-            if (id == 13 && (bytes.Length < 2 || bytes[bytes.Length - 1] != 0 || bytes[bytes.Length - 2] != 0))
-                bytes = Append(bytes, 0, 0);
-            else if (id == 1 && bytes[bytes.Length - 1] != 0)
-                bytes = Append(bytes, 0);
+            // arriving as "\0". Append only when missing; never overwrite existing bytes.
+            if (bytes.Length > 0)
+            {
+                if (id == 13 || IsUnicodeTextFormat(name))
+                {
+                    if (bytes.Length < 2 || bytes[bytes.Length - 1] != 0 || bytes[bytes.Length - 2] != 0)
+                        bytes = Append(bytes, 0, 0);
+                }
+                else if (bytes[bytes.Length - 1] != 0 && (id == 1 || id == 7 || IsAnsiTextFormat(name)))
+                {
+                    bytes = Append(bytes, 0);
+                }
+            }
 
             IntPtr handle = GlobalAlloc(GMEM_MOVEABLE, (UIntPtr)(uint)Math.Max(1, bytes.Length));
             if (handle == IntPtr.Zero) return IntPtr.Zero;

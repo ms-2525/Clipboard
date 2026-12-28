@@ -80,6 +80,43 @@ namespace Clip.Tests
         }
 
         [Fact]
+        public void PrecomputedHashes_MatchNormalInsertAndDedupe()
+        {
+            var first = Text("alpha");
+            _store.InsertWithFormats(first, _store.HashesOf(first));
+            _store.InsertWithFormats(Text("beta"));
+
+            var again = Text("alpha");
+            Assert.True(_store.TryDedupeMoveToTop(again, hashes: _store.HashesOf(again)));
+            Assert.Equal(first.Id, again.Id);
+            Assert.Equal(first.Id, _store.GetRecent(5)[0].Id);
+
+            var miss = Text("gamma");
+            var missHashes = _store.HashesOf(miss);
+            Assert.False(_store.TryDedupeMoveToTop(miss, hashes: missHashes));
+            _store.InsertWithFormats(miss, missHashes);
+            Assert.Equal(3, _store.GetRecent(10).Count);
+        }
+
+        [Fact]
+        public void PrecomputedHashes_PartialRecopyKeepsStoredBodyAndFormats()
+        {
+            var stored = Text("hello");
+            stored.Html = "<p>hello</p>";
+            stored.Rtf = "{\\rtf1 hello}";
+            stored.Formats = new List<(string fmt, byte[] bytes)> { ("HTML Format", new byte[] { 1, 2, 3 }) };
+            _store.InsertWithFormats(stored, _store.HashesOf(stored));
+
+            var again = Text("hello");
+            again.Formats = new List<(string fmt, byte[] bytes)>();
+            Assert.True(_store.TryDedupeMoveToTop(again, keepStoredBody: true, hashes: _store.HashesOf(again)));
+            Assert.Equal(stored.Id, again.Id);
+            Assert.Equal("<p>hello</p>", _store.GetRich(stored.Id).Html);
+            Assert.Equal("{\\rtf1 hello}", _store.GetRich(stored.Id).Rtf);
+            Assert.Contains(_store.GetFormats(stored.Id), f => f.fmt == "HTML Format");
+        }
+
+        [Fact]
         public void EmptyText_IsNeverDeduped()
         {
             _store.InsertWithFormats(Text(""));

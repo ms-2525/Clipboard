@@ -1,3 +1,5 @@
+using System.Collections.Generic;
+
 namespace Clip.Core
 {
     /// <summary>
@@ -9,10 +11,10 @@ namespace Clip.Core
     public static class LargeClipPolicy
     {
         /// <summary>
-        /// Above this many chars the copy is stored as plain UnicodeText only: no RTF/HTML read
-        /// and no format snapshot. Excel renders each extra format on its own UI thread the moment
-        /// we ask for it (measured 237ms even for a small range after OLE plumbing was dropped),
-        /// so a 50k-row range would hitch Excel for seconds. TSV text still pastes back as a grid.
+        /// Above this many chars the copy keeps only native spreadsheet formats (when present) and skips
+        /// every rendered format: HTML/RTF/images make Excel render on its UI thread the moment we ask for
+        /// them (measured 237ms even for a small range after OLE plumbing was dropped), so a 50k-row range
+        /// would hitch Excel for seconds. Biff12 still pastes exact cells; otherwise TSV text pastes as a grid.
         /// </summary>
         public const int TextOnlyChars = 200_000;
 
@@ -32,23 +34,51 @@ namespace Clip.Core
         public static bool IsTooLarge(string text, long maxTextBytes) =>
             text != null && (long)text.Length * 2 > maxTextBytes;
 
-        /// <summary>Native CF_UNICODETEXT size (UTF-16 bytes incl. NUL) without copying the string.</summary>
-        public static bool IsTooLargePeek(long peekUtf16Bytes, long maxTextBytes) =>
-            peekUtf16Bytes >= 0 && peekUtf16Bytes > maxTextBytes;
+        /// <summary>
+        /// Conservative lower bound for the TSV text of one non-empty Excel cell: one UTF-16 code unit (2 bytes)
+        /// plus its tab separator (2 bytes); CRLF is per row, not per cell. A selection past the text budget is
+        /// refused WITHOUT reading the clipboard, because even asking for the byte size forces Excel to render
+        /// the delayed formats on its UI thread (10-15 s freeze on a multi-million-cell range); a lower bound
+        /// avoids refusing short-ID sheets. Division form: never overflows, even on a whole-sheet selection.
+        /// </summary>
+        public const long ExcelLowerBoundBytesPerCell = 4;
 
         /// <summary>
-        /// Excel pre-render estimate: ~20 UTF-16 bytes per cell (10 chars average). A selection far
-        /// past the text budget is refused WITHOUT reading the clipboard, because even asking for the
-        /// byte size forces Excel to render the delayed formats on its UI thread (10-15 s freeze on a
-        /// multi-million-cell range). Division form: never overflows, even on a whole-sheet selection.
+        /// Conservative area estimate for an Excel area, not a strict lower bound: it assumes an empty cell costs
+        /// a 2-byte tab separator, but Excel trims trailing empty cells per row, so a sparse range can emit fewer
+        /// bytes. Used only for the scan-cap area fallback, never for non-empty cell counts.
         /// </summary>
-        public const long ExcelBytesPerCellEstimate = 20;
+        public const long ExcelAreaLowerBoundBytesPerCell = 2;
+
+        /// <summary>Counting non-empty cells above this area can freeze Excel, so the guard checks the O(1) area first.</summary>
+        public const long ExcelGuardScanCapCells = 4_000_000;
 
         public static bool IsExcelSelectionTooLarge(long cells, long maxTextBytes) =>
-            cells > 0 && cells > maxTextBytes / ExcelBytesPerCellEstimate;
+            cells > 0 && cells > maxTextBytes / ExcelLowerBoundBytesPerCell;
+
+        /// <summary>
+        /// An area above the scan cap is never handed to CountA/Subtotal; it is refused only when the blank-inclusive
+        /// area lower bound alone already exceeds the budget (large sparse formatted ranges within budget proceed normally).
+        /// </summary>
+        public static bool IsExcelAreaTooLarge(long areaCells, long maxTextBytes) =>
+            areaCells > ExcelGuardScanCapCells && areaCells > maxTextBytes / ExcelAreaLowerBoundBytesPerCell;
 
         public static bool IsTextOnly(string text) =>
             text != null && text.Length > TextOnlyChars;
+
+        public static string TextTooLargeWarning(long maxTextBytes) =>
+            $"This copy was not saved: it is over the {(maxTextBytes / 1048576.0).ToString("0.#")} MB text limit. It is still on the clipboard, so Ctrl+V still pastes it.";
+
+        /// <summary>User notice when only part of a copy was stored: names dropped formats, or explains a forced plain-text save.</summary>
+        public static string PartialWarning(IReadOnlyList<string> dropped, bool plainLoss, long maxItemBytes)
+        {
+            if (dropped != null && dropped.Count > 0)
+                return $"Part of this copy was not saved: formats {string.Join(", ", dropped)} did not fit the " +
+                       $"{(maxItemBytes / 1048576.0).ToString("0.#")} MB budget, so pasting it may lose formatting.";
+            return plainLoss
+                ? "Part of this copy was not saved: it was too large for formatted capture, so only plain text was saved."
+                : null;
+        }
 
         public static bool IsToastLarge(string text) =>
             text != null && text.Length > ToastSampleChars;

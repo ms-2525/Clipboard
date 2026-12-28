@@ -147,6 +147,92 @@ namespace Clip.Tests
         }
 
         [Fact]
+        public void ComputeSizeBytes_TextOnly_CountsUtf8Bytes()
+        {
+            var item = new ClipboardItem { Text = "café" };
+            Assert.Equal(5, item.ComputeSizeBytes());
+            Assert.Equal(0, new ClipboardItem().ComputeSizeBytes());
+        }
+
+        [Fact]
+        public void ComputeSizeBytes_IncludesHtmlRtfFormatsAndImage_ButNotThumb()
+        {
+            var item = new ClipboardItem
+            {
+                Text = "é",
+                Html = "<b>é</b>",
+                Rtf = "{\\rtf1 é}",
+                Formats = new() { ("HTML Format", new byte[7]), ("FileDrop", new byte[5]) },
+                Image = new byte[11],
+                Thumb = new byte[99],
+            };
+            long expected = Encoding.UTF8.GetByteCount(item.Text) + Encoding.UTF8.GetByteCount(item.Html)
+                + Encoding.UTF8.GetByteCount(item.Rtf) + 7 + 5 + 11;
+            Assert.Equal(expected, item.ComputeSizeBytes());
+        }
+
+        [Fact]
+        public void Update_RichBody_RefreshesSizeBytesForTextHtmlRtfAndDropsFormats()
+        {
+            var item = new ClipboardItem
+            {
+                Kind = "text",
+                Text = "before",
+                CapturedAt = "2026-11-27T10:00:00.000",
+                Formats = new() { ("HTML Format", new byte[40]) },
+            };
+            _store.InsertWithFormats(item);
+            var full = new ClipboardItem
+            {
+                Id = item.Id,
+                Kind = "text",
+                Text = "café",
+                Html = "<b>café</b>",
+                Rtf = "{\\rtf1 café}",
+                Formats = new() { ("HTML Format", new byte[40]) },
+            };
+            Assert.True(_store.Update(full));
+            long expected = Encoding.UTF8.GetByteCount(full.Text) + Encoding.UTF8.GetByteCount(full.Html)
+                + Encoding.UTF8.GetByteCount(full.Rtf);
+            Assert.Equal(expected, full.SizeBytes);
+            Assert.Null(full.Formats);
+            var row = _store.GetRecent(10).Find(c => c.Id == item.Id);
+            Assert.NotNull(row);
+            Assert.Equal(expected, row.SizeBytes);
+        }
+
+        [Fact]
+        public void Update_TextOnImageRow_CountsRemainingImageInSizeBytes()
+        {
+            var png = new byte[] { 1, 2, 3, 4, 5 };
+            var item = new ClipboardItem
+            {
+                Kind = "image",
+                Text = "old read",
+                Image = png,
+                CapturedAt = "2026-11-27T10:00:00.000",
+            };
+            _store.Insert(item);
+            var full = new ClipboardItem
+            {
+                Id = item.Id,
+                Kind = "image",
+                Text = "café",
+                Html = "<b>café</b>",
+                Rtf = "{\\rtf1 café}",
+                Image = png,
+            };
+            Assert.True(_store.Update(full));
+            long expected = Encoding.UTF8.GetByteCount(full.Text) + Encoding.UTF8.GetByteCount(full.Html)
+                + Encoding.UTF8.GetByteCount(full.Rtf) + png.Length;
+            Assert.Equal(expected, full.SizeBytes);
+            var row = _store.GetRecent(10).Find(c => c.Id == item.Id);
+            Assert.NotNull(row);
+            Assert.Equal(expected, row.SizeBytes);
+            Assert.Equal(png, _store.GetImage(item.Id).Image);
+        }
+
+        [Fact]
         public void OverwriteOcrText_ImageKeepsPicture_ClearsShadowHtml_LeavesTime()
         {
             var png = new byte[] { 1, 2, 3, 4 };
@@ -173,6 +259,28 @@ namespace Clip.Tests
             var row = _store.GetRecent(10).Find(c => c.Id == item.Id);
             Assert.Equal("image", row.Kind);
             Assert.Equal("2026-11-27T10:00:00.000", row.CapturedAt);
+            Assert.Equal(Encoding.UTF8.GetByteCount("corrected line") + png.Length, row.SizeBytes);
+        }
+
+        [Fact]
+        public void SetOcrText_ImageRow_RefreshesSizeBytesIncludingImageAndFormats()
+        {
+            var png = new byte[] { 1, 2, 3, 4, 5, 6, 7 };
+            var item = new ClipboardItem
+            {
+                Kind = "image",
+                Image = png,
+                CapturedAt = "2026-11-27T10:00:00.000",
+                Formats = new() { ("PNG", new byte[] { 8, 9, 10 }) },
+            };
+            _store.InsertWithFormats(item);
+            Assert.True(_store.SetOcrText(item.Id, "scan"));
+            var row = _store.GetRecent(10).Find(c => c.Id == item.Id);
+            Assert.NotNull(row);
+            Assert.Equal(Encoding.UTF8.GetByteCount("scan") + png.Length + 3, row.SizeBytes);
+            Assert.True(_store.OverwriteOcrText(item.Id, "scan2"));
+            row = _store.GetRecent(10).Find(c => c.Id == item.Id);
+            Assert.Equal(Encoding.UTF8.GetByteCount("scan2") + png.Length + 3, row.SizeBytes);
         }
 
         [Fact]

@@ -115,8 +115,8 @@ namespace Clip.Host
             var terms = TextTerms(q);
             if (terms.Count > 0 && all.Exists(r => r.IsTruncated))
             {
-                // Word terms come from the FTS index in ms; ReadFtsMatches falls back to the exact body
-                // scan only for symbol terms the index cannot express or databases without the table.
+                // ReadFtsMatches (ReadTailMatches): symbol terms use FTS as a prefilter when the table exists;
+                // word terms always use the exact body match because tokens cannot express mid-word substrings.
                 var ids = ClipboardStore.ReadFtsMatches(conn, terms.ConvertAll(t => t.Text),
                     tabId.HasValue ? -1 : ClipboardStore.MainHistoryLimit(maxItems), tabId);
                 for (int i = 0; i < terms.Count; i++) terms[i].Ids = ids[i];

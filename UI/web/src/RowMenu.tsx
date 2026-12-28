@@ -123,6 +123,7 @@ export function RowMenu({
   }, [x, y, openDests, openLinks, offset.dx, offset.dy, settled])
 
   const openSection = (moveFocus: boolean) => {
+    setOpenLinks(false)
     if (openDests) {
       if (moveFocus) firstDestRef.current?.focus()
       return
@@ -211,13 +212,18 @@ export function RowMenu({
               onSelect={(event) => event.preventDefault()}
               onClick={(event) => {
                 event.preventDefault()
-                setOpenLinks((open) => !open)
+                const next = !openLinks
+                setOpenLinks(next)
+                if (next) setOpenDests(false)
               }}
               onKeyDown={(event) => {
                 if (event.key !== 'ArrowRight' && event.key !== 'Enter') return
                 event.preventDefault()
                 if (openLinks) firstLinkRef.current?.focus()
-                else setOpenLinks(true)
+                else {
+                  setOpenDests(false)
+                  setOpenLinks(true)
+                }
               }}
             >
               <span className="ctx-icon">
@@ -263,7 +269,9 @@ export function RowMenu({
             onSelect={(event) => event.preventDefault()}
             onClick={(event) => {
               event.preventDefault()
-              setOpenDests((open) => !open)
+              const next = !openDests
+              setOpenDests(next)
+              if (next) setOpenLinks(false)
             }}
             onKeyDown={(event) => {
               if (event.key !== 'ArrowRight' && event.key !== 'Enter') return

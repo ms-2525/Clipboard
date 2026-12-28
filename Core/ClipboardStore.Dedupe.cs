@@ -5,6 +5,8 @@ using Microsoft.Data.Sqlite;
 
 namespace Clip.Core
 {
+    public enum DedupeResult { Miss, Updated, KeptStoredBody }
+
     public sealed partial class ClipboardStore
     {
         /// <summary>Full SHA-256 of the PNG, hex. Deterministic and collision-safe enough to be the dedupe key.</summary>
@@ -26,6 +28,9 @@ namespace Clip.Core
         /// <summary>Both keys, computed by the caller BEFORE it takes the store lock (hashing 10 MB takes tens of ms).</summary>
         static (string image, string text) Hashes(ClipboardItem it) => (ImageHash(it), TextHash(it));
 
+        /// <summary>Hash once per capture; the write path passes the pair to both dedupe and insert.</summary>
+        internal (string image, string text) HashesOf(ClipboardItem it) => Hashes(it);
+
         /// <summary>
         /// Exact-match dedupe against main history only, by indexed hash lookup (ix_image_hash / ix_text_hash):
         /// no body or blob is read to decide. A copy in a tab is never matched, so it cannot swallow a fresh
@@ -38,12 +43,13 @@ namespace Clip.Core
         /// A plain-only text copy (no HTML, no RTF, only Text/UnicodeText/OemText/Locale formats) is treated
         /// the same way, so re-copying the same words from Notepad keeps the earlier Word formatting.
         /// </param>
-        public bool TryDedupeMoveToTop(ClipboardItem it, bool keepStoredBody = false)
+        public DedupeResult DedupeMoveToTop(ClipboardItem it, bool keepStoredBody = false, (string image, string text)? hashes = null)
         {
-            keepStoredBody |= IsPlainOnlyText(it);
-            var (hash, thash) = Hashes(it);
-            if (hash == null && thash == null) return false;
+            bool preserveRequested = keepStoredBody || IsPlainOnlyText(it);
+            var (hash, thash) = hashes ?? Hashes(it);
+            if (hash == null && thash == null) return DedupeResult.Miss;
 
+            DedupeResult result;
             lock (_gate)
             {
                 long id;
@@ -64,7 +70,7 @@ namespace Clip.Core
                         find.Parameters.AddWithValue("$kind", it.Kind);
                     }
                     var hit = find.ExecuteScalar();
-                    if (hit == null) return false;
+                    if (hit == null) return DedupeResult.Miss;
                     id = (long)hit;
                 }
 
@@ -82,7 +88,8 @@ namespace Clip.Core
                     upd.Parameters.AddWithValue("$id", id);
                     upd.ExecuteNonQuery();
                 }
-                if (!keepStoredBody)
+                bool preserved = preserveRequested && StoredRowIsRich(id, tx);
+                if (!preserved)
                 {
                     // The text matched by hash, so only the alternate planes can differ: refresh them.
                     using var body = _conn.CreateCommand();
@@ -105,17 +112,60 @@ namespace Clip.Core
                     fmt.Parameters.AddWithValue("$id", id);
                     fmt.ExecuteNonQuery();
                     InsertFormatsCore(id, it.Formats, tx);
+                    using var size = _conn.CreateCommand();
+                    size.Transaction = tx;
+                    size.CommandText = "UPDATE items SET size_bytes = " + WholeSizeBytesSql + " WHERE id = $id";
+                    size.Parameters.AddWithValue("$id", id);
+                    size.ExecuteNonQuery();
                 }
                 tx.Commit();
                 it.Id = id;
+                result = preserved ? DedupeResult.KeptStoredBody : DedupeResult.Updated;
             }
+            if (result == DedupeResult.Updated) it.SizeBytes = it.ComputeSizeBytes();
             AfterWrite();
-            return true;
+            return result;
+        }
+
+        bool StoredRowIsRich(long id, SqliteTransaction tx)
+        {
+            using (var cmd = _conn.CreateCommand())
+            {
+                cmd.Transaction = tx;
+                cmd.CommandText = @"SELECT EXISTS(
+  SELECT 1 FROM item_bodies WHERE item_id = $id AND (
+    (html IS NOT NULL AND html <> '') OR (rtf IS NOT NULL AND rtf <> '')))";
+                cmd.Parameters.AddWithValue("$id", id);
+                if (Convert.ToInt64(cmd.ExecuteScalar()) != 0) return true;
+            }
+            using (var cmd = _conn.CreateCommand())
+            {
+                cmd.Transaction = tx;
+                cmd.CommandText = "SELECT fmt FROM item_formats WHERE item_id = $id";
+                cmd.Parameters.AddWithValue("$id", id);
+                using var r = cmd.ExecuteReader();
+                while (r.Read())
+                    if (!r.IsDBNull(0) && !IsPlainFormatName(r.GetString(0))) return true;
+            }
+            return false;
+        }
+
+        public bool TryDedupeMoveToTop(ClipboardItem it, bool keepStoredBody = false, (string image, string text)? hashes = null) =>
+            DedupeMoveToTop(it, keepStoredBody, hashes) != DedupeResult.Miss;
+
+        static bool IsPlainFormatName(string fmt)
+        {
+            if (fmt == null) return false;
+            var name = fmt.Trim();
+            return name.Equals("Text", StringComparison.OrdinalIgnoreCase)
+                || name.Equals("UnicodeText", StringComparison.OrdinalIgnoreCase)
+                || name.Equals("OemText", StringComparison.OrdinalIgnoreCase)
+                || name.Equals("Locale", StringComparison.OrdinalIgnoreCase);
         }
 
         static bool IsPlainOnlyText(ClipboardItem it) =>
             it.Kind == "text" && string.IsNullOrEmpty(it.Html) && string.IsNullOrEmpty(it.Rtf)
-            && (it.Formats == null || it.Formats.TrueForAll(f => f.fmt is "Text" or "UnicodeText" or "OemText" or "Locale"));
+            && (it.Formats == null || it.Formats.TrueForAll(f => IsPlainFormatName(f.fmt)));
 
         static long ScalarLong(SqliteConnection conn, string sql)
         {

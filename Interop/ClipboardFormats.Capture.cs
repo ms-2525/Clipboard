@@ -1,6 +1,6 @@
 using System;
 using System.Collections.Generic;
-using System.Text;
+using System.Runtime.InteropServices;
 using Clip.Core;
 
 namespace Clip.Interop
@@ -36,6 +36,16 @@ namespace Clip.Interop
 
         internal static uint PngId() => NativeMethods.RegisterClipboardFormat(PngFormat);
 
+        /// <summary>Whether any of these registered formats is present; never renders data or calls GetClipboardData.</summary>
+        internal static bool AnyFormatAvailable(params string[] names)
+        {
+            foreach (var name in names)
+                if (IsClipboardFormatAvailable(NativeMethods.RegisterClipboardFormat(name))) return true;
+            return false;
+        }
+
+        internal static bool HasNativeSheetFormat() => AnyFormatAvailable(NativeSheetFormats);
+
         /// <summary>Declared size of a format on the open clipboard, or -1 when absent / not HGLOBAL-backed. Copies nothing.</summary>
         internal static long SizeOpen(uint fmt)
         {
@@ -48,14 +58,61 @@ namespace Clip.Interop
 
         internal static byte[] ReadOpen(uint fmt) => ReadGlobal(GetClipboardData(fmt));
 
-        /// <summary>CF_UNICODETEXT as a string (cut at the first NUL), or null when none.</summary>
-        internal static string ReadTextOpen()
+        /// <summary>
+        /// At most min(GlobalSize, maxBytes) bytes of an HGLOBAL format under one GlobalLock; null when absent or
+        /// unreadable. GlobalSize is only allocated capacity (it can include stale bytes past the real payload).
+        /// </summary>
+        internal static byte[] ReadOpenCapped(uint fmt, long maxBytes)
         {
-            byte[] bytes = ReadOpen(CfUnicodeText);
-            if (bytes == null) return null;
-            string text = Encoding.Unicode.GetString(bytes);
-            int nul = text.IndexOf('\0');
-            return nul >= 0 ? text.Substring(0, nul) : text;
+            if (maxBytes < 0) maxBytes = 0;
+            IntPtr handle = GetClipboardData(fmt);
+            if (handle == IntPtr.Zero) return null;
+            ulong size = GlobalSize(handle).ToUInt64();
+            if (size == 0 || size > int.MaxValue) return null; // not HGLOBAL-backed
+            int length = (int)Math.Min((long)size, Math.Min(maxBytes, int.MaxValue));
+            var ptr = GlobalLock(handle);
+            if (ptr == IntPtr.Zero) return null;
+            try
+            {
+                var bytes = new byte[length];
+                if (length > 0) Marshal.Copy(ptr, bytes, 0, length);
+                return bytes;
+            }
+            finally { GlobalUnlock(handle); }
+        }
+
+        /// <summary>
+        /// CF_UNICODETEXT up to <paramref name="maxBytes"/> UTF-16 bytes, cut at the first NUL, or null when
+        /// absent or unreadable. GlobalSize is only the HGLOBAL's allocated capacity: Excel over-allocates it and leaves stale
+        /// bytes past the NUL, so rejecting on that size skipped copies that fit, intermittently. The scan reads
+        /// at most maxBytes+2 and sets <paramref name="tooLarge"/> only when the real text exceeds the budget;
+        /// <paramref name="unreadable"/> is true when CF_UNICODETEXT is present but its data cannot be read.
+        /// </summary>
+        internal static string ReadTextOpen(long maxBytes, out bool tooLarge, out bool unreadable)
+        {
+            tooLarge = false;
+            unreadable = false;
+            if (!IsClipboardFormatAvailable(CfUnicodeText)) return null;
+            IntPtr handle = GetClipboardData(CfUnicodeText);
+            if (handle == IntPtr.Zero) { unreadable = true; return null; }
+            ulong size = GlobalSize(handle).ToUInt64();
+            if (size == 0 || size > int.MaxValue) { unreadable = true; return null; } // not HGLOBAL-backed
+            var ptr = GlobalLock(handle);
+            if (ptr == IntPtr.Zero) { unreadable = true; return null; }
+            try
+            {
+                long maxChars = Math.Min(int.MaxValue - 1, maxBytes / 2);
+                long units = (long)size / 2;
+                long limit = Math.Min(units, maxChars + 1);
+                long nul = -1;
+                for (long i = 0; i < limit; i++)
+                    if (Marshal.ReadInt16(ptr, (int)(i * 2)) == 0) { nul = i; break; }
+                if (nul >= 0) return Marshal.PtrToStringUni(ptr, (int)nul);
+                if (units <= maxChars) return Marshal.PtrToStringUni(ptr, (int)units);
+                tooLarge = true;
+                return null;
+            }
+            finally { GlobalUnlock(handle); }
         }
 
         /// <summary>CF_HDROP paths (DROPFILES block), or null when the clipboard holds no file list.</summary>
@@ -76,25 +133,5 @@ namespace Clip.Interop
                 seen.Add(new FormatSize(FormatName(f) ?? ("#" + f), -1));
         }
 
-        /// <summary>Replace the unread mark for a format this capture has already sized. Does not touch the clipboard.</summary>
-        internal static void Note(List<FormatSize> seen, string name, long bytes)
-        {
-            if (seen == null || name == null) return;
-            for (int i = 0; i < seen.Count; i++)
-            {
-                if (!string.Equals(seen[i].Name, name, StringComparison.OrdinalIgnoreCase)) continue;
-                seen[i] = new FormatSize(seen[i].Name, bytes);
-                return;
-            }
-            seen.Add(new FormatSize(name, bytes));
-        }
-
-        /// <summary>A snapshot blob as text (CF_HTML is UTF-8, RTF is ASCII), trailing NULs dropped; null when absent.</summary>
-        internal static string BlobText(List<(string fmt, byte[] bytes)> formats, string name, Encoding encoding)
-        {
-            foreach (var (fmt, bytes) in formats)
-                if (fmt == name) return encoding.GetString(bytes).TrimEnd('\0');
-            return null;
-        }
     }
 }

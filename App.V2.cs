@@ -168,7 +168,6 @@ namespace Clip
             };
 
             BuildV2Tray();
-            _shell.Warm();
 
             _capture = new CaptureService(_store, _cfg);
             // Both events fire on the capture thread: all clipboard, hashing, decode and DB work is already done there,
@@ -176,7 +175,7 @@ namespace Clip
             _capture.Captured += (item, toastImage) =>
             {
                 long queued = Stopwatch.GetTimestamp();
-                Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+                Dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(() =>
                 {
                     long waited = DiagLog.Ms(queued);
                     long start = Stopwatch.GetTimestamp();
@@ -186,7 +185,7 @@ namespace Clip
                     if (ToastEcho.IsStale(waited)) { DiagLog.Write("toast", $"skipped stale toast for id {item.Id} ({item.Kind}): queued {waited} ms behind the UI thread"); return; }
                     using (DiagLog.Step("toast", "show " + item.Kind, long.MaxValue))
                         _notif?.ShowFor(item, toastImage);
-                    DiagLog.Write("toast", $"shown for id {item.Id} ({item.Kind}): waited {waited} ms for the UI thread, built in {DiagLog.Ms(start)} ms");
+                    DiagLog.Write("toast", $"queued for id {item.Id} ({item.Kind}): waited {waited} ms for the UI thread, built in {DiagLog.Ms(start)} ms");
                 }));
             };
             _capture.Skipped += reason =>
@@ -197,6 +196,20 @@ namespace Clip
                 Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
                 {
                     _shell?.NotifySkipped(reason);
+                    if (!_cfg.Notification.Enabled) return;
+                    long waited = DiagLog.Ms(queued);
+                    if (ToastEcho.IsStale(waited)) { DiagLog.Write("toast", $"skipped stale message: queued {waited} ms behind the UI thread"); return; }
+                    using (DiagLog.Step("toast", "show message", 0))
+                        _notif?.ShowMessage(text);
+                }));
+            };
+            _capture.Partial += reason =>
+            {
+                DiagLog.Write("capture", "partial: " + reason);
+                string text = reason ?? "";
+                long queued = Stopwatch.GetTimestamp();
+                Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+                {
                     if (!_cfg.Notification.Enabled) return;
                     long waited = DiagLog.Ms(queued);
                     if (ToastEcho.IsStale(waited)) { DiagLog.Write("toast", $"skipped stale message: queued {waited} ms behind the UI thread"); return; }
@@ -225,18 +238,17 @@ namespace Clip
                 Dispatcher.BeginInvoke(new Action(() => _notif?.ShowMessage(ClipboardStore.CorruptionNotice)),
                     DispatcherPriority.ApplicationIdle);
 
-            // A launch that lands silently in the tray is a mystery: once the shell is fully
-            // loaded, name the hotkey. It fires from Ready on every cold start, never during startup.
-            // Never replace a corruption notice, a hotkey-conflict warning, or a shell load-failure notice.
-            _shell.Ready += () =>
-            {
-                if (_store?.RecoveredFromCorruption == true || !_popupHotkeyOk || _shell?.LoadFailed == true) return;
-                _notif?.ShowMessage($"{Product} is running. Press {_cfg.Hotkey} to open the list.");
-            };
-
             RegisterV2Hotkeys();
             ListenForShow();
             WatchTheme();
+            // A launch that lands silently in the tray is a mystery: name the hotkey on every cold start,
+            // after the first idle. Never replace a corruption notice, a hotkey-conflict warning, or a
+            // shell load-failure notice.
+            Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
+            {
+                if (_store?.RecoveredFromCorruption == true || !_popupHotkeyOk || _shell?.LoadFailed == true) return;
+                _notif?.ShowMessage($"{Product} is running. Press {_cfg.Hotkey} to open the list.");
+            }));
         }
 
         /// <summary>Owns a named mutex; an abandoned one belonged to a crash, so this process takes it over.</summary>

@@ -133,16 +133,6 @@ namespace Clip.Tests
             Assert.True(CaptureSequence.IsNew(ref last, 0)); // no counter: never swallow
         }
 
-        [Theory]
-        [InlineData(false, 0L, true)]
-        [InlineData(true, 1000L, false)]
-        [InlineData(true, 29_999L, false)]
-        [InlineData(true, 30_000L, true)]
-        public void ExcelGuard_RetriesAStuckAskOnlyAfterTheCooldown(bool priorAlive, long ageMs, bool ask)
-        {
-            Assert.Equal(ask, ExcelGuardRules.ShouldAsk(priorAlive, ageMs));
-        }
-
         [Fact]
         public void ClipboardPriority_IsRaisedWhileNestedWritersRunAndClearedAfter()
         {
@@ -235,6 +225,131 @@ namespace Clip.Tests
             Assert.Null(DibFile.ToBmp(new byte[10]));
             Assert.Null(DibFile.ToBmp(null));
             Assert.False(DibFile.TryDimensions(new byte[64], out _, out _));
+        }
+
+        static byte[] MinimalPng()
+        {
+            var sig = new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A };
+            var ihdr = new byte[25]; // length 13 + type + 13 data + CRC
+            ihdr[3] = 13;
+            ihdr[4] = (byte)'I'; ihdr[5] = (byte)'H'; ihdr[6] = (byte)'D'; ihdr[7] = (byte)'R';
+            var iend = new byte[12]; // length 0 + type + CRC
+            iend[4] = (byte)'I'; iend[5] = (byte)'E'; iend[6] = (byte)'N'; iend[7] = (byte)'D';
+            return sig.Concat(ihdr).Concat(iend).ToArray();
+        }
+
+        [Fact]
+        public void PngLengthFindsTheEndOfTheIendChunk()
+        {
+            var png = MinimalPng();
+            Assert.Equal(png.Length, PngFile.Length(png));
+            Assert.Equal(png.Length, PngFile.Length(png.Concat(new byte[] { 1, 2, 3, 4 }).ToArray())); // garbage past IEND ignored
+        }
+
+        [Fact]
+        public void PngLengthRejectsIncompleteOrInvalidData()
+        {
+            var png = MinimalPng();
+            Assert.Equal(-1, PngFile.Length(png[..^1])); // truncated IEND
+            Assert.Equal(-1, PngFile.Length(png[..^12])); // missing IEND
+            var bad = (byte[])png.Clone();
+            bad[0] = 0;
+            Assert.Equal(-1, PngFile.Length(bad));
+            Assert.Equal(-1, PngFile.Length(null));
+            Assert.Equal(-1, PngFile.Length(new byte[4]));
+        }
+
+        [Fact]
+        public void DibTrimmedLengthDropsTrailingGarbage()
+        {
+            var dib = Dib24(3, 2);
+            var padded = dib.Concat(new byte[9]).ToArray();
+            Assert.Equal(dib.Length, DibFile.TrimmedLength(padded));
+            Assert.Equal(dib.Length, DibFile.TrimmedLength(dib));
+        }
+
+        [Fact]
+        public void DibTrimmedLengthFallsBackToActualLengthWhenInvalid()
+        {
+            Assert.Equal(10, DibFile.TrimmedLength(new byte[10]));
+            Assert.Equal(64, DibFile.TrimmedLength(new byte[64]));
+            Assert.Equal(0, DibFile.TrimmedLength(null));
+        }
+
+        static int DibStride(int w, int bits) => (w * bits + 31) / 32 * 4;
+
+        static byte[] Dib(int w, int h, int bits, int compression = 0, uint used = 0, int header = 40)
+        {
+            int masks = header == 40 ? (compression == 3 ? 12 : compression == 6 ? 16 : 0) : 0;
+            long palette = (bits <= 8 && used == 0 ? 1L << bits : used) * 4;
+            var dib = new byte[header + masks + palette + DibStride(w, bits) * Math.Abs(h)];
+            BitConverter.GetBytes(header).CopyTo(dib, 0);
+            BitConverter.GetBytes(w).CopyTo(dib, 4);
+            BitConverter.GetBytes(h).CopyTo(dib, 8);
+            BitConverter.GetBytes((ushort)1).CopyTo(dib, 12);
+            BitConverter.GetBytes((ushort)bits).CopyTo(dib, 14);
+            BitConverter.GetBytes(compression).CopyTo(dib, 16);
+            BitConverter.GetBytes(used).CopyTo(dib, 32);
+            return dib;
+        }
+
+        [Theory]
+        [InlineData(8, 0, 1024)]
+        [InlineData(8, 16, 64)]
+        [InlineData(4, 0, 64)]
+        [InlineData(4, 3, 12)]
+        [InlineData(24, 5, 20)]
+        public void DibPaletteBytesMatchTrimmedLengthAndBmpOffset(int bits, int used, int paletteBytes)
+        {
+            var dib = Dib(2, 2, bits, used: (uint)used);
+            int expected = 40 + paletteBytes + DibStride(2, bits) * 2;
+            Assert.Equal(expected, dib.Length);
+            Assert.Equal(expected, DibFile.TrimmedLength(dib));
+            Assert.Equal(14 + 40 + paletteBytes, BitConverter.ToInt32(DibFile.ToBmp(dib), 10));
+        }
+
+        [Fact]
+        public void DibBitmapInfoHeaderMasksShiftOffsetAndTrimmedLength()
+        {
+            var bitfields = Dib(2, 2, 32, compression: 3);
+            Assert.Equal(40 + 12 + 8 * 2, bitfields.Length);
+            Assert.Equal(40 + 12 + 16, DibFile.TrimmedLength(bitfields));
+            Assert.Equal(14 + 40 + 12, BitConverter.ToInt32(DibFile.ToBmp(bitfields), 10));
+
+            var alpha = Dib(2, 2, 32, compression: 6);
+            Assert.Equal(40 + 16 + 8 * 2, alpha.Length);
+            Assert.Equal(40 + 16 + 16, DibFile.TrimmedLength(alpha));
+            Assert.Equal(14 + 40 + 16, BitConverter.ToInt32(DibFile.ToBmp(alpha), 10));
+        }
+
+        [Fact]
+        public void DibV5HeaderUses124BytesWithoutExtraMasks()
+        {
+            var v5 = Dib(2, 2, 32, compression: 3, header: 124);
+            Assert.Equal(124 + 8 * 2, v5.Length);
+            Assert.Equal(124 + 16, DibFile.TrimmedLength(v5));
+            Assert.Equal(14 + 124, BitConverter.ToInt32(DibFile.ToBmp(v5), 10));
+        }
+
+        [Fact]
+        public void DibTopDownNegativeHeightUsesAbsoluteHeight()
+        {
+            var down = Dib(2, -2, 32);
+            Assert.True(DibFile.TryDimensions(down, out int w, out int h));
+            Assert.Equal((2, 2), (w, h));
+            Assert.Equal(down.Length, DibFile.TrimmedLength(down));
+            Assert.Equal(14 + 40, BitConverter.ToInt32(DibFile.ToBmp(down), 10));
+        }
+
+        [Fact]
+        public void DibTrimmedLengthDropsTrailingGarbageAcrossHeaderVariants()
+        {
+            var palette = Dib(2, 2, 8, used: 16);
+            Assert.Equal(palette.Length, DibFile.TrimmedLength(palette.Concat(new byte[13]).ToArray()));
+            var bitfields = Dib(2, 2, 32, compression: 3);
+            Assert.Equal(bitfields.Length, DibFile.TrimmedLength(bitfields.Concat(new byte[7]).ToArray()));
+            var v5 = Dib(2, -2, 32, compression: 3, header: 124);
+            Assert.Equal(v5.Length, DibFile.TrimmedLength(v5.Concat(new byte[11]).ToArray()));
         }
     }
 }

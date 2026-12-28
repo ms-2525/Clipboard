@@ -44,6 +44,9 @@
     <Compile Include="..\..\Core\HtmlToMarkdown.Blocks.cs" Link="Prod\Core\HtmlToMarkdown.Blocks.cs" />
     <Compile Include="..\..\Interop\HtmlFragment.cs" Link="Prod\Interop\HtmlFragment.cs" />
     <Compile Include="..\..\Interop\HtmlInlineImages.cs" Link="Prod\Interop\HtmlInlineImages.cs" />
+    <!-- Pure format-name helpers + snapshot budget logic; the partial Capture/Write files and WPF stay out. -->
+    <Compile Include="..\..\Interop\NativeMethods.cs" Link="Prod\Interop\NativeMethods.cs" />
+    <Compile Include="..\..\Interop\ClipboardFormats.cs" Link="Prod\Interop\ClipboardFormats.cs" />
     <!-- Linkable because they are pure BCL: no WPF, no WinRT. CaptureService (System.Windows.Media)
          and OcrService (Windows.Media.Ocr) are deliberately absent: this project targets plain
          net10.0, so linking them would fail to compile. See SPEC-library-substitution.md slice 1. -->

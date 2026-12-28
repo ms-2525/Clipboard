@@ -38,14 +38,6 @@ namespace Clip.Core
         }
     }
 
-    /// <summary>How long a stuck Excel guard thread blocks asking Excel again, so one hung COM call does not disable the guard forever.</summary>
-    internal static class ExcelGuardRules
-    {
-        internal const long StuckRetryMs = 30_000;
-
-        internal static bool ShouldAsk(bool priorAlive, long priorAgeMs) => !priorAlive || priorAgeMs >= StuckRetryMs;
-    }
-
     /// <summary>
     /// A paste or copy is about to write the clipboard: capture must stop holding it open for a slow Excel
     /// render so the write lands first. Nested writers (copy fallback inside paste) keep the flag raised.
@@ -116,11 +108,39 @@ namespace Clip.Core
         }
     }
 
+    /// <summary>Real PNG payload length from its chunk structure, ignoring stale bytes past IEND.</summary>
+    internal static class PngFile
+    {
+        static readonly byte[] Signature = { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A };
+
+        /// <summary>Offset just past the first IEND chunk (which must be empty), or -1 when incomplete/invalid.</summary>
+        internal static int Length(byte[] bytes)
+        {
+            if (bytes == null || bytes.Length < 8) return -1;
+            for (int i = 0; i < 8; i++) if (bytes[i] != Signature[i]) return -1;
+            long pos = 8;
+            while (pos + 12 <= bytes.Length)
+            {
+                long length = ((long)bytes[pos] << 24) | ((long)bytes[pos + 1] << 16) | ((long)bytes[pos + 2] << 8) | bytes[pos + 3];
+                long end = pos + 12 + length;
+                if (end > bytes.Length) return -1;
+                if (bytes[pos + 4] == (byte)'I' && bytes[pos + 5] == (byte)'E' && bytes[pos + 6] == (byte)'N' && bytes[pos + 7] == (byte)'D')
+                    return length == 0 ? (int)end : -1;
+                pos = end;
+            }
+            return -1;
+        }
+    }
+
     /// <summary>CF_DIB bytes to a .bmp file image (so the imaging stack decodes it) and a header-only size read.</summary>
     internal static class DibFile
     {
         const int FileHeaderBytes = 14;
         const int BiBitfields = 3, BiAlphaBitfields = 6;
+
+        /// <summary>Palette bytes after the header/masks: 2^bpp entries only for bits &lt;= 8 with biClrUsed == 0.</summary>
+        internal static long PaletteBytes(int bits, uint used) =>
+            (bits <= 8 && used == 0 ? 1L << bits : used) * 4;
 
         /// <summary>Width and height from the BITMAPINFOHEADER; false for anything that is not a plausible DIB.</summary>
         internal static bool TryDimensions(byte[] dib, out int width, out int height)
@@ -135,6 +155,27 @@ namespace Clip.Core
             return width > 0 && height > 0;
         }
 
+        /// <summary>
+        /// Real DIB payload length (header, optional masks, palette, stride * rows), or dib.Length when the header
+        /// is invalid/unrecognized or the computed length exceeds the bytes actually present.
+        /// </summary>
+        internal static int TrimmedLength(byte[] dib)
+        {
+            if (!TryDimensions(dib, out int w, out int h)) return dib?.Length ?? 0;
+            int header = BitConverter.ToInt32(dib, 0);
+            int bits = BitConverter.ToUInt16(dib, 14);
+            int compression = BitConverter.ToInt32(dib, 16);
+            if (bits == 0 || bits > 32 || (compression != 0 && compression != BiBitfields && compression != BiAlphaBitfields))
+                return dib.Length;
+            uint used = BitConverter.ToUInt32(dib, 32);
+            int masks = header == 40 ? (compression == BiBitfields ? 12 : compression == BiAlphaBitfields ? 16 : 0) : 0;
+            long palette = PaletteBytes(bits, used);
+            long stride = (((long)w * bits + 31) / 32) * 4;
+            long fixedPart = header + masks + palette;
+            if (fixedPart > dib.Length || stride > (dib.Length - fixedPart) / h) return dib.Length;
+            return (int)(fixedPart + stride * h);
+        }
+
         /// <summary>The same pixels with a BITMAPFILEHEADER in front; null when the DIB header is not usable.</summary>
         internal static byte[] ToBmp(byte[] dib)
         {
@@ -144,7 +185,7 @@ namespace Clip.Core
             int compression = BitConverter.ToInt32(dib, 16);
             uint used = BitConverter.ToUInt32(dib, 32);
             int masks = header == 40 ? (compression == BiBitfields ? 12 : compression == BiAlphaBitfields ? 16 : 0) : 0;
-            long palette = (bits <= 8 && used == 0 ? 1L << bits : used) * 4;
+            long palette = PaletteBytes(bits, used);
             long offset = FileHeaderBytes + header + masks + palette;
             if (offset > FileHeaderBytes + dib.Length) return null;
             var bmp = new byte[FileHeaderBytes + dib.Length];

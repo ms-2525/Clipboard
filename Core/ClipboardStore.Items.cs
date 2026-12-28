@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
-using System.Text;
 using System.Threading;
 using Microsoft.Data.Sqlite;
 
@@ -23,9 +22,9 @@ namespace Clip.Core
         }
 
         /// <summary>The capture write path: item row + all format blobs in ONE transaction (A2-07).</summary>
-        public void InsertWithFormats(ClipboardItem it)
+        public void InsertWithFormats(ClipboardItem it, (string image, string text)? hashes = null)
         {
-            var (ih, th) = Hashes(it);
+            var (ih, th) = hashes ?? Hashes(it);
             lock (_gate)
             {
                 using var tx = _conn.BeginTransaction();
@@ -152,11 +151,12 @@ VALUES ($id, $kind, substr($text,1,1200), COALESCE(length($text),0), $thumb, $ur
                 cmd.Transaction = tx;
                 // The old format blobs no longer match the edited body, so drop them rather than paste stale content.
                 // A files row becomes text: FileDrop is gone, so the row must stop claiming file paste, its old
-                // paths must not keep matching search, and size_bytes must follow the new UTF-8 body.
+                // paths must not keep matching search, and size_bytes must follow the new UTF-8 bodies.
                 cmd.CommandText = @"
 UPDATE item_bodies SET text = $text, html = $html, rtf = $rtf WHERE item_id = $id;
 UPDATE items SET preview = substr($text,1,1200), text_len = COALESCE(length($text),0), kind = $kind, text_hash = $thash, captured_at = $at,
-  size_bytes = COALESCE(length(CAST($text AS BLOB)),0), uris = CASE WHEN $kind = 'files' THEN uris ELSE NULL END WHERE id = $id;
+  size_bytes = " + BodyImageBytesSql + @",
+  uris = CASE WHEN $kind = 'files' THEN uris ELSE NULL END WHERE id = $id;
 DELETE FROM item_formats WHERE item_id = $id";
                 cmd.Parameters.AddWithValue("$text", (object)it.Text ?? DBNull.Value);
                 cmd.Parameters.AddWithValue("$html", NullIfEmpty(it.Html));
@@ -171,7 +171,8 @@ DELETE FROM item_formats WHERE item_id = $id";
             }
             it.CapturedAt = now;
             it.TextLength = 0; // this object now carries the whole body it just wrote
-            it.SizeBytes = string.IsNullOrEmpty(it.Text) ? 0 : Encoding.UTF8.GetByteCount(it.Text);
+            it.Formats = null;
+            it.SizeBytes = it.ComputeSizeBytes();
             if (it.Kind != "files") it.Uris = null;
             AfterWrite();
             return true;
@@ -198,7 +199,8 @@ DELETE FROM item_formats WHERE item_id = $id";
                 if (cmd.ExecuteNonQuery() != 1) return false;
                 using var meta = _conn.CreateCommand();
                 meta.Transaction = tx;
-                meta.CommandText = "UPDATE items SET preview = substr($text,1,1200), text_len = COALESCE(length($text),0) WHERE id = $id";
+                meta.CommandText = "UPDATE items SET preview = substr($text,1,1200), text_len = COALESCE(length($text),0), size_bytes = "
+                    + WholeSizeBytesSql + " WHERE id = $id";
                 meta.Parameters.AddWithValue("$text", text);
                 meta.Parameters.AddWithValue("$id", id);
                 meta.ExecuteNonQuery();
@@ -231,7 +233,8 @@ DELETE FROM item_formats WHERE item_id = $id";
                 if (cmd.ExecuteNonQuery() != 1) return false;
                 using var meta = _conn.CreateCommand();
                 meta.Transaction = tx;
-                meta.CommandText = "UPDATE items SET preview = substr($text,1,1200), text_len = COALESCE(length($text),0) WHERE id = $id";
+                meta.CommandText = "UPDATE items SET preview = substr($text,1,1200), text_len = COALESCE(length($text),0), size_bytes = "
+                    + WholeSizeBytesSql + " WHERE id = $id";
                 meta.Parameters.AddWithValue("$text", text);
                 meta.Parameters.AddWithValue("$id", id);
                 meta.ExecuteNonQuery();
@@ -436,6 +439,18 @@ ORDER BY i.sort_seq DESC, i.id DESC LIMIT $m";
 
         /// <summary>Empty rich bodies store as NULL: ReadMeta's typeof() counts '' as present (pending small bug).</summary>
         static object NullIfEmpty(string s) => string.IsNullOrEmpty(s) ? DBNull.Value : (object)s;
+
+        /// <summary>Whole stored body + image bytes, matching <see cref="ClipboardItem.ComputeSizeBytes"/> via $id.</summary>
+        const string BodyImageBytesSql = @"COALESCE((SELECT COALESCE(length(CAST(b.text AS BLOB)),0)
+    + COALESCE(length(CAST(b.html AS BLOB)),0) + COALESCE(length(CAST(b.rtf AS BLOB)),0)
+    + COALESCE(length(CAST(b.image AS BLOB)),0) FROM item_bodies b WHERE b.item_id = $id),0)";
+
+        /// <summary>Sum of stored format blob lengths via $id.</summary>
+        const string FormatsBytesSql = @"COALESCE((SELECT SUM(COALESCE(length(CAST(f.data AS BLOB)),0))
+    FROM item_formats f WHERE f.item_id = $id),0)";
+
+        /// <summary>Whole-clip size matching <see cref="ClipboardItem.ComputeSizeBytes"/> via $id.</summary>
+        const string WholeSizeBytesSql = BodyImageBytesSql + " + " + FormatsBytesSql;
 
         /// <summary>
         /// Full-body term ids for <see cref="ReadTailMatches"/>. FTS5's word/prefix index cannot answer infix

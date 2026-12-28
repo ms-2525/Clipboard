@@ -25,7 +25,7 @@ namespace Clip.UI
             // toast for seconds. Detect + format on a 50-line sample only, then name the full shape.
             string body = item.Text ?? "";
             bool large = LargeClipPolicy.IsToastLarge(body);
-            var (rows, cols) = large ? LargeClipPolicy.Shape(body) : (0, 0);
+            var (rows, cols) = large ? (item.ToastShape ?? LargeClipPolicy.Shape(body)) : (0, 0);
             if (large) body = LargeClipPolicy.SampleForToast(body);
             // The height setting alone sizes text: as many whole lines as it holds, footer included.
             int lines = LinesThatFit(capW, capH);
@@ -46,7 +46,7 @@ namespace Clip.UI
             else if (!large && body.StartsWith("\"") && TextGrid.ParseRows(body) is { Count: 1 } one && one[0].Count == 1)
                 body = one[0][0]; // one Excel cell holding a line break: show the cell, not Excel's quoting
             if (large && summary != null)
-                summary += $" · {FormatSize(item.SizeBytes)}{(LargeClipPolicy.IsTextOnly(item.Text) ? ", plain text" : "")}";
+                summary += $" · {FormatSize(item.SizeBytes)}{(item.ToastPlainText ? ", plain text" : "")}";
             int bodyLines = summary != null ? lines - 1 : lines;
 
             // Padding only aligns in a monospace face; every other body keeps the system face, never Sora.

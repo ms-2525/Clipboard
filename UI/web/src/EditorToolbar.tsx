@@ -293,7 +293,7 @@ export function EditorToolbar({ editor, pop, setPop, size, onSize, onSingleLine,
           <IconChevron />
         </button>
         {pop === 'colour' && (
-          <div className="popover" style={{ top: 32, left: 0 }} ref={popRef}>
+          <div className="popover" ref={popRef}>
             <div className="t-micro" style={{ padding: '2px 4px 6px' }}>
               Text colour
             </div>
@@ -343,7 +343,7 @@ export function EditorToolbar({ editor, pop, setPop, size, onSize, onSingleLine,
           <IconChevron />
         </button>
         {pop === 'font' && (
-          <div className="popover" style={{ top: 32, left: 0 }} ref={popRef}>
+          <div className="popover" ref={popRef}>
             <div className="t-micro" style={{ padding: '2px 4px 6px' }}>
               Font
             </div>
@@ -425,7 +425,7 @@ export function EditorToolbar({ editor, pop, setPop, size, onSize, onSingleLine,
           <IconChevron />
         </button>
         {pop === 'case' && (
-          <div className="popover" style={{ top: 32, right: 0 }} ref={popRef}>
+          <div className="popover case-pop" ref={popRef}>
             <div className="t-micro" style={{ padding: '2px 4px 6px' }}>
               Change case
             </div>

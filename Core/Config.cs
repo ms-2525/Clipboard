@@ -98,11 +98,12 @@ namespace Clip.Core
         // 2026-12-02 decision; pictures had been 5 MB before that).
         public const long ClipByteCeiling = 15L * 1024 * 1024;
         public long MaxImageBytes { get; set; } = ClipByteCeiling;
-        // Per-item budget for the stored all-formats blobs (see ClipboardFormats.Snapshot).
+        // Per-item budget for the stored all-formats blobs (see ClipboardFormats.SnapshotOpen).
         public long MaxItemBytes { get; set; } = ClipByteCeiling;
-        // Plain-text ceiling: a copy whose UTF-16 size passes it is checked before reading
-        // (ClipboardFormats.SizeOpen/ClipboardFormats.SnapshotOpen) and never stored — the clipboard itself still
-        // holds it for a direct paste, so Clip staying out of the way beats an OOM + DB blowup.
+        // Plain-text ceiling: ClipboardFormats.ReadTextOpen scans at most maxBytes/2 + 1 UTF-16 code units (a
+        // maxBytes + 2 byte bound), stopping at the first NUL, and refuses an over-limit copy without storing it —
+        // the clipboard itself still holds it for a direct paste, so Clip staying out of the way beats an OOM + DB
+        // blowup. Format blobs have their own budget (MaxItemBytes above).
         // 15 MB covers a larger text-only Excel range than the old 10 MB (~50k rows). A huge
         // range (~600 MB UTF-16) is still refused with a toast instead of freezing Excel and Clip.
         public long MaxTextBytes { get; set; } = ClipByteCeiling;
