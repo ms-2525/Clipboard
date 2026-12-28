@@ -102,6 +102,48 @@ namespace Clip.Tests
             Assert.Contains("Caption", body);
         }
 
+        [Fact]
+        public void Inline_SingleQuotedImgAlreadyPresent_NoDuplicatePromoted()
+        {
+            string src = new Uri(_png).AbsoluteUri;
+            string html = Envelope($"<p>Caption</p><img src='{src}'><v:imagedata src=\"{src}\"/>");
+            string body = Slice(HtmlInlineImages.Inline(html));
+            int at = 0, imgs = 0;
+            while ((at = body.IndexOf("<img", at, StringComparison.OrdinalIgnoreCase)) >= 0)
+            {
+                imgs++;
+                at += 1;
+            }
+            Assert.Equal(1, imgs);
+            Assert.Contains("data:image/png;base64,", body);
+        }
+
+        [Fact]
+        public void Inline_BomPrefixedEnvelope_InlinesAndRewritesOffsets()
+        {
+            string src = new Uri(_png).AbsoluteUri;
+            string html = BomEnvelope($"<p>Hello before.</p><img src=\"{src}\"><p>Hello after.</p>");
+            string result = HtmlInlineImages.Inline(html);
+
+            string body = Slice(result);
+            Assert.Contains("data:image/png;base64,", body);
+            Assert.Contains("Hello before.", body);
+            Assert.Contains("Hello after.", body);
+            Assert.DoesNotContain("file:", body);
+        }
+
+        static string BomEnvelope(string fragment)
+        {
+            const string header = "\uFEFFVersion:1.0\r\nStartHTML:{0:D10}\r\nEndHTML:{1:D10}\r\nStartFragment:{2:D10}\r\nEndFragment:{3:D10}\r\n";
+            const string open = "<html><body><!--StartFragment-->";
+            const string close = "<!--EndFragment--></body></html>";
+            int headerLength = Encoding.UTF8.GetByteCount(string.Format(header, 0, 0, 0, 0));
+            int startFragment = headerLength + Encoding.UTF8.GetByteCount(open);
+            int endFragment = startFragment + Encoding.UTF8.GetByteCount(fragment);
+            int endHtml = endFragment + Encoding.UTF8.GetByteCount(close);
+            return string.Format(header, headerLength, endHtml, startFragment, endFragment) + open + fragment + close;
+        }
+
         static string Envelope(string fragment)
         {
             const string header = "Version:1.0\r\nStartHTML:{0:D10}\r\nEndHTML:{1:D10}\r\nStartFragment:{2:D10}\r\nEndFragment:{3:D10}\r\n";

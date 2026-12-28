@@ -40,10 +40,6 @@ export class ByteLru<K, V> {
     this.total -= entry.bytes
     this.map.delete(key)
   }
-
-  get bytes(): number {
-    return this.total
-  }
 }
 
 /** JS strings are UTF-16: two bytes per char is the honest (upper) estimate. */

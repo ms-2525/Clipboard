@@ -1,7 +1,9 @@
 import { defineConfig } from '@playwright/test'
 
 // The page is one self-contained file; file:// is the same way the release harness loads it.
-// Chromium 1243 is already in the machine cache (Playwright 1.63.0), so tests download nothing.
+// Cache trap: %LOCALAPPDATA%\ms-playwright holds chromium-1255, not the 1243 builds this Playwright
+// expects; temporary chromium-1243 / chromium_headless_shell-1243 junctions are created per the
+// AI_LEDGER Traps entry (remove with `cmd /c rmdir`, never delete the target). Tests download nothing.
 export default defineConfig({
   testDir: './e2e',
   timeout: 60_000,

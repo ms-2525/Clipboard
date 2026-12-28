@@ -4,7 +4,6 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Clip.Core;
-using Microsoft.Data.Sqlite;
 using Xunit;
 
 namespace Clip.Tests
@@ -12,14 +11,15 @@ namespace Clip.Tests
     /// <summary>Startup recovery: an unreadable clip.db is moved aside and a fresh store opens instead of a dead start.</summary>
     public sealed class CorruptRecoveryTests : IDisposable
     {
-        readonly string _dbPath = Path.Combine(Path.GetTempPath(), "clip-tests-" + Guid.NewGuid().ToString("N") + ".db");
+        readonly TempStore _temp = new(openStore: false);
+        string _dbPath => _temp.Path;
 
         public void Dispose()
         {
-            SqliteConnection.ClearAllPools();
+            _temp.Dispose();
             var dir = Path.GetDirectoryName(_dbPath);
             var stem = Path.GetFileName(_dbPath);
-            foreach (var f in Directory.GetFiles(dir, stem + "*"))
+            foreach (var f in Directory.GetFiles(dir, stem + ".corrupt-*"))
             {
                 try { File.Delete(f); } catch (IOException) { } // best-effort temp cleanup
             }

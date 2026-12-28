@@ -44,7 +44,7 @@ function FooterTotals({ clip, getItemPreview }: { clip: ClipItem; getItemPreview
       .then((preview) => {
         if (alive && preview) setHead(preview)
       })
-      .catch(() => {})
+      .catch(() => {}) // advisory: the row keeps its truncated-body state
     return () => {
       alive = false
     }
@@ -131,7 +131,7 @@ function RowImage({ id, title, getThumb, onSizeChange }: { id: number; title: st
       .then((url) => {
         if (alive) setSrc(url)
       })
-      .catch(() => {})
+      .catch(() => {}) // advisory: the placeholder stays until the next mount
     return () => {
       alive = false
     }

@@ -15,23 +15,11 @@ namespace Clip.Tests
     {
         const int RowBytes = 1024 * 1024;
 
-        readonly string _dbPath;
-        readonly ClipboardStore _store;
+        readonly TempStore _temp = new();
+        string _dbPath => _temp.Path;
+        ClipboardStore _store => _temp.Store;
 
-        public ClipboardStoreClearTests()
-        {
-            _dbPath = Path.Combine(Path.GetTempPath(), "clip-tests-" + Guid.NewGuid().ToString("N") + ".db");
-            _store = new ClipboardStore(_dbPath);
-        }
-
-        public void Dispose()
-        {
-            _store.Dispose();
-            foreach (var suffix in new[] { "", "-wal", "-shm" })
-            {
-                try { File.Delete(_dbPath + suffix); } catch (IOException) { }
-            }
-        }
+        public void Dispose() => _temp.Dispose();
 
         /// <summary>Whole megabytes of distinct image bytes: no dedupe, and the file has to grow to hold them.</summary>
         ClipboardItem Image(int seed) => new ClipboardItem
@@ -85,10 +73,7 @@ namespace Clip.Tests
 
             Assert.Single(_store.GetTabItems(-1, _store.PinnedTabId));
             Assert.Empty(_store.GetRecent(10));
-            for (int i = 0; i < 100 && MeasuredBytes() >= before / 2; i++)
-                System.Threading.Thread.Sleep(150);
-            Assert.True(MeasuredBytes() < before / 2,
-                $"clear left {MeasuredBytes()} of {before} bytes with one pinned row surviving");
+            WaitForShrink(before / 2, "clear with pinned");
         }
 
         [Fact]

@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using Clip.Core;
 using Microsoft.Data.Sqlite;
@@ -11,20 +10,11 @@ namespace Clip.Tests
     /// <summary>Dedupe is an indexed hash lookup, never a body scan.</summary>
     public sealed class ClipboardStoreHashDedupeTests : IDisposable
     {
-        readonly string _dbPath = Path.Combine(Path.GetTempPath(), "clip-tests-" + Guid.NewGuid().ToString("N") + ".db");
-        ClipboardStore _store;
+        readonly TempStore _temp = new();
+        string _dbPath => _temp.Path;
+        ClipboardStore _store => _temp.Store;
 
-        public ClipboardStoreHashDedupeTests() => _store = new ClipboardStore(_dbPath);
-
-        public void Dispose()
-        {
-            _store.Dispose();
-            SqliteConnection.ClearAllPools();
-            foreach (var suffix in new[] { "", "-wal", "-shm" })
-            {
-                try { File.Delete(_dbPath + suffix); } catch (IOException) { } // best-effort temp cleanup
-            }
-        }
+        public void Dispose() => _temp.Dispose();
 
         static ClipboardItem Text(string text, string kind = "text") => new ClipboardItem
         {

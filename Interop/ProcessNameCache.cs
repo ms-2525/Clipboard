@@ -10,29 +10,43 @@ namespace Clip.Interop
     {
         internal const int Cap = 128;
 
+        // Capture, ExcelGuard and the UI thread all read and write the cache.
+        static readonly object Gate = new object();
         static readonly Dictionary<uint, string> Names = new Dictionary<uint, string>();
         static readonly Queue<uint> Order = new Queue<uint>();
 
-        internal static int Count => Names.Count;
+        internal static int Count
+        {
+            get { lock (Gate) return Names.Count; }
+        }
 
         internal static void Clear()
         {
-            Names.Clear();
-            Order.Clear();
+            lock (Gate)
+            {
+                Names.Clear();
+                Order.Clear();
+            }
         }
 
-        internal static bool TryGet(uint pid, out string name) => Names.TryGetValue(pid, out name);
+        internal static bool TryGet(uint pid, out string name)
+        {
+            lock (Gate) return Names.TryGetValue(pid, out name);
+        }
 
         internal static void Remember(uint pid, string name)
         {
-            if (Names.ContainsKey(pid))
+            lock (Gate)
             {
+                if (Names.ContainsKey(pid))
+                {
+                    Names[pid] = name;
+                    return;
+                }
+                while (Names.Count >= Cap && Order.Count > 0) Names.Remove(Order.Dequeue());
+                Order.Enqueue(pid);
                 Names[pid] = name;
-                return;
             }
-            while (Names.Count >= Cap && Order.Count > 0) Names.Remove(Order.Dequeue());
-            Order.Enqueue(pid);
-            Names[pid] = name;
         }
     }
 }

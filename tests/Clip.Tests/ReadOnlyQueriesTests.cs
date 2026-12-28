@@ -1,5 +1,4 @@
 using System;
-using System.IO;
 using Clip.Core;
 using Microsoft.Data.Sqlite;
 using Xunit;
@@ -9,16 +8,10 @@ namespace Clip.Tests
     /// <summary>The bridge reader uses these on its own read-only connection instead of the writer's lock.</summary>
     public sealed class ReadOnlyQueriesTests : IDisposable
     {
-        readonly string _dbPath = Path.Combine(Path.GetTempPath(), "clip-tests-" + Guid.NewGuid().ToString("N") + ".db");
+        readonly TempStore _temp = new(openStore: false);
+        string _dbPath => _temp.Path;
 
-        public void Dispose()
-        {
-            SqliteConnection.ClearAllPools();
-            foreach (var suffix in new[] { "", "-wal", "-shm" })
-            {
-                try { File.Delete(_dbPath + suffix); } catch (IOException) { } // best-effort temp cleanup
-            }
-        }
+        public void Dispose() => _temp.Dispose();
 
         static ClipboardItem Text(int n) => new ClipboardItem
         {

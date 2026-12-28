@@ -253,5 +253,19 @@ namespace Clip.Tests
         [InlineData("a\t\t\r\nb\t\t\r\n")]         // ONE populated column: nothing to align
         [InlineData("no separators here")]
         public void NonGridPayloads_StayPlainText(string text) => Assert.False(TextGrid.IsTabular(text));
+
+        [Theory]
+        [InlineData("a\tb\r\nc\td\r\n", true)]
+        [InlineData("A\t\"one\ntwo\"\r\nB\tC\r\n", true)]
+        [InlineData("\tb\tc\r\n\te\tf\r\n", true)]
+        [InlineData("a\tb", false)]
+        [InlineData("\tcode line one\r\n\tcode line two\r\n", false)]
+        [InlineData("a\t\t\r\nb\t\t\r\n", false)]
+        [InlineData("", false)]
+        public void TsvToMarkdown_AcceptsExactlyTheSamePayloadsAsIsTabular(string text, bool tabular)
+        {
+            Assert.Equal(tabular, TextGrid.IsTabular(text));
+            Assert.Equal(tabular, ClipExport.TsvToMarkdown(text) != null);
+        }
     }
 }

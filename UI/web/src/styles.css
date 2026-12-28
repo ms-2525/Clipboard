@@ -6,11 +6,8 @@
   /* Row hover sits below the selected fill, so hovering a neighbour never outranks the cursor. */
   --row-hover: #f5f7fa;
   --fg: #14181f;
-  --fg75: #2e333b;
   --fg55: #545b68;
   --fg48: #666e7c;
-  --fg40: #98a1af;
-  --fg35: #c4cad3;
   --hairline: #ccd2dc;
   /* Container outline: decorative only (cards, troughs, tiles). Controls keep --control. */
   --line-soft: #e4e8ef;
@@ -23,9 +20,6 @@
   --accent-soft: #fff3ea;
   /* Fixed line ink on the logo's dark clipboard body (same in both themes). */
   --logo-line: #fff3ea;
-  /* Active tab: the same vivid accent + dark-ink treatment every other on-state uses (≈6.9:1). */
-  --tab-active: var(--accent);
-  --tab-active-ink: var(--on-accent);
   --row-selected: #fff1e7;
   --selection-ring: #b26e28;
   --rail: #a93a0c;
@@ -63,13 +57,9 @@
   --raised: #1b202b;
   --field: #1f2532;
   --row-hover: #1b212c;
-  --row-alt: #101319;
   --fg: #f5f7fa;
-  --fg75: #c2c7d2;
   --fg55: #a7aebb;
   --fg48: #8a92a1;
-  --fg40: #6c7789;
-  --fg35: #5a6373;
   --hairline: #3a4456;
   /* Container outline: one step above the surface, below a control edge. */
   --line-soft: #262e3b;
@@ -80,9 +70,6 @@
   --accent-text: #ff9550;
   --on-accent: #1a0d02;
   --accent-soft: #2a1a12;
-  /* Active tab: same vivid treatment as every other on-state (see light theme). */
-  --tab-active: var(--accent);
-  --tab-active-ink: var(--on-accent);
   --row-selected: #2e2318;
   --selection-ring: #647ea6;
   --rail: #ff9c6b;
@@ -184,21 +171,11 @@ a {
   line-height: 18px;
   color: var(--fg55);
 }
-.t-body {
-  font-size: 13px;
-  line-height: 20px;
-  color: var(--fg);
-}
 .t-title {
   font-size: 14px;
   line-height: 22px;
   font-weight: 600;
   letter-spacing: -0.1px;
-}
-.t-btn {
-  font-size: 11px;
-  line-height: 16px;
-  font-weight: 600;
 }
 
 /* ---------- shell ---------- */
@@ -403,10 +380,6 @@ mark.hit {
 .pop-item:focus-visible {
   outline: 2px solid var(--accent-text);
   outline-offset: 1px;
-}
-/* The active tab's fill is its indicator; a focus ring around it reads as a second border with a gap. */
-.tab[data-state='active']:focus-visible {
-  outline: none;
 }
 .switch:focus-visible,
 .radio-card:focus-visible {
@@ -1002,31 +975,6 @@ button.chip.tag:hover {
 .clip-rich strong {
   font-weight: 600;
 }
-/* Large-table rows: one stacked flex child inside the .row-body flex row, so the totals banner
-   sits above the grid instead of squeezing beside it (the old fragment bug). */
-.large-row {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-/* Power Query-style totals bar: distinct from body text, wraps on narrow windows. */
-.large-stats {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-  font-size: 11px;
-  line-height: 16px;
-  font-weight: 600;
-  color: var(--accent-text);
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
-  border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
-  border-radius: 6px;
-  padding: 4px 8px;
-  font-variant-numeric: tabular-nums;
-}
 .clip-rich h1,
 .clip-rich h2,
 .clip-rich h3,
@@ -1164,7 +1112,6 @@ button.chip.tag:hover {
 .row-files .chip {
   margin-top: 2px;
 }
-.footnote,
 .empty-inner {
   max-width: 400px;
 }
@@ -1339,10 +1286,6 @@ button.chip.tag:hover {
 }
 .btn.ghost:disabled:hover {
   background: transparent;
-}
-.btn.icon-only {
-  width: 30px;
-  padding: 0;
 }
 
 /* ---------- dialog ---------- */
@@ -1640,13 +1583,6 @@ button.chip.tag:hover {
   border-color: var(--accent-text);
   background: var(--accent-soft);
   color: var(--fg);
-}
-.swatch-dot {
-  width: 12px;
-  height: 12px;
-  border-radius: 4px;
-  background: var(--accent);
-  flex-shrink: 0;
 }
 
 /* ---------- toast ---------- */
@@ -3101,19 +3037,6 @@ button.chip.tag:hover {
 .ProseMirror td,
 .ProseMirror th {
   position: relative;
-}
-.ProseMirror .column-resize-handle {
-  position: absolute;
-  right: -2px;
-  top: 0;
-  bottom: 0;
-  width: 4px;
-  z-index: 20;
-  background-color: var(--selection-ring);
-  pointer-events: none;
-}
-.ProseMirror.resize-cursor {
-  cursor: col-resize;
 }
 .ProseMirror .selectedCell:after {
   z-index: 2;

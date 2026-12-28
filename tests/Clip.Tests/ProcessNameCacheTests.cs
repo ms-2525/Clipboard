@@ -1,3 +1,5 @@
+using System.Collections.Generic;
+using System.Threading.Tasks;
 using Clip.Interop;
 using Xunit;
 
@@ -29,6 +31,28 @@ namespace Clip.Tests
             Assert.True(ProcessNameCache.TryGet(2, out var kept));
             Assert.Equal("p2", kept);
             Assert.Equal(ProcessNameCache.Cap, ProcessNameCache.Count);
+        }
+
+        [Fact]
+        public async Task ParallelRememberTryGetClear_DoesNotThrowAndStaysWithinCap()
+        {
+            var tasks = new List<Task>();
+            for (uint worker = 0; worker < 4; worker++)
+            {
+                uint w = worker;
+                tasks.Add(Task.Run(() =>
+                {
+                    for (int i = 0; i < 500; i++)
+                    {
+                        uint pid = 10_000 + w * 1_000 + (uint)(i % 200);
+                        ProcessNameCache.Remember(pid, "p" + pid);
+                        ProcessNameCache.TryGet(pid, out _);
+                        if (i % 50 == 0) ProcessNameCache.Clear();
+                        Assert.True(ProcessNameCache.Count <= ProcessNameCache.Cap);
+                    }
+                }));
+            }
+            await Task.WhenAll(tasks);
         }
     }
 }

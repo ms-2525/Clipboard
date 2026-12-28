@@ -52,7 +52,8 @@ namespace Clip.Host
 
             // Metadata first: only the last 5 non-image rows are ever kept for undo, so only those bodies are read
             // (a multi-select of photos or big tables used to load every blob on the UI thread just to drop it).
-            var found = ids.Select(id => (id, row: RowState(_dbPath, id))).Where(e => e.row.exists).ToList();
+            var rows = ReadRowStates(_dbPath, ids);
+            var found = ids.Where(rows.ContainsKey).Select(id => (id, row: rows[id])).ToList();
             if (found.Count == 0) throw new ArgumentException("That clip no longer exists.");
             var undo = found.Where(e => e.row.kind != "image").TakeLast(5)
                 .Select(e => ReadFullItem(_dbPath, e.id)).Where(item => item != null).ToList();
@@ -78,9 +79,9 @@ namespace Clip.Host
             if (at < 0)
                 throw new InvalidOperationException("That clip cannot be restored: it was not deleted in this session.");
             var item = _deleted[at];
+            _store.Restore(item);
             _deleted.RemoveAt(at);
 
-            _store.Restore(item);
             var dto = ReadDto(_dbPath, id, _pinnedTabId);
             if (dto == null) throw new InvalidOperationException("The clip was restored but could not be shown. Close and reopen Clip.");
             return dto;
@@ -850,6 +851,33 @@ FROM items i LEFT JOIN item_bodies b ON b.item_id = i.id WHERE i.id = $id";
             var meta = ReadMeta(conn, new List<long> { id });
             meta.TryGetValue(id, out var info);
             return ToDto(row, info, ClipTags.Classify(row, info?.Formats), pinnedTabId);
+        }
+
+        /// <summary>
+        /// Existence + kind + current tab for many ids on ONE read-only connection, in chunks under SQLite's
+        /// parameter limit (multi-select delete validation used to open one connection per id).
+        /// </summary>
+        static Dictionary<long, (bool exists, string kind, long? tabId)> ReadRowStates(string dbPath, List<long> ids)
+        {
+            const int Batch = 500;
+            var map = new Dictionary<long, (bool exists, string kind, long? tabId)>();
+            using var conn = OpenRead(dbPath);
+            for (int start = 0; start < ids.Count; start += Batch)
+            {
+                using var cmd = conn.CreateCommand();
+                var names = new List<string>();
+                for (int i = start; i < ids.Count && i < start + Batch; i++)
+                {
+                    string name = "$p" + i;
+                    names.Add(name);
+                    cmd.Parameters.AddWithValue(name, ids[i]);
+                }
+                cmd.CommandText = $"SELECT id, kind, tab_id FROM items WHERE id IN ({string.Join(",", names)})";
+                using var r = cmd.ExecuteReader();
+                while (r.Read())
+                    map[r.GetInt64(0)] = (true, r.GetString(1), r.IsDBNull(2) ? (long?)null : r.GetInt64(2));
+            }
+            return map;
         }
 
         /// <summary>Existence + current tab, without loading blobs (pin/move validation).</summary>

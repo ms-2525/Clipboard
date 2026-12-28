@@ -784,7 +784,7 @@ export function EditorOverlay({ clip, timeFormat, getItem, getItemPreview, getIm
                 setConfirmConvert(false)
                 editor.commands.focus()
               }}
-              hint={<><Keycaps combo={SHORTCUTS.paste} /> Save as text · <Keycaps combo={SHORTCUTS.close} /> Close the editor</>}
+              hint={<><Keycaps combo={SHORTCUTS.paste} /> Save as text · <Keycaps combo={SHORTCUTS.close} /> Ask to discard</>}
             >
               <button
                 className="btn primary"

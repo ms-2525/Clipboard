@@ -10,12 +10,6 @@ namespace Clip.Core
     /// </summary>
     public static class ClipSearch
     {
-        /// <summary>Every tag <see cref="ClipTags"/> can emit as a language; <c>code:</c> means any of them.</summary>
-        static readonly string[] LanguageTags =
-        {
-            "csharp", "javascript", "typescript", "python", "rust", "php", "go", "java", "shell"
-        };
-
         /// <summary>
         /// Splits a query into positive text terms, excluded text terms (a leading '-' is kept in
         /// <see cref="ClipSearchQuery.Terms"/>), included tags, excluded tags and tag-shaped names that
@@ -250,24 +244,11 @@ namespace Clip.Core
                 case "html":
                 case "sql":
                 case "xml":
-                case "csharp":
-                case "javascript":
-                case "typescript":
-                case "python":
-                case "rust":
-                case "php":
-                case "go":
-                case "java":
-                case "shell":
-                case "powershell":
-                case "bash":
-                case "sh":
-                    tag = lower == "powershell" || lower == "bash" || lower == "sh" ? "shell" : lower;
+                    tag = lower;
                     return true;
 
                 default:
-                    tag = null;
-                    return false;
+                    return ClipTags.TryLanguageTag(lower, out tag);
             }
         }
 
@@ -303,18 +284,11 @@ namespace Clip.Core
             if (string.Equals(tag, "code", StringComparison.OrdinalIgnoreCase))
             {
                 for (int i = 0; i < tags.Count; i++)
-                    if (IsLanguage(tags[i])) return true;
+                    if (ClipTags.IsLanguageTag(tags[i])) return true;
                 return false;
             }
             for (int i = 0; i < tags.Count; i++)
                 if (string.Equals(tags[i], tag, StringComparison.OrdinalIgnoreCase)) return true;
-            return false;
-        }
-
-        static bool IsLanguage(string tag)
-        {
-            for (int i = 0; i < LanguageTags.Length; i++)
-                if (string.Equals(LanguageTags[i], tag, StringComparison.OrdinalIgnoreCase)) return true;
             return false;
         }
 

@@ -5,7 +5,7 @@ import * as Switch from '@radix-ui/react-switch'
 import * as Slider from '@radix-ui/react-slider'
 import * as RadioGroup from '@radix-ui/react-radio-group'
 import * as Progress from '@radix-ui/react-progress'
-import type { HostSettings, NotificationPreviewDraft, SaveConfigResult, SettingsPatch } from './host'
+import { messageOf, type HostSettings, type NotificationPreviewDraft, type SaveConfigResult, type SettingsPatch } from './host'
 import { formatBytes } from './ClipInfo'
 import { Keycaps, SHORTCUTS, shortcutSections } from './shortcuts'
 import { stopDialogEscape } from './useDialogBehaviour'
@@ -45,7 +45,6 @@ interface Props {
 const ZOOM_MIN = 75
 const ZOOM_MAX = 100
 const ZOOM_STEP = 5
-const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 /**
  * This Radix build focuses the next radio during keydown, before its document
@@ -151,8 +150,13 @@ export function SettingsDialog({ open, onOpenChange, settings, appName, appVersi
   // prop: the prop can still be the pre-init defaults when the dialog opens on a cold start, and
   // comparing against it would invent unsaved changes (and let Save persist those defaults).
   const baseRef = useRef(settings)
+  /** The prop snapshot last seeded, separate from baseRef which live reads also move ahead. */
+  const seededRef = useRef(settings)
+  const draftRef = useRef({ autostart, diagnosticLogs, notifEnabled })
+  draftRef.current = { autostart, diagnosticLogs, notifEnabled }
 
   const resetDrafts = useCallback((s: HostSettings) => {
+    draftRef.current = { autostart: s.startOnLogin, diagnosticLogs: s.diagnosticLogs, notifEnabled: s.notification.enabled }
     setAutostart(s.startOnLogin)
     setDiagnosticLogs(s.diagnosticLogs)
     setCap(s.maxItems)
@@ -181,6 +185,7 @@ export function SettingsDialog({ open, onOpenChange, settings, appName, appVersi
     if (open && !wasOpen.current) {
       resetDrafts(settings)
       baseRef.current = settings
+      seededRef.current = settings
       setStorage(null)
       setSection('general')
       committed.current = false
@@ -201,13 +206,25 @@ export function SettingsDialog({ open, onOpenChange, settings, appName, appVersi
     void onReadSettings?.()
       .then((current) => {
         if (!live) return
-        setAutostart(current.startOnLogin)
-        // The tray ticks these two too.
-        setDiagnosticLogs(current.diagnosticLogs)
-        setNotifEnabled(current.notification.enabled)
+        const base = baseRef.current
+        const drafts = draftRef.current
+        // Only refresh a field the user has not edited since the dialog opened; its base moves
+        // with it so live tray changes never read as unsaved changes. A touched field keeps its
+        // draft and its old base, so it still counts as dirty.
+        const startOnLogin = drafts.autostart === base.startOnLogin
+        const diagnosticLogs = drafts.diagnosticLogs === base.diagnosticLogs
+        const notifEnabled = drafts.notifEnabled === base.notification.enabled
+        if (startOnLogin) setAutostart(current.startOnLogin)
+        if (diagnosticLogs) setDiagnosticLogs(current.diagnosticLogs)
+        if (notifEnabled) setNotifEnabled(current.notification.enabled)
         baseRef.current = {
-          ...baseRef.current,
-          notification: { ...baseRef.current.notification, enabled: current.notification.enabled },
+          ...base,
+          startOnLogin: startOnLogin ? current.startOnLogin : base.startOnLogin,
+          diagnosticLogs: diagnosticLogs ? current.diagnosticLogs : base.diagnosticLogs,
+          notification: {
+            ...base.notification,
+            enabled: notifEnabled ? current.notification.enabled : base.notification.enabled,
+          },
         }
       })
       .catch(() => {}) // advisory: keep the snapshot when the host cannot answer
@@ -312,9 +329,10 @@ export function SettingsDialog({ open, onOpenChange, settings, appName, appVersi
   // defaults. While the draft is still untouched, re-seed it from the real values when they land;
   // once the user edits anything, their draft wins and the snapshot stays put.
   useEffect(() => {
-    if (!open || dirty || baseRef.current === settings) return
+    if (!open || dirty || seededRef.current === settings) return
     resetDrafts(settings)
     baseRef.current = settings
+    seededRef.current = settings
   }, [open, settings, dirty, resetDrafts])
 
   /** Resolves true only when everything saved and the dialog closed. */
@@ -816,7 +834,7 @@ export function SettingsDialog({ open, onOpenChange, settings, appName, appVersi
                               className="btn danger sm"
                               onClick={() => {
                                 setConfirmClear(false)
-                                onOpenChange(false)
+                                requestOpenChange(false)
                                 onClearHistory()
                               }}
                             >

@@ -46,6 +46,7 @@ namespace Clip.Core
         public int RecoveryCount { get; private set; }
 
         int _recoveryPending;
+        volatile bool _recovering;
 
         public ClipboardStore(string dbPath)
         {
@@ -91,15 +92,23 @@ namespace Clip.Core
         {
             lock (_gate)
             {
-                _conn?.Dispose();
-                SqliteConnection.ClearAllPools();
-                MoveAside(_path);
-                var conn = Open(_path);
-                Migrate(conn);
-                _conn = conn;
-                RecoveredFromCorruption = true;
-                RecoveryCount++;
-                Volatile.Write(ref _recoveryPending, 0);
+                _recovering = true;
+                try
+                {
+                    _conn?.Dispose();
+                    SqliteConnection.ClearAllPools();
+                    MoveAside(_path);
+                    var conn = Open(_path);
+                    Migrate(conn);
+                    _conn = conn;
+                    RecoveredFromCorruption = true;
+                    RecoveryCount++;
+                    Volatile.Write(ref _recoveryPending, 0);
+                }
+                finally
+                {
+                    _recovering = false;
+                }
             }
         }
 
@@ -313,9 +322,10 @@ END;";
             {
                 try
                 {
-                    if (_disposed) return;
-                    using var conn = new SqliteConnection($"Data Source={_path}");
+                    if (_disposed || _recovering) return;
+                    using var conn = new SqliteConnection($"Data Source={_path};Pooling=False");
                     conn.Open();
+                    if (_disposed || _recovering) return;
                     using var cmd = conn.CreateCommand();
                     cmd.CommandText = "PRAGMA busy_timeout=3000; PRAGMA wal_checkpoint(PASSIVE)";
                     cmd.ExecuteNonQuery();

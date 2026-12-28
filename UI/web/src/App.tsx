@@ -180,6 +180,7 @@ export default function App() {
   const searchSeq = useRef(0)
   const lastQuery = useRef('')
   const lastDeleted = useRef<{ clip: ClipItem; index: number }[] | null>(null)
+  const undoInFlight = useRef(false)
   const searchRef = useRef<HTMLInputElement>(null)
   const searchTyped = useRef(false)
   const listRef = useRef<ClipListHandle>(null)
@@ -1035,15 +1036,21 @@ export default function App() {
   )
 
   const undoDelete = useCallback(async () => {
+    if (undoInFlight.current) return
     const entries = lastDeleted.current
     if (!entries || entries.length === 0) {
       showToast('Nothing to undo', 'Delete a clip first.')
       return
     }
+    undoInFlight.current = true
+    const remaining = [...entries].sort((a, b) => a.index - b.index)
     try {
-      // Restore lowest index first so the rows land back in their old order.
-      for (const entry of [...entries].sort((a, b) => a.index - b.index)) {
-        await host.restore({ id: entry.clip.id })
+      // Restore lowest index first so the rows land back in their old order. Drop each success
+      // from the remaining list so a later failure never retries an id the host already restored.
+      while (remaining.length > 0) {
+        await host.restore({ id: remaining[0].clip.id })
+        remaining.shift()
+        lastDeleted.current = remaining.length > 0 ? remaining : null
       }
       lastDeleted.current = null
       // restore changes Inbox/tab counts; refresh them before the rows paint so the counts are never stale.
@@ -1054,7 +1061,10 @@ export default function App() {
       setSelectedId(entries[0].clip.id)
       showToast(entries.length === 1 ? 'Restored' : `Restored ${entries.length} clips`, `${entries[0].clip.app} · ${entries[0].clip.title}`)
     } catch (error) {
+      lastDeleted.current = remaining.length > 0 ? remaining : null
       showToast('Could not restore the clip', messageOf(error), true)
+    } finally {
+      undoInFlight.current = false
     }
   }, [host, reload, refreshTabs, showToast])
 
@@ -1833,6 +1843,7 @@ export default function App() {
                 onCopy={copyItem}
                 onContextMenu={(clip, x, y) => setRowMenu({ clip, x, y })}
                 onTag={(id) => {
+                  setImages(false)
                   // Trailing space: the tag is done, so the `tag:` list stays closed.
                   setSearchProgrammatic(`${tagToken(id)} `)
                   focusSearch()

@@ -2,7 +2,7 @@
 rem Dev loop: double-click this instead of build-release.cmd while coding.
 rem - Web UI (UI\web\src): served by vite with HMR, edits appear in the running app, no rebuild.
 rem - C# / XAML: dotnet watch hot-reloads in place where the runtime allows, else restarts the app.
-rem Uses a dev database (%APPDATA%\Clip\clip.dev.db) so real history is untouched.
+rem Uses a dev profile (%LOCALAPPDATA%\ClipDev: config, logs, webview, dev database) so real %APPDATA%\Clip is untouched.
 rem Release Clip must exit first (single-instance lock); this script stops it and offers it back at the end.
 setlocal
 cd /d "%~dp0"
@@ -68,7 +68,7 @@ echo Using the dev server already running on http://localhost:5173/ - not starti
 rem ---- C# with hot reload; rude edits restart automatically, no prompt ----
 set CLIP_WEB_URL=http://localhost:5173/
 set DOTNET_WATCH_RESTART_ON_RUDE_EDIT=true
-dotnet watch run --project Clip.csproj -- --db "%APPDATA%\Clip\clip.dev.db"
+dotnet watch run --project Clip.csproj -- --data "%LOCALAPPDATA%\ClipDev" --db "%LOCALAPPDATA%\ClipDev\clip.dev.db"
 
 echo.
 echo Dev session ended. The vite window is still open - close it when done coding.

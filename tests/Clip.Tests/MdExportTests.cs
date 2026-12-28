@@ -255,6 +255,17 @@ namespace Clip.Tests
         }
 
         [Fact]
+        public void TableCell_TsvAndHtmlPaths_ShareEscaping()
+        {
+            string tsv = ClipExport.TsvToMarkdown("h1\th2\r\na | b\t  x   y  \r\n");
+            string html = HtmlToMarkdown.Convert(
+                "<table><tr><td>h1</td><td>h2</td></tr><tr><td>a | b</td><td>  x   y  </td></tr></table>");
+            const string expected = "| h1 | h2 |\n| --- | --- |\n| a \\| b | x y |\n";
+            Assert.Equal(expected, tsv);
+            Assert.Equal(expected, html);
+        }
+
+        [Fact]
         public void TsvToMarkdown_KnownLimit_BackslashPipe_SplitsColumn()
         {
             // '\' passes through while '|' is escaped, so "\\|" becomes a live delimiter.

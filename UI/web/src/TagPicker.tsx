@@ -5,8 +5,8 @@ import { PickerList, type PickerItem } from './MoveToTab'
 import { focusOnDialogClose, stopDialogEscape } from './useDialogBehaviour'
 import { Keycaps, SHORTCUTS } from './shortcuts'
 
-/** The ids Core\ClipSearch.cs treats as `code:`; every other id filters as itself. */
-const LANGUAGES = ['csharp', 'typescript', 'javascript', 'python', 'rust', 'php', 'go', 'java', 'shell']
+/** Mirrors Core\ClipSearch.LanguageTags: these ids filter as `code:`; every other id filters as itself. */
+export const LANGUAGES = ['csharp', 'typescript', 'javascript', 'python', 'rust', 'php', 'go', 'java', 'shell']
 
 /** The search token for a canonical tag id: `tag:spreadsheet`, `tag:code` for any language. */
 export function tagToken(tag: string): string {

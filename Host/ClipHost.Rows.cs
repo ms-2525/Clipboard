@@ -186,24 +186,5 @@ FROM items i LEFT JOIN item_bodies b ON b.item_id = i.id WHERE i.id IN ({string.
             }
             return map;
         }
-
-        /// <summary>
-        /// Metadata for the single-row getItem call, on a connection that is opened and closed inside the call.
-        /// A persistent read-only handle would block ClipboardStore's recovery rename on Windows (File.Move fails
-        /// while SQLite holds the file), and would then point at the renamed file. With no handle held between
-        /// calls, the next call always opens whatever file is current (AUDIT P1).
-        /// </summary>
-        internal static Dictionary<long, ItemMeta> ReadMetaAt(string dbPath, List<long> ids)
-        {
-            try
-            {
-                using var conn = OpenRead(dbPath);
-                return ReadMeta(conn, ids);
-            }
-            catch (Exception)
-            {
-                return new Dictionary<long, ItemMeta>(); // badges are cosmetic; getItem still returns the body
-            }
-        }
     }
 }

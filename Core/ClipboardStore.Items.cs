@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
+using System.Text;
 using System.Threading;
 using Microsoft.Data.Sqlite;
 
@@ -90,10 +91,13 @@ INSERT INTO item_bodies (item_id, text, html, rtf, image) VALUES ($id, $text, $h
         public long Restore(ClipboardItem it)
         {
             var (ih, th) = Hashes(it);
+            long id;
             lock (_gate)
             {
-                return RestoreLocked(it, ih, th);
+                id = RestoreLocked(it, ih, th);
             }
+            AfterWrite();
+            return id;
         }
 
         long RestoreLocked(ClipboardItem it, string imageHash, string textHash)
@@ -147,10 +151,12 @@ VALUES ($id, $kind, substr($text,1,1200), COALESCE(length($text),0), $thumb, $ur
                 using var cmd = _conn.CreateCommand();
                 cmd.Transaction = tx;
                 // The old format blobs no longer match the edited body, so drop them rather than paste stale content.
-                // A files row becomes text: FileDrop is gone, so the row must stop claiming file paste.
+                // A files row becomes text: FileDrop is gone, so the row must stop claiming file paste, its old
+                // paths must not keep matching search, and size_bytes must follow the new UTF-8 body.
                 cmd.CommandText = @"
 UPDATE item_bodies SET text = $text, html = $html, rtf = $rtf WHERE item_id = $id;
-UPDATE items SET preview = substr($text,1,1200), text_len = COALESCE(length($text),0), kind = $kind, text_hash = $thash, captured_at = $at WHERE id = $id;
+UPDATE items SET preview = substr($text,1,1200), text_len = COALESCE(length($text),0), kind = $kind, text_hash = $thash, captured_at = $at,
+  size_bytes = COALESCE(length(CAST($text AS BLOB)),0), uris = CASE WHEN $kind = 'files' THEN uris ELSE NULL END WHERE id = $id;
 DELETE FROM item_formats WHERE item_id = $id";
                 cmd.Parameters.AddWithValue("$text", (object)it.Text ?? DBNull.Value);
                 cmd.Parameters.AddWithValue("$html", NullIfEmpty(it.Html));
@@ -165,6 +171,9 @@ DELETE FROM item_formats WHERE item_id = $id";
             }
             it.CapturedAt = now;
             it.TextLength = 0; // this object now carries the whole body it just wrote
+            it.SizeBytes = string.IsNullOrEmpty(it.Text) ? 0 : Encoding.UTF8.GetByteCount(it.Text);
+            if (it.Kind != "files") it.Uris = null;
+            AfterWrite();
             return true;
         }
 
@@ -243,7 +252,7 @@ DELETE FROM item_formats WHERE item_id = $id";
         /// <summary>
         /// Clipboard/Images view = main history only (tab_id IS NULL). kind null = all rows, "text", "image" or "files".
         /// Returns list metadata plus a <see cref="PreviewChars"/>-char preview of the body — never the image,
-        /// html, rtf or thumb blobs. Ask <see cref="GetRich"/>, <see cref="GetText"/> or <see cref="GetThumb"/>
+        /// html, rtf or thumb blobs. Ask <see cref="GetRich"/> or <see cref="GetText"/>
         /// for one row (a Word table's CF_HTML is 50-200 KB, and a 10 k-row history would load gigabytes).
         /// Newest first means highest sort_seq, never the wall-clock string: a DST fall-back made a new clip sort
         /// below older ones, and id alone left a re-copied clip in place (AUDIT P1).
@@ -335,35 +344,6 @@ ORDER BY sort_seq DESC, id DESC LIMIT $m";
                 cmd.Parameters.AddWithValue("$id", id);
                 using var r = cmd.ExecuteReader();
                 return r.Read() && !r.IsDBNull(0) ? r.GetInt64(0) : 0;
-            }
-        }
-
-        /// <summary>
-        /// Power Query head for one row: the first maxRows lines plus exact totals, without ever
-        /// handing the UI the full multi-MB body. Paste/export/Open-in-app still read the full body
-        /// via GetText/ReadFullItem, so previewing never truncates data — only the display is capped.
-        /// Single-row cost (one read + two O(n) char scans); never called for list pages.
-        /// </summary>
-        public (string preview, long totalChars, int totalRows, int totalCols, int previewRows) GetItemPreview(long id, int maxRows)
-        {
-            string full = GetText(id);
-            if (full == null) return (null, 0, 0, 0, 0);
-            var (rows, cols) = LargeClipPolicy.Shape(full);
-            string preview = LargeClipPolicy.TakeTopRows(full, maxRows);
-            var (previewRows, _) = LargeClipPolicy.Shape(preview);
-            return (preview, full.Length, rows, cols, previewRows);
-        }
-
-        /// <summary>One stored 96 px preview — the Images strip decodes only the tiles on screen.</summary>
-        public byte[] GetThumb(long id)
-        {
-            lock (_gate)
-            {
-                using var cmd = _conn.CreateCommand();
-                cmd.CommandText = "SELECT thumb FROM items WHERE id = $id";
-                cmd.Parameters.AddWithValue("$id", id);
-                using var r = cmd.ExecuteReader();
-                return r.Read() && !r.IsDBNull(0) ? (byte[])r.GetValue(0) : null;
             }
         }
 
@@ -545,18 +525,20 @@ ORDER BY i.sort_seq DESC, i.id DESC LIMIT $m";
         /// </summary>
         public string Touch(long id)
         {
+            string now;
+            bool moved;
             lock (_gate)
             {
-                var now = ClipboardItem.Stamp();
+                now = ClipboardItem.Stamp();
                 using var cmd = _conn.CreateCommand();
                 cmd.CommandText = @"
     UPDATE items SET sort_seq = (SELECT COALESCE(MAX(sort_seq),0)+1 FROM items), captured_at = $at WHERE id = $id";
                 cmd.Parameters.AddWithValue("$at", now);
                 cmd.Parameters.AddWithValue("$id", id);
-                bool moved = cmd.ExecuteNonQuery() == 1;
-                if (moved) AfterWrite();
-                return moved ? now : null;
+                moved = cmd.ExecuteNonQuery() == 1;
             }
+            if (moved) AfterWrite();
+            return moved ? now : null;
         }
     }
 }

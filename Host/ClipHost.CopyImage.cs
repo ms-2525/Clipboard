@@ -14,10 +14,22 @@ namespace Clip.Host
         /// </summary>
         void BeginCopyImage(string id, JsonElement p)
         {
+            string encoded = String(p, "png") ?? "";
+            if (encoded.Length == 0)
+            {
+                Reply(Error(id, new ArgumentException("This picture could not be copied.")));
+                return;
+            }
+            // Base64 inflates by 4/3: reject an oversized payload before decoding it on the UI thread.
+            if (encoded.Length > ((_cfg.MaxImageBytes + 2) / 3) * 4)
+            {
+                Reply(Error(id, new ArgumentException("This picture is too large to copy.")));
+                return;
+            }
             byte[] png;
             try
             {
-                png = Convert.FromBase64String(String(p, "png") ?? "");
+                png = Convert.FromBase64String(encoded);
             }
             catch (FormatException)
             {

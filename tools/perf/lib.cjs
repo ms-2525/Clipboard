@@ -9,9 +9,20 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 function startPy(db) {
   const proc = spawn('python', ['-I', path.join(__dirname, 'win.py'), 'serve', db], { stdio: ['pipe', 'pipe', 'inherit'] });
   const waiting = [];
+  let dead = null;
+  const fail = (err) => {
+    if (dead) return;
+    dead = err instanceof Error ? err : new Error(String(err));
+    while (waiting.length) waiting.shift()({ ok: false, error: dead.message });
+  };
+  proc.on('error', fail);
+  proc.on('exit', (code, signal) => fail(new Error(`python helper exited (${code ?? signal}) before answering`)));
+  proc.stdin.on('error', fail);
   readline.createInterface({ input: proc.stdout }).on('line', (line) => waiting.shift()?.(JSON.parse(line)));
   const py = (cmd) => new Promise((resolve, reject) => {
-    waiting.push((r) => (r.ok ? resolve(r) : reject(new Error(`${cmd.op}: ${r.error}`))));
+    const settle = (r) => (r.ok ? resolve(r) : reject(new Error(`${cmd.op}: ${r.error}`)));
+    if (dead) return settle({ ok: false, error: dead.message });
+    waiting.push(settle);
     proc.stdin.write(JSON.stringify(cmd) + '\n');
   });
   py.close = () => proc.kill();

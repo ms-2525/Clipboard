@@ -1,10 +1,12 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
+using System.Threading.Tasks;
 using System.Windows;
 using Clip.Core;
 using Clip.Interop;
@@ -19,14 +21,113 @@ namespace Clip.Host
     internal sealed partial class ClipHost
     {
         /// <summary>
-        /// Bridge method "export". Runs on the UI thread (the dispatcher's nested message loop keeps the page
-        /// alive while the dialog is open), so no lock and no async around ShowDialog.
+        /// Bridge method "export". Loading, preparation and the file write run on a worker; only AskPath and the
+        /// reply stay on the UI thread (the dispatcher's nested message loop keeps the page alive while the dialog
+        /// is open).
         /// </summary>
-        object Export(JsonElement p)
+        void BeginExport(string id, JsonElement p)
         {
-            // The editor's "Open in app": the same bytes Export would write, but to a temp file the OS opens.
-            if (Bool(p, "launch")) return ExportLaunch(_store, _dbPath, Long(p, "id"));
-            return Export(_store, _dbPath, Long(p, "id"), String(p, "format") ?? "auto", AskPath, _modals, _show);
+            long clipId;
+            string requested;
+            bool launch;
+            try
+            {
+                clipId = Long(p, "id");
+                requested = String(p, "format") ?? "auto";
+                launch = Bool(p, "launch");
+            }
+            catch (Exception ex)
+            {
+                Reply(Error(id, ex));
+                return;
+            }
+            _ = ExportAsync(id, clipId, requested, launch);
+        }
+
+        async Task ExportAsync(string id, long clipId, string requested, bool launch)
+        {
+            try
+            {
+                if (launch)
+                {
+                    // The editor's "Open in app": the same bytes Export would write, but to a temp file the OS opens.
+                    var launched = await Task.Run(() => ExportLaunch(_store, _dbPath, clipId));
+                    Reply(Ok(id, launched));
+                    return;
+                }
+
+                // Loading the clip and preparing its bytes run off the UI thread; a contradictory format is
+                // still refused before any dialog opens.
+                var (item, formats, planned, suggested) = await Task.Run(() =>
+                {
+                    var (loaded, names) = LoadExportItem(_store, _dbPath, clipId);
+                    var prepared = ClipExport.Prepare(loaded, names, requested);
+                    if (!prepared.Ok) throw new InvalidOperationException(prepared.Error);
+                    return (loaded, names, prepared, ClipExport.SuggestedName(loaded.Text, prepared.Extension, CapturedAt(loaded.CapturedAt)));
+                });
+
+                object outcome = null;
+                _modals.Enter();
+                try
+                {
+                    string chosen = AskPath(planned, suggested);
+                    if (chosen == null)
+                    {
+                        outcome = new { saved = false, cancelled = true };
+                    }
+                    else
+                    {
+                        outcome = await Task.Run(() =>
+                        {
+                            // The user can type another extension in the box; it still has to match the clip's kind.
+                            var final = ClipExport.Prepare(item, formats, Path.GetExtension(chosen));
+                            if (!final.Ok) throw new InvalidOperationException(final.Error);
+
+                            try
+                            {
+                                ClipExport.Write(chosen, final.Bytes);
+                            }
+                            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+                            {
+                                // PathTooLongException is an IOException; the page toasts this sentence.
+                                throw new InvalidOperationException("Could not export the clip: " + ex.Message);
+                            }
+                            return (object)new { saved = true, path = chosen };
+                        });
+                    }
+                }
+                finally
+                {
+                    // Save, cancel or a failed write: the dialog took activation, so the shell comes back first.
+                    _modals.Leave();
+                    _show();
+                }
+                Reply(Ok(id, outcome));
+            }
+            catch (Exception ex)
+            {
+                Reply(Error(id, ex));
+            }
+        }
+
+        /// <summary>Loads the clip fields Export/Open-in-app need, plus its format names.</summary>
+        static (ClipboardItem item, List<string> formats) LoadExportItem(ClipboardStore store, string dbPath, long id)
+        {
+            var stored = store.GetImage(id);
+            if (stored == null) throw new ArgumentException("That clip no longer exists.");
+            var formats = store.GetFormats(id).Select(f => f.fmt).ToList();
+            var rich = store.GetRich(id);
+            var item = new ClipboardItem
+            {
+                Id = id,
+                Kind = stored.Kind,
+                Text = store.GetText(id),
+                Html = rich?.Html,
+                Rtf = rich?.Rtf,
+                Image = stored.Image,
+                CapturedAt = CapturedAtOf(dbPath, id)
+            };
+            return (item, formats);
         }
 
         /// <summary>
@@ -38,18 +139,7 @@ namespace Clip.Host
         internal static object Export(ClipboardStore store, string dbPath, long id, string requested,
             Func<ClipExportResult, string, string> askPath, ModalGate modals, Action show)
         {
-            var stored = store.GetImage(id);
-            if (stored == null) throw new ArgumentException("That clip no longer exists.");
-            var formats = store.GetFormats(id).Select(f => f.fmt).ToList();
-            var item = new ClipboardItem
-            {
-                Id = id,
-                Kind = stored.Kind,
-                Text = store.GetText(id),
-                Html = store.GetRich(id)?.Html,
-                Image = stored.Image,
-                CapturedAt = CapturedAtOf(dbPath, id)
-            };
+            var (item, formats) = LoadExportItem(store, dbPath, id);
 
             // Refuses a format that contradicts the kind (png for text, txt for a spreadsheet) before any dialog.
             var planned = ClipExport.Prepare(item, formats, requested);
@@ -138,20 +228,7 @@ namespace Clip.Host
         /// <summary>The clip's Save-as bytes written to a temp file for the default app to open.</summary>
         static (string path, string ext) TempClipFile(ClipboardStore store, string dbPath, long id)
         {
-            var stored = store.GetImage(id);
-            if (stored == null) throw new ArgumentException("That clip no longer exists.");
-            var formats = store.GetFormats(id).Select(f => f.fmt).ToList();
-            var rich = store.GetRich(id);
-            var item = new ClipboardItem
-            {
-                Id = id,
-                Kind = stored.Kind,
-                Text = store.GetText(id),
-                Html = rich?.Html,
-                Rtf = rich?.Rtf,
-                Image = stored.Image,
-                CapturedAt = CapturedAtOf(dbPath, id)
-            };
+            var (item, formats) = LoadExportItem(store, dbPath, id);
 
             // Every kind decision lives in ClipExport.ResolveOpen (pure, unit-tested): tables open
             // as styled HTML, prose as Markdown, RTF-only as .rtf, else the Save-as auto bytes.

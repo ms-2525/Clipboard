@@ -165,5 +165,63 @@ namespace Clip.Tests
             Assert.False(LargeClipPolicy.IsExcelSelectionTooLarge(524_288, 10_485_760)); // exactly at budget
             Assert.True(LargeClipPolicy.IsExcelSelectionTooLarge(524_289, 10_485_760));
         }
+
+        [Fact]
+        public void IsTextOnly_TruePastThresholdOnly()
+        {
+            Assert.False(LargeClipPolicy.IsTextOnly(null));
+            Assert.False(LargeClipPolicy.IsTextOnly(new string('x', LargeClipPolicy.TextOnlyChars)));
+            Assert.True(LargeClipPolicy.IsTextOnly(new string('x', LargeClipPolicy.TextOnlyChars + 1)));
+        }
+
+        [Fact]
+        public void IsToastLarge_TruePastThresholdOnly()
+        {
+            Assert.False(LargeClipPolicy.IsToastLarge(null));
+            Assert.False(LargeClipPolicy.IsToastLarge(new string('x', LargeClipPolicy.ToastSampleChars)));
+            Assert.True(LargeClipPolicy.IsToastLarge(new string('x', LargeClipPolicy.ToastSampleChars + 1)));
+        }
+
+        [Fact]
+        public void SampleForToast_ShortTextIsReturnedWhole()
+        {
+            Assert.Null(LargeClipPolicy.SampleForToast(null));
+            Assert.Equal("", LargeClipPolicy.SampleForToast(""));
+            const string text = "a\tb\r\nc";
+            Assert.Equal(text, LargeClipPolicy.SampleForToast(text));
+        }
+
+        [Fact]
+        public void SampleForToast_CapsAtFiftyLines()
+        {
+            var head = string.Join("\n", Enumerable.Range(0, 60).Select(i => $"r{i}"));
+            var text = head + new string('x', LargeClipPolicy.ToastSampleChars + 1000);
+            var sample = LargeClipPolicy.SampleForToast(text);
+            Assert.True(sample.Length < text.Length);
+            Assert.Equal(50, LargeClipPolicy.Shape(sample).rows);
+            Assert.Contains("r49", sample);
+            Assert.DoesNotContain("r50", sample);
+        }
+
+        [Fact]
+        public void SampleForToast_HardCut_PrefersNearbyNewline()
+        {
+            var noNewline = new string('a', LargeClipPolicy.ToastSampleChars + 1000);
+            Assert.Equal(LargeClipPolicy.ToastSampleChars, LargeClipPolicy.SampleForToast(noNewline).Length);
+
+            var withNewline = new string('a', LargeClipPolicy.ToastSampleChars - 10) + "\n" + new string('b', 1000);
+            var sample = LargeClipPolicy.SampleForToast(withNewline);
+            Assert.EndsWith("\n", sample);
+            Assert.Equal(LargeClipPolicy.ToastSampleChars - 9, sample.Length);
+        }
+
+        [Fact]
+        public void SampleForToast_HardCut_NeverSplitsSurrogatePair()
+        {
+            var text = new string('x', LargeClipPolicy.ToastSampleChars - 1) + "\U0001F600" + new string('y', 100);
+            var sample = LargeClipPolicy.SampleForToast(text);
+            Assert.Equal(LargeClipPolicy.ToastSampleChars - 1, sample.Length);
+            Assert.False(char.IsHighSurrogate(sample[sample.Length - 1]));
+        }
     }
 }

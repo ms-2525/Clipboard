@@ -265,7 +265,7 @@ namespace Clip.Core
                 var t = _targets[_targets.Count - 1];
                 CloseMarksAbove(t.MarkDepth);
                 _targets.RemoveAt(_targets.Count - 1);
-                if (_row != null) _row.Add(CellText(t.Buf.ToString()));
+                if (_row != null) _row.Add(ClipExport.MarkdownCell(t.Buf.ToString()));
             }
 
             void EmitTable()
@@ -303,20 +303,6 @@ namespace Clip.Core
                     }
                 }
                 _wroteAny = true;
-            }
-
-            static string CellText(string s)
-            {
-                var sb = new StringBuilder(s.Length);
-                bool space = true; // trims the edges the same way it collapses the middle
-                foreach (char c in s)
-                {
-                    if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f') { space = true; continue; }
-                    if (space && sb.Length > 0) sb.Append(' ');
-                    space = false;
-                    sb.Append(c == '|' ? "\\|" : c.ToString());
-                }
-                return sb.ToString();
             }
         }
     }

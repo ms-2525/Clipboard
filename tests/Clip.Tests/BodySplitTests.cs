@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
 using Clip.Core;
 using Microsoft.Data.Sqlite;
 using Xunit;
@@ -13,20 +12,11 @@ namespace Clip.Tests
     /// </summary>
     public sealed class BodySplitTests : IDisposable
     {
-        readonly string _dbPath = Path.Combine(Path.GetTempPath(), "clip-tests-" + Guid.NewGuid().ToString("N") + ".db");
-        readonly ClipboardStore _store;
+        readonly TempStore _temp = new();
+        string _dbPath => _temp.Path;
+        ClipboardStore _store => _temp.Store;
 
-        public BodySplitTests() => _store = new ClipboardStore(_dbPath);
-
-        public void Dispose()
-        {
-            _store.Dispose();
-            SqliteConnection.ClearAllPools();
-            foreach (var suffix in new[] { "", "-wal", "-shm" })
-            {
-                try { File.Delete(_dbPath + suffix); } catch (IOException) { }
-            }
-        }
+        public void Dispose() => _temp.Dispose();
 
         static ClipboardItem Text(string body) => new ClipboardItem
         {

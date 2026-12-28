@@ -1,9 +1,7 @@
 using System;
-using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using Clip.Core;
-using Microsoft.Data.Sqlite;
 using Xunit;
 
 namespace Clip.Tests
@@ -11,20 +9,10 @@ namespace Clip.Tests
     /// <summary>Separate per-kind history caps, and the store's any-thread guarantee.</summary>
     public sealed class ClipboardStoreCapTests : IDisposable
     {
-        readonly string _dbPath = Path.Combine(Path.GetTempPath(), "clip-tests-" + Guid.NewGuid().ToString("N") + ".db");
-        readonly ClipboardStore _store;
+        readonly TempStore _temp = new();
+        ClipboardStore _store => _temp.Store;
 
-        public ClipboardStoreCapTests() => _store = new ClipboardStore(_dbPath);
-
-        public void Dispose()
-        {
-            _store.Dispose();
-            SqliteConnection.ClearAllPools();
-            foreach (var suffix in new[] { "", "-wal", "-shm" })
-            {
-                try { File.Delete(_dbPath + suffix); } catch (IOException) { } // best-effort temp cleanup
-            }
-        }
+        public void Dispose() => _temp.Dispose();
 
         static ClipboardItem Text(int n) => new ClipboardItem
         {

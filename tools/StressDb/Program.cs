@@ -51,6 +51,8 @@ namespace Clip.StressDb
             long maxImage = Limit(owner, "maxImageBytes", new Config().MaxImageBytes);
 
             var jpegs = images > 0 ? await Photos.DownloadAsync(Path.Combine(photoDir, "jpg"), images, 1L << 30) : new List<string>();
+            if (images > 0 && jpegs.Count == 0)
+                throw new InvalidOperationException("no photos could be downloaded or cached");
             var specs = Plan(plain, tables, images, seed);
             Place(specs, maxItems, seed);
 
@@ -102,7 +104,7 @@ namespace Clip.StressDb
                 foreach (var t in store.ListTabs()) Console.WriteLine($"tab {t.name}: {t.count}");
             }
 
-            WriteConfig(owner, Path.Combine(outDir, "config.json"));
+            WriteConfig(owner, Path.Combine(outDir, "config.json"), maxItems);
             foreach (var kv in stats) Console.WriteLine($"{kv.Key}: {kv.Value}");
             Console.WriteLine($"stored image PNG bytes: {storedImageBytes / 1048576.0:0.0} MB; stored text: {storedTextChars / 1e6:0.0} M chars");
             Console.WriteLine($"db: {new FileInfo(db).Length / 1048576.0:0.0} MB at {db}; total {watch.Elapsed.TotalSeconds:0}s");
@@ -218,12 +220,12 @@ namespace Clip.StressDb
         static long Limit(JsonObject cfg, string name, long fallback) =>
             cfg.TryGetPropertyValue(name, out var v) && v != null ? v.GetValue<long>() : fallback;
 
-        static void WriteConfig(JsonObject owner, string path)
+        static void WriteConfig(JsonObject owner, string path, int maxItems)
         {
             var cfg = owner.DeepClone().AsObject();
             cfg["hotkey"] = "Ctrl+Alt+F11";
             cfg["hotkeyPlain"] = "Ctrl+Alt+F10";
-            cfg["maxItems"] = Config.MaxItemsCap;
+            cfg["maxItems"] = maxItems;
             // The advisory storage dialog blocks the list's keys until dismissed; a perf run must not hit it.
             cfg["maxStorageBytes"] = 16L * 1024 * 1024 * 1024;
             var note = cfg["notification"] as JsonObject ?? new JsonObject();

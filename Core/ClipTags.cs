@@ -169,6 +169,50 @@ namespace Clip.Core
         };
 
         /// <summary>
+        /// The canonical language tags ClipTags can emit, in rule order; one home for the rule gate
+        /// and <see cref="ClipSearch"/>'s language tag filters.
+        /// </summary>
+        internal static readonly string[] LanguageTags = LanguageRuleTags();
+
+        static string[] LanguageRuleTags()
+        {
+            var tags = new string[LanguageRules.Length];
+            for (int i = 0; i < tags.Length; i++) tags[i] = LanguageRules[i].Tag;
+            return tags;
+        }
+
+        /// <summary>True when <paramref name="tag"/> is a language tag ClipTags can emit.</summary>
+        internal static bool IsLanguageTag(string tag)
+        {
+            for (int i = 0; i < LanguageTags.Length; i++)
+                if (string.Equals(LanguageTags[i], tag, StringComparison.OrdinalIgnoreCase)) return true;
+            return false;
+        }
+
+        /// <summary>
+        /// A canonical language name or shell alias ("bash", "sh", "powershell") → its canonical tag.
+        /// Shared with <see cref="ClipSearch"/> so filtering and classification use one vocabulary.
+        /// </summary>
+        internal static bool TryLanguageTag(string name, out string tag)
+        {
+            if (string.Equals(name, "bash", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "sh", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "powershell", StringComparison.OrdinalIgnoreCase))
+            {
+                tag = "shell";
+                return true;
+            }
+            for (int i = 0; i < LanguageTags.Length; i++)
+            {
+                if (!string.Equals(LanguageTags[i], name, StringComparison.OrdinalIgnoreCase)) continue;
+                tag = LanguageTags[i];
+                return true;
+            }
+            tag = null;
+            return false;
+        }
+
+        /// <summary>
         /// One pass over prose instead of nine, so it can only answer "no language matches"; the
         /// ordered rules above still decide which tag. The list calls this for up to 1,000 rows; a
         /// regex per language would spend the 50 ms search budget on rows that carry no code at all.

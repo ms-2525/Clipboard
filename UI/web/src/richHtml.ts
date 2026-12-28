@@ -30,8 +30,8 @@ const ATTRS = ['href', 'src', 'alt', 'title', 'colspan', 'rowspan', 'align', 'st
  */
 const PROPS = TEXT_PROPS
 
-/** The two row surfaces a lone source colour must survive; selected rows sit next to both. */
-const SURFACES: [number, number, number][] = [
+/** Fallbacks for the two row surfaces (`--surface` per theme) when no live theme is available. */
+const FALLBACK_SURFACES: [number, number, number][] = [
   [255, 255, 255],
   [20, 24, 33],
 ]
@@ -76,6 +76,28 @@ function luminance([r, g, b]: [number, number, number]): number {
 function contrast(a: [number, number, number], b: [number, number, number]): number {
   const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x)
   return (hi + 0.05) / (lo + 0.05)
+}
+
+/**
+ * The two row surfaces a lone source colour must survive; selected rows sit next to both.
+ * Read the active theme's `--surface` once per theme change so this never styles per cell.
+ */
+let surfaceTheme: string | null = null
+let surfaces: [number, number, number][] = FALLBACK_SURFACES
+
+function rowSurfaces(): [number, number, number][] {
+  if (typeof document === 'undefined' || typeof getComputedStyle !== 'function' || !document.documentElement) return FALLBACK_SURFACES
+  const root = document.documentElement
+  const theme = root.dataset.theme === 'dark' ? 'dark' : 'light'
+  if (surfaceTheme === theme) return surfaces
+  surfaceTheme = theme
+  const raw = getComputedStyle(root).getPropertyValue('--surface').trim()
+  const live = raw ? rgbOf(raw) : null
+  surfaces =
+    theme === 'dark'
+      ? [surfaces[0], live ?? FALLBACK_SURFACES[1]]
+      : [live ?? FALLBACK_SURFACES[0], surfaces[1]]
+  return surfaces
 }
 
 /** A table cell keeps the box properties that carry Excel's meaning. */
@@ -133,7 +155,7 @@ function cleanStyle(el: Element, sheet: ReturnType<typeof readStyleSheet>, excel
   if (ink) {
     const readable = fillRgb
       ? contrast(ink, fillRgb) >= 4.5
-      : SURFACES.every((surface) => contrast(ink, surface) >= 4.5)
+      : rowSurfaces().every((surface) => contrast(ink, surface) >= 4.5)
     if (readable) kept.set('color', `rgb(${ink.join(', ')})`)
   }
   if (!kept.has('color') && fillRgb) {

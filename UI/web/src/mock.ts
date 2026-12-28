@@ -4,6 +4,7 @@ import { REAL_CLIPS } from './realClips'
 import { EXCEL_CLIPS } from './excelClips'
 import { LINK_CLIPS, mockLinksOf } from './linkClips'
 import { toSettings, type ClipBody, type ClipItem, type Host, type HostEvent, type HostTab, type ItemsQuery, type SearchResult, type SettingsPatch } from './host'
+import { LANGUAGES } from './TagPicker'
 
 /**
  * Mock-only tag ids. The real host classifies in Core\ClipTags.cs; the page never
@@ -23,9 +24,6 @@ const KNOWN_TAGS = new Set([
   'json', 'html', 'sql', 'xml', 'javascript', 'typescript', 'python', 'csharp',
   'rust', 'php', 'go', 'java', 'shell',
 ])
-
-/** Mirrors Core\ClipSearch.LanguageTags: `code:` means any of these. */
-const LANGUAGES = ['csharp', 'typescript', 'javascript', 'python', 'rust', 'php', 'go', 'java', 'shell']
 
 /**
  * A ChatGPT/Edge dark-mode capture, exactly the shape the owner reported: the block carries
@@ -216,6 +214,8 @@ export function createMockHost(): Host {
     /** e2e: hold getItems / search replies this long to observe the loading cues. */
     __mockItemsDelayMs?: number
     __mockSearchDelayMs?: number
+    /** e2e: make the next restore of this clip id throw once. */
+    __mockRestoreFailOnce?: number
   }
   counter.__mockGetItemCalls = 0
   counter.__mockGetItemIds = []
@@ -289,6 +289,19 @@ export function createMockHost(): Host {
   const theme = new URLSearchParams(window.location.search).get('theme') === 'dark' ? 'dark' : 'light'
   // The mock keeps one settings object so the dialog behaves in a browser exactly as it does in WebView2.
   let settings = toSettings({ theme, themeChoice: theme, timeFormat: '24h', maxItems: 1000, hotkey: 'Alt+V' })
+  const mergeSettings = (patch: SettingsPatch): typeof settings => ({
+    ...settings,
+    ...patch,
+    notification: { ...settings.notification, ...(patch.notification ?? {}) },
+    theme: patch.theme === 'dark' ? 'dark' : patch.theme === 'light' ? 'light' : settings.theme,
+    themeChoice: patch.theme ?? settings.themeChoice,
+    timeFormat: patch.timeFormat ?? settings.timeFormat,
+  })
+  // Preview-only: a tray toggle while Settings is closed (`clip:mock-config`).
+  window.addEventListener('clip:mock-config', (event) => {
+    const patch = (event as CustomEvent<Partial<SettingsPatch>>).detail
+    if (patch) settings = mergeSettings(patch)
+  })
 
   const match = (query: string, tabId: number | null): SearchResult => {
     const tags: string[] = []
@@ -482,6 +495,10 @@ export function createMockHost(): Host {
       return wait({ deleted: true, deletedIds: gone })
     },
     restore: async ({ id }) => {
+      if (counter.__mockRestoreFailOnce === id) {
+        counter.__mockRestoreFailOnce = undefined
+        throw new Error('The clip could not be restored.')
+      }
       const index = deleted.findIndex((entry) => entry.clip.id === id)
       if (index < 0) throw new Error('Nothing to restore')
       const [{ clip, index: at }] = deleted.splice(index, 1)
@@ -573,14 +590,7 @@ export function createMockHost(): Host {
       return wait({ launched: true })
     },
     saveConfig: async (patch: SettingsPatch) => {
-      const next: typeof settings = {
-        ...settings,
-        ...patch,
-        notification: { ...settings.notification, ...(patch.notification ?? {}) },
-        theme: patch.theme === 'dark' ? 'dark' : patch.theme === 'light' ? 'light' : settings.theme,
-        themeChoice: patch.theme ?? settings.themeChoice,
-        timeFormat: patch.timeFormat ?? settings.timeFormat,
-      }
+      const next = mergeSettings(patch)
       // Either global chord can conflict, like the host: the losing chord keeps its working binding.
       const nextPlain = patch.hotkeyPlain ?? settings.hotkeyPlain
       if (patch.hotkey && patch.hotkey.toUpperCase() === nextPlain.toUpperCase()) {

@@ -249,6 +249,7 @@ namespace Clip.Tests
             Assert.True(cspAt > html.IndexOf("<meta charset=\"utf-8\">", StringComparison.Ordinal));
             Assert.True(cspAt < html.IndexOf("<script>", StringComparison.Ordinal));
             Assert.DoesNotContain("script-src", html);
+            Assert.Contains("border:1px solid #999", html);
         }
     }
 }

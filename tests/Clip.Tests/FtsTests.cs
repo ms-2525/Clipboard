@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
 using Clip.Core;
 using Microsoft.Data.Sqlite;
 using Xunit;
@@ -10,20 +9,11 @@ namespace Clip.Tests
     /// <summary>FTS word index: tail words found via the index, writes kept in step, exact-scan fallback.</summary>
     public sealed class FtsTests : IDisposable
     {
-        readonly string _dbPath = Path.Combine(Path.GetTempPath(), "clip-tests-" + Guid.NewGuid().ToString("N") + ".db");
-        readonly ClipboardStore _store;
+        readonly TempStore _temp = new();
+        string _dbPath => _temp.Path;
+        ClipboardStore _store => _temp.Store;
 
-        public FtsTests() => _store = new ClipboardStore(_dbPath);
-
-        public void Dispose()
-        {
-            _store.Dispose();
-            SqliteConnection.ClearAllPools();
-            foreach (var suffix in new[] { "", "-wal", "-shm" })
-            {
-                try { File.Delete(_dbPath + suffix); } catch (IOException) { } // best-effort temp cleanup
-            }
-        }
+        public void Dispose() => _temp.Dispose();
 
         static ClipboardItem Text(string body) => new ClipboardItem
         {
@@ -257,38 +247,28 @@ namespace Clip.Tests
         [Fact]
         public void LegacyDatabaseWithoutFts_RebuildsIndexOnOpen()
         {
-            string path = Path.Combine(Path.GetTempPath(), "clip-tests-" + Guid.NewGuid().ToString("N") + ".db");
+            using var legacy = new TempStore(openStore: false);
+            string path = legacy.Path;
             long id;
-            try
+            using (var old = new ClipboardStore(path))
             {
-                using (var old = new ClipboardStore(path))
-                {
-                    var row = Text(new string('q', 2000) + " anna@gmail.com");
-                    old.Insert(row);
-                    id = row.Id;
-                }
-                using (var conn = new SqliteConnection($"Data Source={path}"))
-                {
-                    conn.Open();
-                    using var cmd = conn.CreateCommand();
-                    cmd.CommandText = "DROP TRIGGER IF EXISTS items_fts_ai; DROP TRIGGER IF EXISTS items_fts_ad; " +
-                                      "DROP TRIGGER IF EXISTS items_fts_au; DROP TABLE items_fts;";
-                    cmd.ExecuteNonQuery();
-                }
+                var row = Text(new string('q', 2000) + " anna@gmail.com");
+                old.Insert(row);
+                id = row.Id;
+            }
+            using (var conn = new SqliteConnection($"Data Source={path}"))
+            {
+                conn.Open();
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = "DROP TRIGGER IF EXISTS items_fts_ai; DROP TRIGGER IF EXISTS items_fts_ad; " +
+                                  "DROP TRIGGER IF EXISTS items_fts_au; DROP TABLE items_fts;";
+                cmd.ExecuteNonQuery();
+            }
 
-                using var upgraded = new ClipboardStore(path);
-                using var read = new SqliteConnection($"Data Source={path}");
-                read.Open();
-                Assert.Equal(new HashSet<long> { id }, Fts(read, "anna@gmail.com"));
-            }
-            finally
-            {
-                SqliteConnection.ClearAllPools();
-                foreach (var suffix in new[] { "", "-wal", "-shm" })
-                {
-                    try { File.Delete(path + suffix); } catch (IOException) { } // best-effort temp cleanup
-                }
-            }
+            using var upgraded = new ClipboardStore(path);
+            using var read = new SqliteConnection($"Data Source={path}");
+            read.Open();
+            Assert.Equal(new HashSet<long> { id }, Fts(read, "anna@gmail.com"));
         }
 
         [Fact]

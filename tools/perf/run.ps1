@@ -34,24 +34,26 @@ if (-not $NoBuild) {
     if ($LASTEXITCODE -ne 0) { throw 'probe build failed' }
 }
 
-$env:CLIP_V2_DEBUG_PORT = "$Port"
-$app = Start-Process -FilePath $exe -PassThru
-Remove-Item Env:CLIP_V2_DEBUG_PORT
-$ready = $false
-for ($i = 0; $i -lt 60 -and -not $ready; $i++) {
-    Start-Sleep -Milliseconds 500
-    try { $ready = (Invoke-WebRequest -UseBasicParsing "http://127.0.0.1:$Port/json" -TimeoutSec 2).Content -match 'clip.local' } catch { } # not listening yet
-}
-if (-not $ready) { throw 'ClipProbe page never came up on the debug port' }
-Start-Sleep -Seconds 2 # first paint + tab warm-up, as after a real login start
-
-# The driver's python helper also runs the UI-hang sampler and the CPU cap / memory reads (no extra processes).
+$code = 1
+$app = $null
 try {
+    $env:CLIP_V2_DEBUG_PORT = "$Port"
+    $app = Start-Process -FilePath $exe -PassThru
+    Remove-Item Env:CLIP_V2_DEBUG_PORT
+    $ready = $false
+    for ($i = 0; $i -lt 60 -and -not $ready; $i++) {
+        Start-Sleep -Milliseconds 500
+        try { $ready = (Invoke-WebRequest -UseBasicParsing "http://127.0.0.1:$Port/json" -TimeoutSec 2).Content -match 'clip.local' } catch { } # not listening yet
+    }
+    if (-not $ready) { throw 'ClipProbe page never came up on the debug port' }
+    Start-Sleep -Seconds 2 # first paint + tab warm-up, as after a real login start
+
+    # The driver's python helper also runs the UI-hang sampler and the CPU cap / memory reads (no extra processes).
     & node (Join-Path $PSScriptRoot 'drive.cjs') --out $out --stalls (Join-Path $out 'stalls.jsonl') --port $Port --reps $Reps --cores $Cores --gaps $Gaps --only $Only
     $code = $LASTEXITCODE
 }
 finally {
-    if (-not $KeepRunning) { Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue }
+    if ($app -and -not $KeepRunning) { Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue }
 }
 Write-Host "`nResults: $out\summary.md"
 exit $code

@@ -414,5 +414,29 @@ namespace Clip.Tests
         {
             Assert.Equal("```\nx < y\n```\n", HtmlToMarkdown.Convert("<pre>x &lt; y</pre>"));
         }
+
+        // ---- attributes: entities decode once -----------------------------
+
+        [Fact]
+        public void Attribute_HrefWithAmpersand_DecodesEntity()
+        {
+            Assert.Equal("[x](https://x.test/?a=1&b=2)\n",
+                HtmlToMarkdown.Convert("<p><a href=\"https://x.test/?a=1&amp;b=2\">x</a></p>"));
+        }
+
+        [Fact]
+        public void Attribute_ImageSrcAndAlt_DecodeEntities()
+        {
+            Assert.Equal("![Tom & Jerry \"hi\" 'ok'](https://x.test/a.png?x=1&y=2)\n",
+                HtmlToMarkdown.Convert(
+                    "<p><img src=\"https://x.test/a.png?x=1&amp;y=2\" alt=\"Tom &amp; Jerry &quot;hi&quot; &#39;ok&#39;\"></p>"));
+        }
+
+        [Fact]
+        public void Attribute_EntityDecodesOnlyOnce()
+        {
+            Assert.Equal("[x](u?a=1&amp;2)\n",
+                HtmlToMarkdown.Convert("<p><a href=\"u?a=1&amp;amp;2\">x</a></p>"));
+        }
     }
 }

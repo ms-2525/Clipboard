@@ -23,6 +23,9 @@ namespace Clip.UI
     public partial class ShellWindow : Window
     {
         const string HostName = "clip.local";
+        const string StartFailureNotice = "Clip could not start its window. Details are saved in crash.log in the Clip data folder (tray menu > Open data folder).";
+        /// <summary>Set on Closed so async warm-up continuations never touch the disposed browser or raise Ready.</summary>
+        bool _closed;
 
         readonly ClipboardStore _store;
         readonly Config _cfg;
@@ -54,9 +57,7 @@ namespace Clip.UI
             _previewToast = previewToast;
             _notify = notify;
 
-            var app = TryFindResource("App") as SolidColorBrush;
-            if (app != null)
-                Web.DefaultBackgroundColor = System.Drawing.Color.FromArgb(app.Color.A, app.Color.R, app.Color.G, app.Color.B);
+            RefreshWebBackground();
 
             SourceInitialized += OnSourceInitialized;
             Loaded += OnLoaded;
@@ -72,6 +73,14 @@ namespace Clip.UI
                 DiagLog.Write("shell", "hidden: another window took focus");
                 HideShell();
             };
+        }
+
+        /// <summary>Matches the WebView2 native surface to the current App brush after a live theme swap.</summary>
+        internal void RefreshWebBackground()
+        {
+            var app = TryFindResource("App") as SolidColorBrush;
+            if (app != null)
+                Web.DefaultBackgroundColor = System.Drawing.Color.FromArgb(app.Color.A, app.Color.R, app.Color.G, app.Color.B);
         }
 
         async void OnLoaded(object sender, RoutedEventArgs e)
@@ -92,11 +101,14 @@ namespace Clip.UI
 #else
                 CoreWebView2EnvironmentOptions options = null;
 #endif
-                CoreWebView2Environment environment;
-                using (DiagLog.Step("shell", "webview environment", 0))
-                    environment = await CoreWebView2Environment.CreateAsync(null, profile, options);
-                using (DiagLog.Step("shell", "webview controller", 0))
-                    await Web.EnsureCoreWebView2Async(environment);
+                long stepStart = Environment.TickCount64;
+                CoreWebView2Environment environment = await CoreWebView2Environment.CreateAsync(null, profile, options);
+                if (_closed) return;
+                DiagLog.Write("shell", $"webview environment ready in {Environment.TickCount64 - stepStart} ms");
+                stepStart = Environment.TickCount64;
+                await Web.EnsureCoreWebView2Async(environment);
+                if (_closed) return;
+                DiagLog.Write("shell", $"webview controller ready in {Environment.TickCount64 - stepStart} ms");
 
                 var settings = Web.CoreWebView2.Settings;
                 settings.AreDefaultContextMenusEnabled = false;
@@ -120,6 +132,7 @@ namespace Clip.UI
                         try { Web.CoreWebView2?.Reload(); } catch (Exception ex) { App.LogCrash("webview", ex); } // best effort; logged
                 };
 
+                if (_closed) return;
                 _host = new ClipHost(Web, _store, _cfg, _dbPath, () => _foreground.Target, HideForPaste, ShowAfterPaste, _modals, _previewToast, () => ExitRequested?.Invoke(), _notify);
 
                 // Dev loop (dev.cmd): a vite server with instant HMR instead of the bundle.
@@ -153,7 +166,9 @@ namespace Clip.UI
                 }
                 else
                 {
-                    // Only a build with neither a dist folder nor the embedded bundle lands here.
+                    // Only a build with neither a dist folder nor the embedded bundle lands here: a broken build,
+                    // so the startup hint must not claim everything is fine. The self-check page still loads.
+                    LoadFailed = true;
                     Web.NavigateToString(FallbackHtml);
                     return;
                 }
@@ -162,13 +177,14 @@ namespace Clip.UI
             }
             catch (Exception ex)
             {
+                if (_closed) return; // a disposed webview during teardown is expected, not a startup failure
                 // A runtime-less machine has no browser at all; anything else (a locked profile, a broken
                 // bundle host) used to wear the same message. Log the real one and say where it is.
                 global::Clip.App.LogCrash("shell", ex);
                 LoadFailed = true;
                 Notice.Text = ex is WebView2RuntimeNotFoundException
                     ? "Clip needs Microsoft Edge WebView2 to show its window, and it is not installed. Install it from Microsoft, then start Clip again."
-                    : "Clip could not start its window. Details are saved in crash.log in the Clip data folder (tray menu > Open data folder).";
+                    : StartFailureNotice;
                 Notice.Visibility = Visibility.Visible;
                 EndWarm(); // no frame will ever arrive; give the window its real show settings
             }
@@ -344,6 +360,7 @@ namespace Clip.UI
 
         void OnClosed(object sender, EventArgs e)
         {
+            _closed = true;
             _foreground.Stop();
             try { _host?.Dispose(); }
             catch (Exception) { } // browser already torn down; nothing left to unsubscribe

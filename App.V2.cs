@@ -18,7 +18,8 @@ namespace Clip
 {
     /// <summary>
     /// The tray app: the WebView2 shell is the product — one warm surface, the configured hotkey,
-    /// live capture and the single-instance rules. --db &lt;path&gt; redirects the database.
+    /// live capture and the single-instance rules. --db &lt;path&gt; redirects the database;
+    /// --data &lt;dir&gt; redirects the whole data folder (dev profile).
     /// </summary>
     public partial class App
     {
@@ -26,14 +27,18 @@ namespace Clip
         EventWaitHandle _showSignal;
         bool _popupHotkeyOk;
         string _themeSetting;
+        long _lastTrayToggleTick;
 
         void StartV2Shell(string[] args)
         {
             string dbPath = null;
+            string dataDir = null;
             for (int i = 0; i < args.Length; i++)
             {
                 if (string.Equals(args[i], "--db", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
                     dbPath = args[++i];
+                else if (string.Equals(args[i], "--data", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                    dataDir = args[++i];
             }
 
             // One instance per machine: a second launch surfaces the running window instead of a second listener.
@@ -50,6 +55,7 @@ namespace Clip
             // find no listener and give up. AutoReset keeps its Set() until ListenForShow starts waiting.
             _showSignal = new EventWaitHandle(false, EventResetMode.AutoReset, $"{Product}.V2.Show");
 
+            if (dataDir != null) Config.DataDirOverride = dataDir;
             _cfg = Config.Load();
             DiagLog.Start(Config.DataDir, Dispatcher.Thread.ManagedThreadId,
                 ping => Dispatcher.BeginInvoke(DispatcherPriority.Send, ping), _cfg.DiagnosticLogs, new FreezeProbe(Dispatcher));
@@ -58,7 +64,8 @@ namespace Clip
             // Older builds wrote an HKCU Run value; it becomes the visible Startup-folder shortcut once, and a
             // fresh install gets the shortcut written, so the tray tick and the Settings switch agree from the
             // first right-click. Shell COM is slow: all of it runs on the shared shortcut queue, never blocking start.
-            Autostart.StartupAsync(_cfg.WasNew);
+            // A dev profile (--data) never touches the real Startup shortcut or HKCU Run value.
+            if (dataDir == null) Autostart.StartupAsync(_cfg.WasNew);
             ClipboardItem.ClockFormat = _cfg.TimeFormat == "12h" ? "h:mm tt" : "HH:mm";
             _themeSetting = _cfg.Theme;
             _cfg.Theme = ApplyTheme(_themeSetting); // memory only: the page needs light|dark, never "system"
@@ -68,6 +75,11 @@ namespace Clip
             _store = new ClipboardStore(db);
 
             _notif = new NotificationWindow(_cfg);
+            // Composition-root hooks: Host calls back into the app for the WPF theme and hotkey windows
+            // instead of importing Clip.App (layering: Host -> Core|Interop only).
+            ClipHost.ApplyThemeFromSettings = ApplyThemeFromSettings;
+            ClipHost.RegisterHotkeys = RegisterV2Hotkeys;
+            ClipHost.HotkeyRegistered = plain => (plain ? _hotkeyPlain : _hotkey) != null;
             // Settings' Preview shows the real toast at the real coordinates, not a picture of one.
             // Each click cycles short text -> long text -> table -> image, so every cap can be judged as-is.
             int previewStep = 0;
@@ -140,13 +152,19 @@ namespace Clip
             _shell.ExitRequested += ExitV2;
             _shell.Closed += (s, e) =>
             {
-                _store?.Dispose();
-                _store = null;
-                Config.FlushQueued();
-                DiagLog.Write("app", "exit");
-                DiagLog.Flush();
-                Release(_mutex);
-                Shutdown();
+                try
+                {
+                    // Each teardown step is best-effort: one failure must not leave the hidden process holding the mutex.
+                    BestEffort("shutdown", () => _store?.Dispose());
+                    _store = null;
+                    BestEffort("shutdown", () => Config.FlushQueued());
+                    BestEffort("shutdown", () => { DiagLog.Write("app", "exit"); DiagLog.Flush(); });
+                }
+                finally
+                {
+                    Release(_mutex);
+                    Shutdown();
+                }
             };
 
             BuildV2Tray();
@@ -269,6 +287,7 @@ namespace Clip
             _hotkeyPlain?.Dispose();
             _hotkey = null;
             _hotkeyPlain = null;
+            _shell?.ClearHotkeyFailures();
 
             var popup = new HotKeyWindow(_cfg.Hotkey, () => _shell?.Toggle());
             var plain = new HotKeyWindow(_cfg.HotkeyPlain, () => _shell?.PasteLatestPlain());
@@ -297,8 +316,15 @@ namespace Clip
                 Icon = TrayIcon.Create(),
                 ToolTipText = $"{Product}: clipboard history"
             };
-            _tray.TrayLeftMouseUp += (s, e) => _shell?.Toggle();
-            _tray.TrayMouseDoubleClick += (s, e) => _shell?.Toggle();
+            // A double-click raises a second mouse-up inside the OS double-click interval; toggling on both
+            // would open then immediately close. Single click toggles at once, the second click is swallowed.
+            _tray.TrayLeftMouseUp += (s, e) =>
+            {
+                long now = Environment.TickCount64;
+                if (now - _lastTrayToggleTick < System.Windows.Forms.SystemInformation.DoubleClickTime) return;
+                _lastTrayToggleTick = now;
+                _shell?.Toggle();
+            };
             _tray.TrayRightMouseUp += (s, e) => OpenV2TrayMenu();
             _tray.TrayKeyboardContextMenu += (s, e) => OpenV2TrayMenu();
             _tray.ForceCreate();
@@ -402,21 +428,23 @@ namespace Clip
             }));
         }
 
+        static void BestEffort(string source, Action step)
+        {
+            try { step(); }
+            catch (Exception ex) { LogCrash(source, ex); }
+        }
+
         void ExitV2()
         {
-            DiagLog.Write("app", "exit requested"); // tray or Settings: proves the click arrived even if teardown later stalls
-            if (_themeSetting == "system") SystemEvents.UserPreferenceChanged -= OnThemePreferenceChanged;
-            TrayMenu.Dispose();
-            _hotkey?.Dispose();
-            _hotkey = null;
-            _hotkeyPlain?.Dispose();
-            _hotkeyPlain = null;
-            _capture?.Dispose();
-            _capture = null;
-            _tray?.Dispose();
-            _tray = null;
-            _notif?.Close();
-            _notif = null;
+            BestEffort("exit", () => DiagLog.Write("app", "exit requested")); // tray or Settings: proves the click arrived even if teardown later stalls
+            // One failed cleanup must never skip the remaining steps or the shell close below.
+            BestEffort("exit", () => { if (_themeSetting == "system") SystemEvents.UserPreferenceChanged -= OnThemePreferenceChanged; });
+            BestEffort("exit", TrayMenu.Dispose);
+            BestEffort("exit", () => { _hotkey?.Dispose(); _hotkey = null; });
+            BestEffort("exit", () => { _hotkeyPlain?.Dispose(); _hotkeyPlain = null; });
+            BestEffort("exit", () => { _capture?.Dispose(); _capture = null; });
+            BestEffort("exit", () => { _tray?.Dispose(); _tray = null; });
+            BestEffort("exit", () => { _notif?.Close(); _notif = null; });
             _shell?.AllowClose();
             _shell?.Close(); // Closed: store, mutexes and Shutdown; one path for every exit
         }

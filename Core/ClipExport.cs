@@ -62,6 +62,9 @@ namespace Clip.Core
         static readonly byte[] Bom = { 0xEF, 0xBB, 0xBF };
         static readonly byte[] PngSignature = { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A };
 
+        // Border colour of the exported HTML document's table, not app chrome (UI\Themes owns those).
+        const string ExportBorderColor = "#999";
+
         // ---- kind ----------------------------------------------------------------------------
 
         /// <summary>
@@ -177,15 +180,7 @@ namespace Clip.Core
         /// <summary>Rich HTML as Markdown for ".md" exports; a table fragment keeps its HTML
         /// formatting, otherwise a TSV grid beats prose paragraphs (a grid whose HTML lost its
         /// &lt;table&gt; would otherwise save as a vertical list); null when neither exists.</summary>
-        static string RichMarkdown(ClipboardItem item)
-        {
-            string htmlMd = ConvertHtmlMarkdown(item?.Html);
-            string tsvMd = TsvToMarkdown(item?.Text);
-            // Table HTML keeps bold/spans; a grid without a table tag is more faithful as a pipe table.
-            if (TryOpenHtmlFragment(item?.Html) != null)
-                return !string.IsNullOrWhiteSpace(htmlMd) ? htmlMd : tsvMd;
-            return tsvMd ?? htmlMd;
-        }
+        static string RichMarkdown(ClipboardItem item) => MarkdownFrom(item?.Html, item?.Text);
 
         /// <summary>Open-in-app Markdown: a table fragment converts, else the TSV pipe table wins over
         /// prose paragraphs; spreadsheets never take this path (tables open as .html, the rest as
@@ -193,6 +188,12 @@ namespace Clip.Core
         internal static string TryOpenMarkdown(string html, string text, IReadOnlyList<string> formats, string kind)
         {
             if (KindOf(new ClipboardItem { Kind = kind }, formats) == ClipExportKind.Spreadsheet) return null;
+            return MarkdownFrom(html, text);
+        }
+
+        // Table HTML keeps bold/spans; a grid without a table tag is more faithful as a pipe table.
+        static string MarkdownFrom(string html, string text)
+        {
             string htmlMd = ConvertHtmlMarkdown(html);
             string tsvMd = TsvToMarkdown(text);
             if (TryOpenHtmlFragment(html) != null)
@@ -228,7 +229,7 @@ namespace Clip.Core
             "<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n"
             // Copied HTML is untrusted: no script-src means a <script> in the fragment never runs in the browser.
             + "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; img-src data: https:\">\n<title>" + ProductStem + "</title>\n"
-            + "<style>body{font-family:sans-serif}table{border-collapse:collapse}td,th{border:1px solid #999;padding:4px 8px;vertical-align:top}</style>\n"
+            + "<style>body{font-family:sans-serif}table{border-collapse:collapse}td,th{border:1px solid " + ExportBorderColor + ";padding:4px 8px;vertical-align:top}</style>\n"
             + "</head>\n<body>\n" + fragment + "\n</body>\n</html>";
 
         /// <summary>Open-in-app HTML: the extracted fragment when it carries a real table, else null.
@@ -263,17 +264,10 @@ namespace Clip.Core
         {
             if (string.IsNullOrEmpty(tsv) || tsv.IndexOf('\t') < 0) return null;
             var rows = ParseRows(tsv);
-            if (rows.Count < 2) return null;
-            bool grid = false;
+            if (!TextGrid.IsTabularRows(rows)) return null;
             int cols = 1;
             foreach (var row in rows)
-            {
                 if (row.Count > cols) cols = row.Count;
-                int filled = 0;
-                foreach (string cell in row) if (cell.Length > 0) filled++;
-                if (filled >= 2) grid = true;
-            }
-            if (!grid || cols == 0) return null;
             var sb = new StringBuilder(tsv.Length + 32);
             for (int i = 0; i < rows.Count; i++)
             {
@@ -298,7 +292,8 @@ namespace Clip.Core
             return sb.ToString();
         }
 
-        static string MarkdownCell(string s)
+        /// <summary>One Markdown table cell: whitespace collapsed, edges trimmed, '|' escaped. Shared with HtmlToMarkdown.</summary>
+        internal static string MarkdownCell(string s)
         {
             var sb = new StringBuilder(s.Length);
             bool space = true; // trims the edges the same way it collapses the middle

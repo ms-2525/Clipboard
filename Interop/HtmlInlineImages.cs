@@ -75,9 +75,7 @@ namespace Clip.Interop
             foreach (Match match in Vml.Matches(html))
             {
                 string url = match.Groups["u"].Value;
-                if (visible.IndexOf("src=\"" + url + "\"", StringComparison.Ordinal) >= 0
-                    && visible.IndexOf("<img", StringComparison.OrdinalIgnoreCase) >= 0
-                    && HasImg(visible, url)) continue;
+                if (HasImg(visible, url)) continue;
                 if (extra.ToString().IndexOf(url, StringComparison.Ordinal) >= 0) continue;
                 extra.Append("<img src=\"").Append(url).Append("\" alt=\"\">");
             }
@@ -181,14 +179,14 @@ namespace Clip.Interop
             header = null;
             body = null;
             startHtml = -1;
-            if (!html.StartsWith("Version:", StringComparison.Ordinal)) return false;
+            if (!html.TrimStart('\uFEFF', ' ', '\t', '\r', '\n').StartsWith("Version:", StringComparison.Ordinal)) return false;
             int headerChars = html.IndexOf('<');
             if (headerChars < 0) return false;
             foreach (string line in html.Substring(0, headerChars).Split('\n'))
             {
                 int colon = line.IndexOf(':');
                 if (colon < 0 || !int.TryParse(line.Substring(colon + 1).Trim(), out int value)) continue;
-                if (line.Substring(0, colon).Trim().Equals("StartHTML", StringComparison.OrdinalIgnoreCase) && value >= 0)
+                if (line.Substring(0, colon).Trim().Trim('\uFEFF').Equals("StartHTML", StringComparison.OrdinalIgnoreCase) && value >= 0)
                     startHtml = value;
             }
             if (startHtml < 0) return false;

@@ -52,7 +52,7 @@ namespace Clip.Core
         /// </summary>
         bool ShouldCompactBackground() => NeedsCompaction(_conn);
 
-        /// <summary>Freelist share on any connection; the worker below passes its own.</summary>
+        /// <summary>Freelist share on any connection; the worker opens a short-lived one per check.</summary>
         static bool NeedsCompaction(SqliteConnection conn)
         {
             try
@@ -66,13 +66,27 @@ namespace Clip.Core
             catch { return false; } // advisory only: the rows are already gone
         }
 
+        bool NeedsCompaction(string path)
+        {
+            if (_disposed || _recovering) return false;
+            try
+            {
+                using var conn = OpenCompact(path);
+                if (_disposed || _recovering) return false;
+                return NeedsCompaction(conn);
+            }
+            catch { return false; } // unreadable state: stop this pass
+        }
+
         /// <summary>
-        /// Shrink in small idle pieces on a worker with its own connection. The UI thread never waits: each
-        /// step frees a few MB and holds the lock for milliseconds, with a breather between steps so captures
-        /// interleave. A step that finds the writer busy skips at once instead of queuing behind it — the
-        /// old full VACUUM held the write lock for seconds, and a copy landing mid-shrink waited on it. The
-        /// pass retries for a while because a busy checkpoint or a missed lock is transient; giving up leaves
-        /// rows already gone, just a larger file until the next Clear or delete re-triggers. Best-effort throughout.
+        /// Shrink in small idle pieces on a worker with its own short-lived connection. The UI thread never
+        /// waits: each step frees a few MB and holds the lock for milliseconds, with a breather between steps
+        /// so captures interleave. Every connection is disposed before a sleep or backoff, so a corruption
+        /// recovery can rename the file without a worker handle in the way. A step that finds the writer busy
+        /// skips at once instead of queuing behind it — the old full VACUUM held the write lock for seconds,
+        /// and a copy landing mid-shrink waited on it. The pass retries for a while because a busy checkpoint
+        /// or a missed lock is transient; giving up leaves rows already gone, just a larger file until the
+        /// next Clear or delete re-triggers. Best-effort throughout.
         /// </summary>
         int _compacting, _compactAgain;
 
@@ -86,38 +100,26 @@ namespace Clip.Core
                 try
                 {
                     if (_disposed) return;
-                    using var conn = new SqliteConnection($"Data Source={path}");
-                    conn.Open();
-                    using (var pragma = conn.CreateCommand())
-                    {
-                        pragma.CommandText = "PRAGMA busy_timeout=300; PRAGMA temp_store=FILE;";
-                        pragma.ExecuteNonQuery();
-                    }
                     // Fresh databases run auto_vacuum=INCREMENTAL, so each step below returns pages to the
                     // file. On an older database the steps are no-ops and the file simply does not shrink.
-                    for (int attempt = 0; attempt < 20 && !IsCompact(conn, path); attempt++)
+                    for (int attempt = 0; attempt < 20; attempt++)
                     {
-                        if (_disposed) return;
-                        if (attempt > 0) Thread.Sleep(500); // back off; captures and checkpoints interleave
+                        if (_disposed || _recovering) return;
+                        if (IsCompact(path)) return;
+                        if (attempt > 0)
+                        {
+                            Thread.Sleep(500); // back off; captures and checkpoints interleave
+                            if (_disposed || _recovering) return;
+                        }
                         for (int i = 0; i < 20; i++)
                         {
-                            if (_disposed) return;
-                            bool entered = false;
-                            try
-                            {
-                                entered = Monitor.TryEnter(_gate);
-                                if (!entered) break; // a capture is writing: never queue behind it, retry later
-                                using var vac = conn.CreateCommand();
-                                vac.CommandText = "PRAGMA incremental_vacuum(1000)";
-                                vac.CommandTimeout = 30;
-                                try { vac.ExecuteNonQuery(); }
-                                catch (SqliteException) { break; } // locked/busy: retry later
-                            }
-                            finally { if (entered) Monitor.Exit(_gate); }
+                            if (_disposed || _recovering) return;
+                            if (!CompactStep(path)) break; // busy or failed: retry the whole pass later
                             Thread.Sleep(50); // breather so captures interleave between pieces
-                            if (!NeedsCompaction(conn)) break;
+                            if (!NeedsCompaction(path)) break;
                         }
-                        TruncateWal(conn);
+                        if (_disposed || _recovering) return;
+                        TruncateWal(path);
                     }
                 }
                 catch { } // advisory only
@@ -129,6 +131,34 @@ namespace Clip.Core
             });
         }
 
+        /// <summary>One 1000-page incremental vacuum under the store lock, on a short-lived connection.</summary>
+        bool CompactStep(string path)
+        {
+            if (_disposed || _recovering) return false;
+            SqliteConnection conn;
+            try { conn = OpenCompact(path); }
+            catch (SqliteException) { return false; } // busy/unreadable: retry later
+            bool entered = false;
+            try
+            {
+                if (_disposed || _recovering) return false;
+                entered = Monitor.TryEnter(_gate);
+                if (!entered) return false; // a capture is writing: never queue behind it, retry later
+                if (_disposed || _recovering) return false;
+                using var vac = conn.CreateCommand();
+                vac.CommandText = "PRAGMA incremental_vacuum(1000)";
+                vac.CommandTimeout = 30;
+                try { vac.ExecuteNonQuery(); }
+                catch (SqliteException) { return false; } // locked/busy: retry later
+                return true;
+            }
+            finally
+            {
+                try { conn.Dispose(); }
+                finally { if (entered) Monitor.Exit(_gate); }
+            }
+        }
+
         /// <summary>
         /// The meter counts db + WAL, and with autocheckpoint off the dead frames sit in the WAL: pages freed
         /// above never reach the meter until a checkpoint truncates it. Truncate, but only a small live image
@@ -136,14 +166,16 @@ namespace Clip.Core
         /// the exact freeze this piece-work replaces. A big live image keeps its WAL (capped at 64 MB by
         /// journal_size_limit) until the next Clear.
         /// </summary>
-        void TruncateWal(SqliteConnection conn)
+        void TruncateWal(string path)
         {
+            if (_disposed || _recovering) return;
             bool truncating = false;
             try
             {
                 truncating = Monitor.TryEnter(_gate);
-                if (truncating)
+                if (truncating && !_disposed && !_recovering)
                 {
+                    using var conn = OpenCompact(path);
                     long live = ScalarLong(conn, "PRAGMA page_count") - ScalarLong(conn, "PRAGMA freelist_count");
                     if (live * ScalarLong(conn, "PRAGMA page_size") <= 128L * 1024 * 1024)
                     {
@@ -158,10 +190,13 @@ namespace Clip.Core
         }
 
         /// <summary>Compact enough for the Settings meter: no freelist worth freeing and a small WAL.</summary>
-        static bool IsCompact(SqliteConnection conn, string path)
+        bool IsCompact(string path)
         {
+            if (_disposed || _recovering) return true;
             try
             {
+                using var conn = OpenCompact(path);
+                if (_disposed || _recovering) return true;
                 if (NeedsCompaction(conn)) return false;
                 long wal = 0;
                 try
@@ -173,6 +208,25 @@ namespace Clip.Core
                 return wal < 1024 * 1024;
             }
             catch { return true; } // unreadable state: stop retrying
+        }
+
+        /// <summary>Worker connection: unpooled so Dispose closes the handle, short busy timeout, disk temp store.</summary>
+        static SqliteConnection OpenCompact(string path)
+        {
+            var conn = new SqliteConnection($"Data Source={path};Pooling=False");
+            try
+            {
+                conn.Open();
+                using var pragma = conn.CreateCommand();
+                pragma.CommandText = "PRAGMA busy_timeout=300; PRAGMA temp_store=FILE;";
+                pragma.ExecuteNonQuery();
+                return conn;
+            }
+            catch
+            {
+                conn.Dispose();
+                throw;
+            }
         }
 
         /// <summary>"Clear History" means main history: Clipboard and Images. Pinned and tab items are kept.</summary>

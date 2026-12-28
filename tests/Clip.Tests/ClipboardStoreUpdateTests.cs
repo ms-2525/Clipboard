@@ -1,6 +1,9 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Text;
 using Clip.Core;
+using Microsoft.Data.Sqlite;
 using Xunit;
 
 namespace Clip.Tests
@@ -25,9 +28,10 @@ namespace Clip.Tests
         public void Dispose()
         {
             _store.Dispose();
+            SqliteConnection.ClearAllPools();
             foreach (var suffix in new[] { "", "-wal", "-shm" })
             {
-                try { File.Delete(_dbPath + suffix); } catch (IOException) { }
+                try { File.Delete(_dbPath + suffix); } catch (IOException) { } // best-effort temp cleanup
             }
         }
 
@@ -98,6 +102,48 @@ namespace Clip.Tests
             var row = _store.GetRecent(10).Find(c => c.Id == item.Id);
             Assert.NotNull(row);
             Assert.Equal("sheet", row.Kind);
+        }
+
+        [Fact]
+        public void Update_FilesRowToText_ClearsUrisAndRefreshesSizeBytes()
+        {
+            const string oldPath = @"C:\Old\secret-path.txt";
+            const string newText = "plain café text";
+            var item = new ClipboardItem
+            {
+                Kind = "files",
+                Text = oldPath,
+                Uris = oldPath,
+                CapturedAt = "2026-11-27T10:00:00.000",
+                SizeBytes = 99,
+                Formats = new() { ("FileDrop", new byte[] { 1, 2, 3 }) },
+            };
+            _store.InsertWithFormats(item);
+            var before = _store.GetRecent(10).Find(c => c.Id == item.Id);
+            Assert.True(ClipSearch.Matches(before, null, ClipSearch.Parse("secret-path")));
+
+            var full = new ClipboardItem
+            {
+                Id = item.Id,
+                Kind = "text",
+                Text = newText,
+                Uris = oldPath, // a stale files list must be dropped by the edit
+            };
+            Assert.True(_store.Update(full));
+
+            var row = _store.GetRecent(10).Find(c => c.Id == item.Id);
+            Assert.NotNull(row);
+            Assert.Equal("text", row.Kind);
+            Assert.Equal(Encoding.UTF8.GetByteCount(newText), row.SizeBytes);
+            Assert.Null(row.Uris);
+            Assert.Equal(Encoding.UTF8.GetByteCount(newText), full.SizeBytes);
+            Assert.Null(full.Uris);
+            Assert.Empty(_store.GetFormats(item.Id));
+            Assert.False(ClipSearch.Matches(row, null, ClipSearch.Parse("secret-path")));
+
+            using var conn = new SqliteConnection($"Data Source={_dbPath}");
+            conn.Open();
+            Assert.Empty(ClipboardStore.ReadFtsMatches(conn, new List<string> { "secret-path" }, -1, null)[0]);
         }
 
         [Fact]

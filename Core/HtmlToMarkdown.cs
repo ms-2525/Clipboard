@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Net;
 using System.Text;
 
 namespace Clip.Core
@@ -183,7 +184,7 @@ namespace Clip.Core
             static int IndexOfIgnoreCase(string s, string what, int from) =>
                 from >= s.Length ? -1 : s.IndexOf(what, from, StringComparison.OrdinalIgnoreCase);
 
-            /// <summary>The value of one attribute, or null when absent ("" when valueless, e.g. checked).</summary>
+            /// <summary>The decoded value of one attribute, or null when absent ("" when valueless, e.g. checked).</summary>
             static string Attr(string tag, int from, string name)
             {
                 int i = from;
@@ -215,7 +216,7 @@ namespace Clip.Core
                             val = tag.Substring(s2, j - s2);
                         }
                     }
-                    if (key.Equals(name, StringComparison.OrdinalIgnoreCase)) return hasVal ? val : "";
+                    if (key.Equals(name, StringComparison.OrdinalIgnoreCase)) return hasVal ? WebUtility.HtmlDecode(val) : "";
                 }
                 return null;
             }

@@ -92,7 +92,8 @@ namespace Clip
         /// <summary>Applies the configured theme and returns the resolved "light"/"dark".</summary>
         string ApplyTheme(string theme)
         {
-            theme = ResolveTheme(theme, Registry.GetValue(
+            // The one polarity (HKCU AppsUseLightTheme: 0 = dark, 1 = light) lives in Core ThemeRules.
+            theme = ThemeRules.Resolve(theme, Registry.GetValue(
                 @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
                 "AppsUseLightTheme", 1));
             // UserPreferenceChanged fires for display, power, mouse and colour changes too: only swap the
@@ -102,17 +103,8 @@ namespace Clip
             var name = theme == "light" ? "Light" : "Dark";
             Resources.MergedDictionaries[0] =
                 new ResourceDictionary { Source = new Uri($"pack://application:,,,/UI/Themes/{name}.xaml") };
+            _shell?.RefreshWebBackground();
             return theme;
-        }
-
-        /// <summary>
-        /// The one polarity (HKCU AppsUseLightTheme: 0 = dark, 1 = light); the value is passed in so both
-        /// branches are provable without changing the user's Windows theme. The web host calls this too.
-        /// </summary>
-        internal static string ResolveTheme(string choice, object appsUseLightTheme)
-        {
-            if (choice != "system") return choice == "light" ? "light" : "dark";
-            return appsUseLightTheme is int i && i == 0 ? "dark" : "light";
         }
 
         /// <summary>

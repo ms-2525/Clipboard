@@ -69,7 +69,14 @@ namespace Clip.UI
             Body.MaxHeight = LineHeight() * Math.Max(1, maxLines) + 1;
             // Trim the line breaks and spaces around the text, never a grid's leading empty cells' padding.
             string t = (text ?? "").Trim('\r', '\n').TrimEnd();
-            Body.Text = t.Length > 4000 ? t.Substring(0, 4000) : t;
+            if (t.Length > 4000)
+            {
+                // Never cut between a high and low surrogate: half an emoji renders as a replacement box.
+                int cut = 4000;
+                if (char.IsHighSurrogate(t[cut - 1])) cut--;
+                t = t.Substring(0, cut);
+            }
+            Body.Text = t;
         }
 
         /// <summary>
@@ -118,7 +125,10 @@ namespace Clip.UI
             double value = bytes;
             int unit = 0;
             while (value >= 1024 && unit < units.Length - 1) { value /= 1024; unit++; }
-            double rounded = value >= 100 ? System.Math.Round(value) : System.Math.Round(value * 10) / 10;
+            // AwayFromZero matches the page's Math.round at .5 midpoints (banker's rounding diverged: 1280 B -> 1.2 vs 1.3 KB).
+            double rounded = value >= 100
+                ? System.Math.Round(value, MidpointRounding.AwayFromZero)
+                : System.Math.Round(value * 10, MidpointRounding.AwayFromZero) / 10;
             return $"{rounded} {units[unit]}";
         }
 

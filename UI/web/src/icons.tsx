@@ -8,7 +8,6 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
-  Clipboard,
   Code,
   Copy,
   Database,
@@ -61,7 +60,6 @@ const draw = (Icon: LucideIcon, size: number): ReactNode => (
 
 export const IconSearch = () => draw(Search, 16)
 export const IconInfo = () => draw(Info, 16)
-export const IconClipboard = ({ size = 16 }: { size?: number }) => draw(Clipboard, size)
 export const IconImage = ({ size = 16 }: { size?: number }) => draw(ImageGlyph, size)
 /**
  * The app logo's glyph, drawn on the 256 grid Assets\clip.ico is generated from, so the topbar mark is the

@@ -65,18 +65,6 @@ namespace Clip.Interop
             return FileDropCodec.Decode(ReadOpen(CfHdrop));
         }
 
-        /// <summary>Names of every format on the clipboard the caller already has open. Never copies the bytes and never opens it again.</summary>
-        internal static string NamesOpen()
-        {
-            var sb = new StringBuilder();
-            for (uint f = EnumClipboardFormats(0); f != 0; f = EnumClipboardFormats(f))
-            {
-                if (sb.Length > 0) sb.Append(", ");
-                sb.Append(FormatName(f) ?? f.ToString());
-            }
-            return sb.ToString();
-        }
-
         /// <summary>
         /// Every format name, size unread. Enumeration only: GetClipboardData is what makes the owner render a format,
         /// so a size is recorded later from a read this capture already did.

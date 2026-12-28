@@ -28,10 +28,15 @@ namespace Clip.Core
         // Rename hook: the data folder follows the assembly name, not a hardcoded product name.
         // An explicit APPDATA wins: .NET's known-folder lookup ignores it, which made an isolated test
         // profile impossible. In a normal session APPDATA is already that same real path.
+        // Dev profile override (--data <dir>): keeps config, logs, webview profile and database out of the real data folder.
+        internal static string DataDirOverride { get; set; }
+
         public static string DataDir
         {
             get
             {
+                if (!string.IsNullOrEmpty(DataDirOverride))
+                    return Path.GetFullPath(DataDirOverride);
                 string root = Environment.GetEnvironmentVariable("APPDATA");
                 if (string.IsNullOrEmpty(root))
                     root = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
@@ -95,8 +100,8 @@ namespace Clip.Core
         public long MaxImageBytes { get; set; } = ClipByteCeiling;
         // Per-item budget for the stored all-formats blobs (see ClipboardFormats.Snapshot).
         public long MaxItemBytes { get; set; } = ClipByteCeiling;
-        // Plain-text ceiling: a copy whose UTF-16 size passes it is never read into a managed
-        // string in full (see PeekUnicodeTextBytes) and never stored — the clipboard itself still
+        // Plain-text ceiling: a copy whose UTF-16 size passes it is checked before reading
+        // (ClipboardFormats.SizeOpen/ClipboardFormats.SnapshotOpen) and never stored — the clipboard itself still
         // holds it for a direct paste, so Clip staying out of the way beats an OOM + DB blowup.
         // 15 MB covers a larger text-only Excel range than the old 10 MB (~50k rows). A huge
         // range (~600 MB UTF-16) is still refused with a toast instead of freezing Excel and Clip.

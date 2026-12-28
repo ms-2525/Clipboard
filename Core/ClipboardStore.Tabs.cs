@@ -119,8 +119,8 @@ DELETE FROM tabs WHERE id = $id";
                 cmd.Parameters.AddWithValue("$tab", (object)tabId ?? DBNull.Value);
                 cmd.Parameters.AddWithValue("$id", itemId);
                 cmd.ExecuteNonQuery();
-                AfterWrite();
             }
+            AfterWrite();
         }
 
         /// <summary>Ctrl+P: an item in Pinned goes back to main history; anything else goes into Pinned.</summary>
@@ -133,8 +133,8 @@ DELETE FROM tabs WHERE id = $id";
                 cmd.Parameters.AddWithValue("$pinned", PinnedTabId);
                 cmd.Parameters.AddWithValue("$id", itemId);
                 cmd.ExecuteNonQuery();
-                AfterWrite();
             }
+            AfterWrite();
         }
 
         /// <summary>

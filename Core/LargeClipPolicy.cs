@@ -77,6 +77,7 @@ namespace Clip.Core
                 int nl = text.LastIndexOfAny(new char[] { '\r', '\n' }, cut);
                 if (nl > ToastSampleChars / 2) cut = nl + 1; // end on a row, never mid-cell
                 if (cut < text.Length && text[cut - 1] == '\r' && text[cut] == '\n') cut++; // keep CRLF whole
+                if (cut < text.Length && cut > 0 && char.IsHighSurrogate(text[cut - 1])) cut--; // never halve an emoji
             }
             return text.Substring(0, cut);
         }

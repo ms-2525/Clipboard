@@ -1,6 +1,4 @@
 using System;
-using System.Collections.Generic;
-using System.Linq;
 using System.Text.Json;
 using System.Windows.Threading;
 using Clip.Core;
@@ -49,6 +47,14 @@ namespace Clip.Host
         /// bridge accepts its own page and nothing else.
         /// </summary>
         internal string DevOrigin { get; set; }
+
+        /// <summary>
+        /// Composition-root hooks: the WPF app owns the theme dictionaries and the hotkey windows, so Host
+        /// never needs to import Clip.App. Assigned once by App.V2 before the shell loads.
+        /// </summary>
+        internal static Func<string, string> ApplyThemeFromSettings;
+        internal static Action RegisterHotkeys;
+        internal static Func<bool, bool> HotkeyRegistered;
 
         /// <summary>
         /// <paramref name="returnTarget"/> is the last window that owned the foreground before the shell;
@@ -175,6 +181,13 @@ namespace Clip.Host
                     return;
                 }
 
+                // Export loads/prepares/writes on a worker; only the Save dialog and reply stay on the UI thread.
+                if (method == "export")
+                {
+                    BeginExport(id, p);
+                    return;
+                }
+
                 object result = Invoke(method, p);
                 Reply(Ok(id, result));
             }
@@ -196,9 +209,6 @@ namespace Clip.Host
                 case "getImage":
                 case "getImagePreview":
                     throw new InvalidOperationException(method + " must be queued, not invoked");
-
-                case "export":
-                    return Export(p);
 
                 case "saveEditor":
                     return SaveEditor(p);
@@ -294,9 +304,6 @@ namespace Clip.Host
         }
 
         // ---- store helpers (thread-safe; the reader thread calls them too) ----------------------------------------------------------------
-
-        /// <summary>Single-row metadata (getItem only; pages read it on the reader thread). No handle is kept.</summary>
-        Dictionary<long, ItemMeta> Meta(List<long> ids) => ReadMetaAt(_dbPath, ids);
 
         void Reply(string json)
         {

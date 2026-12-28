@@ -326,6 +326,7 @@ namespace Clip.Core
                 // A data page that opens but fails on write recovers once inside the store instead of crash-looping (AUDIT P1).
                 _store.WriteWithRecovery(() =>
                 {
+                    republished = false; // a retry after recovery must not inherit the failed attempt's result
                     // Exact match already in history: that row takes the fresh snapshot and moves to the top instead of a second copy.
                     // Newest main-history row BEFORE the write: the last copy, or the clip Clip itself just pasted/copied.
                     var top = _store.GetRecent(1);

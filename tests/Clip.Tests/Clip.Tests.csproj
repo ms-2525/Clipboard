@@ -59,7 +59,10 @@
     <!-- The OCR queue POLICY only. OcrService itself stays out (WinRT above); the capacity, drop-oldest
          and single-consumer rules it uses were extracted into this pure file so they are testable. -->
     <Compile Include="..\..\Core\OcrQueue.cs" Link="Prod\Core\OcrQueue.cs" />
+    <Compile Include="..\..\Core\EditorSaveRules.cs" Link="Prod\Core\EditorSaveRules.cs" />
+    <Compile Include="..\..\Core\ThemeRules.cs" Link="Prod\Core\ThemeRules.cs" />
     <Compile Include="..\..\Interop\ProcessNameCache.cs" Link="Prod\Interop\ProcessNameCache.cs" />
+    <Compile Include="..\..\Interop\HotkeyRules.cs" Link="Prod\Interop\HotkeyRules.cs" />
     <Compile Include="..\..\Interop\KeyChords.cs" Link="Prod\Interop\KeyChords.cs" />
     <!-- Autostart's "write only when it differs" rule; ShortcutLink is its shell-COM dependency (BCL interop only). -->
     <Compile Include="..\..\Core\Autostart.cs" Link="Prod\Core\Autostart.cs" />

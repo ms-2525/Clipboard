@@ -138,8 +138,8 @@ namespace Clip.Host
                     Mark("theme", true);
                     _themeChoice = theme;
                     _cfg.Theme = resolved;
-                    // The whole app follows the same choice: App owns the WPF dictionaries and the Windows watcher.
-                    (System.Windows.Application.Current as Clip.App)?.ApplyThemeFromSettings(theme);
+                    // The whole app follows the same choice: the app hook owns the WPF dictionaries and the Windows watcher.
+                    ApplyThemeFromSettings?.Invoke(theme);
                 }
             }
             if (maxItems.HasValue) { Mark("maxItems", maxItems != _cfg.MaxItems); _cfg.MaxItems = maxItems.Value; }

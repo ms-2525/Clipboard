@@ -91,6 +91,7 @@ namespace Clip.StressDb
         /// </summary>
         public static Photo Build(string cacheDir, List<string> jpegs, int slot, long maxImageBytes)
         {
+            if (jpegs.Count == 0) throw new InvalidOperationException("no photos could be downloaded or cached");
             string png = Path.Combine(cacheDir, $"{slot:D4}.png");
             string thumb = Path.Combine(cacheDir, $"{slot:D4}.thumb.png");
             if (!File.Exists(png) || !File.Exists(thumb))

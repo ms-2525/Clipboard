@@ -108,9 +108,9 @@ namespace Clip.Core
                 }
                 tx.Commit();
                 it.Id = id;
-                AfterWrite();
-                return true;
             }
+            AfterWrite();
+            return true;
         }
 
         static bool IsPlainOnlyText(ClipboardItem it) =>

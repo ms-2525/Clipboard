@@ -93,6 +93,8 @@ namespace Clip.Tests
             Assert.Contains("CanIncludeInClipboardHistory", cfg.IgnoreFormats);
             Assert.Contains("CanUploadToCloudClipboard", cfg.IgnoreFormats);
             Assert.Contains("Clipboard Viewer Ignore", cfg.IgnoreFormats);
+            Assert.Contains("ExcludeClipboardContentFromMonitorProcessing", cfg.IgnoreFormats);
+            Assert.Equal(4, cfg.IgnoreFormats.Count);
         }
 
         // ---- first run -----------------------------------------------------------------------
@@ -328,9 +330,21 @@ namespace Clip.Tests
         public void Save_IsAtomic()
         {
             // A crash mid-write must leave the previous config intact, so the temp file is renamed.
-            var cfg = new Config();
-            cfg.Save();
-            Assert.True(File.Exists(ConfigFile));
+            Directory.CreateDirectory(DataDir);
+            const string original = "{\"hotkey\":\"Alt+X\"}";
+            File.WriteAllText(ConfigFile, original);
+            // A directory where the temp file goes makes the temp write fail before the rename.
+            Directory.CreateDirectory(ConfigFile + ".tmp");
+
+            var ex = Record.Exception(() => new Config { Hotkey = "Ctrl+Alt+K" }.Save());
+
+            Assert.NotNull(ex);
+            Assert.True(ex is IOException or UnauthorizedAccessException, $"unexpected failure: {ex}");
+            Assert.Equal(original, File.ReadAllText(ConfigFile));
+
+            Directory.Delete(ConfigFile + ".tmp");
+            new Config { Hotkey = "Ctrl+Alt+K" }.Save();
+            Assert.Contains("\"hotkey\": \"Ctrl+Alt+K\"", File.ReadAllText(ConfigFile));
             Assert.False(File.Exists(ConfigFile + ".tmp"));
         }
     }

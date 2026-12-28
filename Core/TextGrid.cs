@@ -51,7 +51,7 @@ namespace Clip.Core
             return IsTabularRows(ParseRows(text));
         }
 
-        static bool IsTabularRows(List<List<string>> rows)
+        internal static bool IsTabularRows(List<List<string>> rows)
         {
             if (rows.Count < 2) return false;
             foreach (var row in rows)

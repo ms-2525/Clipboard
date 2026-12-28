@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
 using Clip.Core;
 using Xunit;
 
@@ -11,23 +10,11 @@ namespace Clip.Tests
     /// </summary>
     public sealed class ClipboardStoreDedupeTests : IDisposable
     {
-        readonly string _dbPath;
-        readonly ClipboardStore _store;
+        readonly TempStore _temp = new();
 
-        public ClipboardStoreDedupeTests()
-        {
-            _dbPath = Path.Combine(Path.GetTempPath(), "clip-tests-" + Guid.NewGuid().ToString("N") + ".db");
-            _store = new ClipboardStore(_dbPath);
-        }
+        ClipboardStore _store => _temp.Store;
 
-        public void Dispose()
-        {
-            _store.Dispose();
-            foreach (var suffix in new[] { "", "-wal", "-shm" })
-            {
-                try { File.Delete(_dbPath + suffix); } catch (IOException) { }
-            }
-        }
+        public void Dispose() => _temp.Dispose();
 
         static ClipboardItem Text(string text, string html, params (string fmt, byte[] bytes)[] formats) => new ClipboardItem
         {

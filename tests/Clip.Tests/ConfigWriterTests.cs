@@ -35,16 +35,17 @@ namespace Clip.Tests
         }
 
         [Fact]
-        public void Idle_completes_only_after_the_queued_write_ran()
+        public async Task Idle_completes_only_after_the_queued_write_ran()
         {
             var release = new ManualResetEventSlim();
             bool wrote = false;
             var writer = new ConfigWriter(c => { release.Wait(); wrote = true; });
             Assert.True(writer.Idle.IsCompleted);   // nothing queued yet
-            writer.Enqueue(Marked(1));
-            Assert.False(writer.Idle.Wait(100));    // the write is still blocked
+            var write = writer.Enqueue(Marked(1));
+            Assert.False(writer.Idle.IsCompleted);  // the write is still blocked
             release.Set();
-            Assert.True(writer.Idle.Wait(5000));
+            await writer.Idle.WaitAsync(TimeSpan.FromSeconds(5));
+            await write.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.True(wrote);
         }
 

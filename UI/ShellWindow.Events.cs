@@ -27,6 +27,7 @@ namespace Clip.UI
         /// <summary>Who owned the foreground before the invisible warm window showed; EndWarm hands it back if the warm surface stole it.</summary>
         IntPtr _foregroundBeforeWarm;
         bool _pageReady;
+        bool _pendingSettingsClick;
         bool _allowClose;
         /// <summary>True while ShowShell activates: a transient Deactivated during Show must not hide the popup.</summary>
         bool _showing;
@@ -227,8 +228,22 @@ namespace Clip.UI
         {
             // An explicit jump to Settings must not reset the list underneath it.
             ShowShell(allowReset: false);
-            _ = Web.CoreWebView2?.ExecuteScriptAsync(
-                "document.querySelector('button[aria-label=\"Settings\"]')?.click()");
+            if (_pageReady && Web.CoreWebView2 != null) RunSettingsClick();
+            else _pendingSettingsClick = true; // warm-up still loading: click once the page is ready
+        }
+
+        void RunSettingsClick()
+        {
+            if (_closed || !_pageReady) return;
+            try
+            {
+                var task = Web.CoreWebView2?.ExecuteScriptAsync(
+                    "document.querySelector('button[aria-label=\"Settings\"]')?.click()");
+                if (task != null)
+                    _ = task.ContinueWith(t => DiagLog.Write("shell", "settings click script FAILED: " + t.Exception?.GetBaseException().Message),
+                        TaskContinuationOptions.OnlyOnFaulted);
+            }
+            catch (Exception ex) { DiagLog.Write("shell", "settings click script FAILED: " + ex.Message); }
         }
 
         /// <summary>
@@ -249,7 +264,7 @@ namespace Clip.UI
         /// The shell stays out of the taskbar and Alt+Tab like the old popup (tool window).</summary>
         void EndWarm()
         {
-            if (!_warming) return;
+            if (!_warming || _closed) return;
             // The warm window is invisible and was never demanded: raw-hide it while still in the warm state
             // (HideShell uses that state to run), then restore the real show settings.
             IntPtr before = _foregroundBeforeWarm;
@@ -297,7 +312,13 @@ namespace Clip.UI
             if (_pageReady) Emit("hotkeyFailed", new { combo });
         }
 
-        public void NotifyThemeChanged(string theme) => Emit("themeChanged", new { theme });
+        internal void ClearHotkeyFailures() => _hotkeyFailures.Clear();
+
+        public void NotifyThemeChanged(string theme)
+        {
+            RefreshWebBackground();
+            Emit("themeChanged", new { theme });
+        }
 
         void Emit(string name, object data)
         {
@@ -310,13 +331,34 @@ namespace Clip.UI
             }
         }
 
-        void OnNavigationCompleted(object sender, CoreWebView2NavigationCompletedEventArgs e) => _ = OnPageLoadedAsync();
+        void OnNavigationCompleted(object sender, CoreWebView2NavigationCompletedEventArgs e)
+        {
+            if (_closed) return;
+            if (!e.IsSuccess)
+            {
+                // A failed main-frame navigation shows Chromium's error page, not our UI: never mark it ready
+                // or claim the startup hint is fine; show the same notice as a startup failure.
+                DiagLog.Write("shell", $"navigation failed: {e.WebErrorStatus}");
+                LoadFailed = true;
+                Notice.Text = StartFailureNotice;
+                Notice.Visibility = Visibility.Visible;
+                EndWarm();
+                return;
+            }
+            _ = OnPageLoadedAsync();
+        }
 
         bool _browserWatched;
 
         async Task OnPageLoadedAsync()
         {
+            if (_closed) return;
             _pageReady = true;
+            if (_pendingSettingsClick)
+            {
+                _pendingSettingsClick = false;
+                RunSettingsClick();
+            }
             // Diagnostics: freeze lines say whether the browser's window still pumps, and a browser crash is logged.
             var web = Web.CoreWebView2;
             if (web != null)
@@ -335,6 +377,7 @@ namespace Clip.UI
 
             try { await FirstFrameAsync(); }
             catch (Exception) { } // the runtime can disappear mid-load; the surface still ends
+            if (_closed) return;
             EndWarm();
 #if DEBUG
             if (!string.IsNullOrEmpty(_timingPath)) await RunShowProbeAsync();

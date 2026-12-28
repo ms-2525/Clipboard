@@ -1,7 +1,6 @@
 using System;
 using System.Diagnostics;
 using System.IO;
-using System.Reflection;
 using System.Text.Json;
 using System.Threading.Tasks;
 using Clip.Core;
@@ -21,8 +20,6 @@ namespace Clip.Host
     {
         const int ZoomMin = 75;
         const int ZoomMax = 100;
-        // Same ceiling the F2 editor refuses to load; a page that sends more is not describing a clip.
-        const int MaxEditorHtml = 2_000_000;
 
         /// <summary>The user's choice ("light"/"dark"/"system"); <see cref="_cfg"/>.Theme holds the resolved one.</summary>
         string _themeChoice = "light";
@@ -72,75 +69,48 @@ namespace Clip.Host
 
         /// <summary>
         /// One polarity in the whole app: the registry value is only read here, the answer comes from
-        /// App.ResolveTheme. The watch for later Windows changes is App's too (ApplyThemeFromSettings).
+        /// ThemeRules.Resolve. The watch for later Windows changes is App's too (ApplyThemeFromSettings).
         /// </summary>
-        static string ResolvedTheme(string choice) => Clip.App.ResolveTheme(choice, Registry.GetValue(
+        static string ResolvedTheme(string choice) => ThemeRules.Resolve(choice, Registry.GetValue(
             @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
             "AppsUseLightTheme", 1));
 
         // ---- hotkey ---------------------------------------------------------------------------
 
         /// <summary>
-        /// Rebinds through the app's own registration so there is still exactly one popup hotkey: the old
+        /// Rebinds through the app's own registration hook so there is still exactly one popup hotkey: the old
         /// window is disposed first, and a combo another app owns brings the old one back instead of leaving
         /// the user without a hotkey. Returns the readable error, or null on success.
         /// </summary>
-        /// <remarks>
-        /// shortcut: the hotkey windows are private to App.V2.cs, which this slice must not edit, so the
-        /// rebind is one reflected call. Swap it for an internal method on App when that file is free.
-        /// </remarks>
         string RebindHotkey(string combo, bool plain)
         {
-            var app = System.Windows.Application.Current;
-            string member = plain ? "_hotkeyPlain" : "_hotkey";
-            var method = app?.GetType().GetMethod("RegisterV2Hotkeys", BindingFlags.Instance | BindingFlags.NonPublic);
-            if (method == null) return "Clip could not change the shortcut. Restart Clip and try again.";
+            if (!HotkeyRules.TryParse(combo, out _, out _))
+                return "That shortcut is not valid. Choose a modifier such as Ctrl or Alt plus one key.";
+            if (RegisterHotkeys == null || HotkeyRegistered == null)
+                return "Clip could not change the shortcut. Restart Clip and try again.";
 
             string old = plain ? _cfg.HotkeyPlain : _cfg.Hotkey;
             if (plain) _cfg.HotkeyPlain = combo; else _cfg.Hotkey = combo;
             try
             {
-                method.Invoke(app, null);
-                if (app.GetType().GetField(member, BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(app) != null)
-                    return null;
+                RegisterHotkeys();
+                if (HotkeyRegistered(plain)) return null;
 
                 // The new binding was refused: put the working one back before reporting the conflict.
                 if (plain) _cfg.HotkeyPlain = old; else _cfg.Hotkey = old;
-                method.Invoke(app, null);
+                RegisterHotkeys();
                 return combo + " is already used by another app, so Clip kept " + old + ". Choose a different shortcut.";
             }
             catch (Exception)
             {
                 if (plain) _cfg.HotkeyPlain = old; else _cfg.Hotkey = old;
-                try { method.Invoke(app, null); } catch (Exception) { } // best effort: restore what worked
+                try { RegisterHotkeys(); } catch (Exception) { } // best effort: restore what worked
                 return "Could not change the shortcut. Restart Clip and try again.";
             }
         }
 
         /// <summary>Modifier + key, the shape HotKeyWindow parses; the real test is whether Windows grants it.</summary>
-        static bool IsHotkey(string combo)
-        {
-            bool modifier = false, key = false;
-            foreach (var raw in combo.Split('+'))
-            {
-                string part = raw.Trim();
-                if (part.Length == 0) return false;
-                switch (part.ToLowerInvariant())
-                {
-                    case "ctrl":
-                    case "control":
-                    case "alt":
-                    case "shift":
-                    case "win":
-                        modifier = true;
-                        break;
-                    default:
-                        key = true;
-                        break;
-                }
-            }
-            return modifier && key;
-        }
+        static bool IsHotkey(string combo) => HotkeyRules.TryParse(combo, out _, out _);
 
         // ---- clear history --------------------------------------------------------------------
 
@@ -182,19 +152,17 @@ namespace Clip.Host
             string html = String(p, "html");
             string text = String(p, "text");
 
-            if (string.IsNullOrWhiteSpace(html))
+            if (EditorSaveRules.HtmlEmpty(html))
                 return new { saved = false, error = "The editor is empty, so nothing was saved." };
-            if (string.IsNullOrWhiteSpace(text))
+            if (EditorSaveRules.TextEmpty(text))
                 return new { saved = false, error = "The editor has no text, so nothing was saved." };
-            if (html.Length > MaxEditorHtml)
+            if (EditorSaveRules.TooBig(html))
                 return new { saved = false, error = "This clip is too large to save (over 2 MB of formatted text)." };
-            if (html.IndexOf("<script", StringComparison.OrdinalIgnoreCase) >= 0)
+            if (EditorSaveRules.HasScript(html))
                 return new { saved = false, error = "Clip cannot save content that contains a script." };
 
             var item = ReadFullItem(_dbPath, id);
             if (item == null) return new { saved = false, error = "That clip no longer exists." };
-            if (item.IsTruncated)
-                return new { saved = false, error = "The full clip could not be loaded, so saving would lose text. Nothing was saved." };
             // A large-clip preview (top 500 rows) must never overwrite the full stored body: the
             // editor opens previews read-only, but an old page could still send one back as a save.
             if (_store.GetTextLength(id) > LargeClipPolicy.TextOnlyChars)
@@ -205,7 +173,7 @@ namespace Clip.Host
             // being an image clip. The picture itself is not part of this write.
             if (string.Equals(item.Kind, "image", StringComparison.OrdinalIgnoreCase))
             {
-                if (!_store.OverwriteOcrText(id, (text ?? "").TrimEnd('\r', '\n')))
+                if (!_store.OverwriteOcrText(id, EditorSaveRules.TrimText(text)))
                     return new { saved = false, error = "The clip could not be saved. Nothing was changed." };
                 OnUi(() =>
                 {
@@ -215,7 +183,7 @@ namespace Clip.Host
                 return new { saved = true, htmlLength = (text ?? "").Length };
             }
 
-            item.Text = (text ?? "").TrimEnd('\r', '\n');
+            item.Text = EditorSaveRules.TrimText(text);
             item.Html = HtmlFragment.Wrap(html);
             item.Rtf = null; // the old RTF no longer describes the edited body
             // An edited grid keeps its cells: CSV export, the tag and the list all follow the kind,
@@ -224,8 +192,7 @@ namespace Clip.Host
             // sheet (a captured one-column range is kind "text" with Biff formats and no tab).
             bool wasSheet = string.Equals(item.Kind, "sheet", StringComparison.OrdinalIgnoreCase)
                 || Array.IndexOf(ClipTags.Classify(item, null), "spreadsheet") >= 0;
-            bool isGrid = html.IndexOf("<table", StringComparison.OrdinalIgnoreCase) >= 0
-                && (text.IndexOf('\t') >= 0 || wasSheet);
+            bool isGrid = EditorSaveRules.IsGrid(text, html, wasSheet);
             if (isGrid)
                 item.Kind = "sheet";
             else if (string.Equals(item.Kind, "files", StringComparison.OrdinalIgnoreCase))

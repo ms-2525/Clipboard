@@ -64,5 +64,46 @@ namespace Clip.Tests
             Assert.False(Finds("--1", "Opening balance -1"));
             Assert.True(Finds("--1", "Opening balance 1"));
         }
+
+        // ---- language vocabulary parity with ClipTags ----------------------------------
+
+        [Fact]
+        public void LanguageTags_AreTheCanonicalClipTagsSet()
+        {
+            Assert.Equal(
+                new[] { "csharp", "typescript", "javascript", "python", "rust", "php", "go", "java", "shell" },
+                ClipTags.LanguageTags);
+        }
+
+        [Fact]
+        public void EveryClipTagsLanguage_ParsesToItsCanonicalTag_CaseInsensitively()
+        {
+            foreach (string language in ClipTags.LanguageTags)
+            {
+                Assert.True(ClipTags.IsLanguageTag(language));
+                foreach (string form in new[] { language, language.ToUpperInvariant() })
+                {
+                    var query = ClipSearch.Parse("tag:" + form);
+                    Assert.Equal(new[] { language }, query.Include);
+                    Assert.Empty(query.Terms);
+                    Assert.Empty(query.UnknownTags);
+                    Assert.True(ClipSearch.Matches(new ClipboardItem(), new[] { language }, query));
+                }
+                Assert.True(ClipSearch.Matches(new ClipboardItem(), new[] { language }, ClipSearch.Parse("tag:code")));
+            }
+            Assert.False(ClipSearch.Matches(new ClipboardItem(), new[] { "link" }, ClipSearch.Parse("tag:code")));
+        }
+
+        [Theory]
+        [InlineData("bash")]
+        [InlineData("sh")]
+        [InlineData("powershell")]
+        [InlineData("BASH")]
+        public void ShellAlias_ParsesAsCanonicalShellTag(string alias)
+        {
+            var query = ClipSearch.Parse("tag:" + alias);
+            Assert.Equal(new[] { "shell" }, query.Include);
+            Assert.Empty(query.Terms);
+        }
     }
 }
