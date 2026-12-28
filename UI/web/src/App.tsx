@@ -792,8 +792,9 @@ export default function App() {
   const pinnedTab = tab != null && tabs.some((entry) => entry.id === tab && entry.kind === 'pinned')
   const today = init?.counts?.today
   const timeFormat: TimeFormat = settings.timeFormat === '12h' ? '12h' : '24h'
-  const searchActive = query !== ''
-  const activeSearch = found?.query === query ? found : null
+  // The Images tab's own `tag:image` query is the tab, not a filter the owner applied.
+  const searchActive = query !== '' && !images
+  const activeSearch = !images && found?.query === query ? found : null
   const emptyTitle =
     searching && visible.length === 0
       ? 'Searching…'

@@ -107,15 +107,18 @@ test('New tab closes its empty field when another tab is picked, like Escape', a
 test('the Images tab is a saved tag:image view and matches the tag search', async ({ page }) => {
   await page.keyboard.type('tag:image', { delay: 20 })
   await expect(search(page)).toHaveValue('tag:image')
-  await expect(shown(page)).not.toHaveText('1,000')
-  const expected = (await shown(page).textContent())?.trim() || ''
+  await expect(shown(page)).toHaveText('2/2')
+  await expect(page.locator('.chip.accent')).toHaveText('Filtered')
   await page.keyboard.press('Escape')
   await expect(shown(page)).toHaveText('1,000')
+  await expect(page.locator('.chip.accent')).toHaveCount(0)
 
   await page.getByRole('tab', { name: /Images/ }).click()
   await expect(activeTab(page)).toHaveText('Images')
   await expect(footerScope(page)).toHaveText('Image results')
-  await expect(shown(page)).toHaveText(expected)
+  // The Images tab owns its tag:image query: plain count, no Filtered badge.
+  await expect(shown(page)).toHaveText('2')
+  await expect(page.locator('.chip.accent')).toHaveCount(0)
 
   // A bare `image:` is plain text now, never a filter.
   await page.getByLabel('Search clips').fill('image:')
